@@ -55,7 +55,8 @@ async function check(engine, [size, width, height]) {
     page.on('response', r => {
       expect(r.url().startsWith(origin), `${at}loads something from another site: ${r.url()}`);
       expect(r.ok(), `${at}${r.status()} for ${r.url()}`);
-      if (r.ok() && r.url().startsWith(origin)) bytes += statSync(file(new URL(r.url()).pathname)).size;
+      // Only Firefox reports the request for the tab icon, so the size leaves it out.
+      if (r.ok() && r.url().startsWith(origin) && !r.url().includes('/favicon.')) bytes += statSync(file(new URL(r.url()).pathname)).size;
     });
     await page.goto(origin + base, { waitUntil: 'networkidle' });
     await page.evaluate(() => document.fonts.ready);
