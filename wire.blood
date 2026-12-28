@@ -23,6 +23,8 @@ pub const K_LOOK: u8 = 8
 pub const K_OUTPUT: u8 = 65
 pub const K_REPLY: u8 = 66
 pub const K_BYE: u8 = 67
+/// Text for the person's clipboard.
+pub const K_CLIP: u8 = 68
 
 /// What the client's terminal can draw, so that the server writes only what it understands.
 @derive(Copy, Eq, Show)

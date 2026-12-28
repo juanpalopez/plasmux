@@ -23,6 +23,8 @@ priv const REAP_NS: u64 = 300_000_000
 /// A client that has this much unread output waits for a whole new frame.
 priv const CLIENT_BACKLOG: u64 = 1_048_576
 priv const MAX_PENDING_INPUT: u64 = 33_554_432
+/// A server that nobody has given a pane by now was started by a client that went away.
+priv const EMPTY_NS: u64 = 10_000_000_000
 priv const KEPT_EXITS: u64 = 256
 
 pub struct Pane {
@@ -41,6 +43,8 @@ pub struct Pane {
     pub cwd: str
     pub state: AgentState
     pub message: str
+    /// When it last became blocked.
+    pub blocked_at: u64
     pub tx: std.bytes.Bytes
     pub watched: u8
     pub dirty: bool
@@ -280,7 +284,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         snap: vt.Snapshot.empty(),
         rows: r, cols: c,
         name: "", program: plain_label(leaf(program), 40), title: "", cwd: cwd.clone(),
-        state: .Unknown, message: "",
+        state: .Unknown, message: "", blocked_at: 0,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: std.perf.now_ns(), cold: false, reap: true,
@@ -391,7 +395,7 @@ priv fn take_events(mut s: Server, i: u64) needs { System, pty.PtySys, std.os.Li
                         if status is .Report { state, fields } {
                             let message = ""
                             for f in fields {
-                                if f.key == "msg" { message = f.value.clone() }
+                                if f.key == "msg" { message = report_text(f.value) }
                             }
                             set_state(mut s, i, state_of_report(state), message)
                         }
@@ -409,6 +413,13 @@ priv fn take_events(mut s: Server, i: u64) needs { System, pty.PtySys, std.os.Li
             _ => (),
         }
     }
+}
+
+/// The text of a status report's message, which is base64 with its padding left off.
+pub fn report_text(value: str) -> str {
+    let full = value.clone()
+    while full.len() % 4 != 0 { full.push("=") }
+    std.bytes.to_str(decode_clip(full).view_of()) ?? ""
 }
 
 priv fn decode_clip(raw: [u8]) -> std.bytes.Bytes {
@@ -432,6 +443,11 @@ pub fn cwd_of_report(report: str) -> str {
 pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
     let text = plain_label(message, 200)
     if s.panes[i].state == state && s.panes[i].message == text { return }
+    // A bell reaches a person who is looking at another window.
+    if state == .Blocked && s.panes[i].state != .Blocked {
+        s.panes[i].blocked_at = std.perf.now_ns()
+        to_viewers(mut s, b"\x07")
+    }
     s.panes[i].state = state
     s.panes[i].message = text
     s.chrome_dirty = true
@@ -442,7 +458,9 @@ pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs {
 pub fn copy_text(mut s: Server, text: str) needs { System } {
     s.clip = text.clone()
     if text.len() > 700_000 { return }
-    to_viewers(mut s, terminal.clip_seq(text))
+    for i in 0..s.conns.len() {
+        if !s.conns[i].view.is_empty() { send_frame(mut s.conns[i], K_CLIP, text) }
+    }
 }
 
 /// Forgets a pane whose program has ended, and its tab when it was the last one there.
@@ -721,21 +739,18 @@ priv fn read_conn(mut s: Server, i: u64) needs { System, Posix, pty.PtySys, std.
 
 priv fn drop_gone(mut s: Server) needs { System, pty.PtySys, std.os.Libc } {
     let left = false
-    let any = false
     let i: u64 = 0
     while i < s.conns.len() {
         if !s.conns[i].gone {
             i += 1
             continue
         }
-        any = true
         let fd = s.conns[i].fd
         if !s.conns[i].view.is_empty() { left = true }
         watch(mut s.poll, fd, 0, mut s.conns[i].watched, 0)
         std.sys.Net.close_quiet(std.os.from_raw(fd))
         let _ = try { s.conns.swap_remove(i)? } catch { NotFound {} => return }
     }
-    if s.conns.is_empty() && s.tabs.is_empty() && any { s.stopping = true }
     if left {
         s.unsaved = true
         if !has_viewer(s) {
@@ -1008,10 +1023,15 @@ priv fn tend(mut s: Server, now: u64) -> u64 needs { System, pty.PtySys, std.os.
 pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Posix, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
     std.sys.Poll.register(mut s.poll, listener, std.sys.Token { raw: TOKEN_LISTENER }, std.sys.Interest.of(.Readable))?
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let empty_end = std.perf.now_ns() + EMPTY_NS
     while !s.stopping {
         let now = std.perf.now_ns()
         let next = tend(mut s, now)
         if s.stopping { break }
+        if s.tabs.is_empty() && s.conns.is_empty() {
+            if now >= empty_end { break }
+            next = soonest(next, empty_end)
+        }
         if has_viewer(s) {
             if needs_frame(s) {
                 let due = s.last_frame + FRAME_NS

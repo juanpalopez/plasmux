@@ -84,7 +84,11 @@ pub fn restore(mut s: Server) -> bool needs { System, pty.PtySys, std.os.Libc } 
         std.sys.IoError { .. } => return false,
         std.Malformed { .. } => return false,
     }
-    let .Some(saved) = read_saved(text) else { return false }
+    let .Some(saved) = read_saved(text) else {
+        // Kept aside: the next save would write over whatever is still readable in it.
+        std.sys.Fs.rename(s.state_file, "${s.state_file}.damaged") ?? ()
+        return false
+    }
     let area = regions(s.cols, s.rows, sidebar_shown(s), false).panes
     for t in saved.tabs {
         let layout = t.layout.clone()

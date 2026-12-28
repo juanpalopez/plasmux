@@ -12,8 +12,9 @@ Blood is pinned to the version in `package.blood`.
 blood test                       # inner loop while editing
 blood check                      # types and ownership, whole package
 blood lint
-mkdir -p out && blood build -o out/plasmux
+mkdir -p out && blood build -o out/plasmux --release
 ./out/plasmux --version
+python3 e2e/drive.py out/plasmux  # drives the built program in a real terminal
 ```
 
 Before every push, run all of them. CI runs the same steps on Linux x64, Linux arm64 and Apple silicon. State which platforms you tested yourself.
@@ -33,7 +34,7 @@ Learn the language from the installed toolchain, not from memory, because Blood 
 
 ## Architecture
 
-These rules describe the design to build. Most of it does not exist yet; the milestones say what comes when.
+`client.blood` attaches a terminal, `server.blood` runs the loop, `control.blood` handles input and commands, `compose.blood` draws, `wire.blood` is the socket protocol. The rest is logic without I/O.
 
 - One binary, two roles: a background server owns shells, screens, layout and agent state. Clients attach, draw and detach. Closing a client never stops a program.
 - The server runs one event loop on one thread. Add threads only when a benchmark shows the need.

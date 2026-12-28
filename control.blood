@@ -305,7 +305,7 @@ pub fn act(mut s: Server, c: u64, a: Action) needs { System, Posix, pty.PtySys, 
             if next_blocked(s) is .Some(next) {
                 focus_pane(mut s, next)
             } else {
-                s.note = "no agent is waiting for you"
+                s.note = "no other agent is waiting for you"
             }
         }
         .Rename => { s.conns[c].prompt = .RenameTab { text: s.tabs[s.current].name.clone() } }
@@ -329,23 +329,18 @@ priv fn following(s: Server, pane: u64) -> u64 {
     pane
 }
 
-/// The next pane waiting for a person after the one in front, in sidebar order.
+/// The pane that has waited for a person the longest, other than the one in front.
 pub fn next_blocked(s: Server) -> Option<u64> {
-    let order: Vec<u64> = []
-    for t in s.tabs {
-        for p in t.layout.panes() { order.push(p) }
-    }
-    let at: u64 = 0
-    for i in 0..order.len() {
-        if order[i] == active_pane(s) { at = i }
-    }
-    for k in 1..order.len() + 1 {
-        let p = order[(at + k) % order.len()]
-        if pane_index(s, p) is .Some(i) {
-            if s.panes[i].state == .Blocked { return .Some(p) }
+    let found: Option<u64> = .None
+    let since: u64 = 0
+    for p in s.panes {
+        if p.state != .Blocked || p.id == active_pane(s) { continue }
+        if found is .None || p.blocked_at < since {
+            found = .Some(p.id)
+            since = p.blocked_at
         }
     }
-    .None
+    found
 }
 
 priv fn paste_into(mut s: Server, i: u64, text: str) needs { System, pty.PtySys, std.os.Libc } {

@@ -155,6 +155,7 @@ priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, wake: terminal.WakeChan
             loop {
                 let .Whole(f) = scan_frame(rx, at) else { break }
                 if f.kind == K_OUTPUT && !h.write(rx.view_range(f.from, f.to)) { return "" }
+                if f.kind == K_CLIP { set_clipboard(mut h, std.bytes.to_str(rx.view_range(f.from, f.to)) ?? "") }
                 if f.kind == K_BYE { return std.bytes.to_str(rx.view_range(f.from, f.to)) ?? "ended" }
                 at = f.to
             }
@@ -198,6 +199,25 @@ priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, wake: terminal.WakeChan
             put_frame(mut out, K_LOOK, body.view_of())
         }
     }
+}
+
+/// Puts text on this person's clipboard. Every terminal is asked with OSC 52, which also works over
+/// SSH; Apple's Terminal does not know it, so a Mac is asked directly as well.
+priv fn set_clipboard(mut h: terminal.Host, text: str) needs { Screen } {
+    if text.len() == 0 { return }
+    let _ = h.write(terminal.clip_seq(text))
+    if !(std.os.target() is .MacOs) || std.sys.Env.var("SSH_CONNECTION") is .Some(_) { return }
+    pbcopy(text) ?? ()
+}
+
+priv fn pbcopy(text: str) needs { System } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.command("/usr/bin/pbcopy"), std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+    })?
+    let wrote = try { child.write_all(text)?; true } catch { std.sys.IoError { .. } => false }
+    child.close_stdin()
+    let _ = child.close()?
+    if !wrote { fail std.sys.io(.BrokenPipe, "pbcopy") }
 }
 
 priv fn last_words(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<str> needs { System } {
