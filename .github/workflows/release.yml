@@ -91,7 +91,7 @@ jobs:
       - name: Build
         run: |
           mkdir -p "out/$NAME"
-          blood build -o "out/$NAME/plasmux"
+          blood build -o "out/$NAME/plasmux" --release --opt z
           [ "$("out/$NAME/plasmux" --version)" = "plasmux $VERSION" ]
       - name: Pack with the licenses
         run: |
