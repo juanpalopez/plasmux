@@ -160,6 +160,9 @@ def main():
     t.seen = b""
     t.send(f"cd {HOME}/work\r".encode())
     check("shows the git branch", t.until(lambda: b"split-ratio" in t.seen), t.seen[-800:])
+    t.send(b"plasmux_cwd() { printf '\\033]7;file://%s\\007' \"$1\"; }; plasmux_cwd /tmp; sleep 1\r", 1.5)
+    check("believes a program about its directory", active()["cwd"] == "/tmp", active())
+    t.send(f"plasmux_cwd {HOME}/work\r".encode())
     run("rename", str(right), "needle")
     t.send(PREFIX + b"w")
     check("opens the list of panes", b"Go to" in t.seen, t.seen[-800:])

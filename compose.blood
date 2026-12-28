@@ -120,10 +120,10 @@ priv fn bold(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
 
 priv fn area_of(r: Rect) -> ui.tokens.Area { terminal.rect(r.x, r.y, r.w, r.h) }
 
-priv fn color_of(c: vt.PackedColor, t: Theme, plain: terminal.Color) -> terminal.Color {
+priv fn color_of(c: vt.PackedColor, plain: terminal.Color) -> terminal.Color {
     match c.to_color() {
         .Default => plain,
-        .Indexed(i) => if i < 16 { t.basic(i) } else { .Palette { idx: i } },
+        .Indexed(i) => if i < 16 { .Ansi { idx: i } } else { .Palette { idx: i } },
         .Rgb { r, g, b } => .Rgb { r, g, b },
     }
 }
@@ -135,7 +135,10 @@ priv fn style_of(s: vt.Style, t: Theme) -> terminal.Style {
         .Curly => { bits = bits | terminal.ATTR_UNDERCURL.bits }
         _ => { bits = bits | terminal.ATTR_UNDERLINE.bits }
     }
-    terminal.style_full(color_of(s.fg, t, t.text), color_of(s.bg, t, t.ground), terminal.Attr { bits })
+    let bg = color_of(s.bg, t.ground)
+    let fg = color_of(s.fg, t.text)
+    if bg == t.ground && fg is .Ansi { idx } { fg = t.basic(idx) }
+    terminal.style_full(fg, bg, terminal.Attr { bits })
 }
 
 /// The cells of viewport row `row` that a selection covers, or an empty range.
@@ -181,7 +184,7 @@ pub fn draw_pane(
         for b in snap.rows[i].bg_spans {
             if b.start_col >= r.w { continue }
             let w = std.num.min<u64>(b.end_col, r.w) - b.start_col
-            let bg = color_of(vt.PackedColor.from_color(b.color), theme, theme.ground)
+            let bg = color_of(vt.PackedColor.from_color(b.color), theme.ground)
             terminal.clear_rect(mut g, terminal.rect(r.x + b.start_col, y, w, 1), ink(theme.text, bg))
         }
         for run in snap.rows[i].runs {

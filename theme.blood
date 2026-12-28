@@ -137,7 +137,8 @@ pub fn theme_after(name: str) -> str {
     all[0].name.clone()
 }
 
-/// The colour a cell gets on this theme's ground, for one of the 16 basic colours.
+/// The colour of text on this theme's ground, for one of the 16 basic colours. Text that brings a
+/// ground of its own keeps the terminal's colour, which goes with that ground.
 pub fn Theme.basic(t: Theme, i: u8) -> terminal.Color {
     if t.light && i < 16 { hex(LIGHT_ANSI[i.to_u64()]) } else { .Ansi { idx: i } }
 }

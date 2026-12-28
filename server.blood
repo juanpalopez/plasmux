@@ -52,6 +52,10 @@ pub struct Pane {
     pub message: str
     /// When its state last changed.
     pub state_at: u64
+    /// The program reports `cwd` itself, which also follows a shell started inside the first one.
+    pub reports_cwd: bool
+    /// Is, or has been, an agent, so the sidebar keeps it while its state is unknown.
+    pub agent: bool
     /// The git branch at `cwd`, if there is one.
     pub branch: str
     /// Has done something since its directory and branch were last read.
@@ -323,6 +327,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         term,
         snap: vt.Snapshot.empty(),
         rows: r, cols: c,
+        reports_cwd: false, agent: is_agent(leaf(program)),
         name: "", program: plain_label(leaf(program), 40), title: "", cwd: cwd.clone(),
         state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true,
         tx: std.bytes.Bytes.new(),
@@ -459,6 +464,7 @@ priv fn take_events(mut s: Server, i: u64) needs { System, Native } {
             }
             .Cwd(path) => {
                 let dir = cwd_of_report(path)
+                if dir.len() > 0 { s.panes[i].reports_cwd = true }
                 if dir.len() > 0 && dir != s.panes[i].cwd {
                     s.panes[i].cwd = dir
                     s.chrome_dirty = true
@@ -477,7 +483,7 @@ priv fn take_events(mut s: Server, i: u64) needs { System, Native } {
                             for f in fields {
                                 if f.key == "msg" { message = report_text(f.value) }
                             }
-                            set_state(mut s, i, state_of_report(state), message)
+                            report_state(mut s, i, state_of_report(state), message)
                         }
                     }
                     // Only the pane a person is looking at may set their clipboard, and none may read it.
@@ -520,6 +526,15 @@ pub fn cwd_of_report(report: str) -> str {
     path
 }
 
+/// What a program says of itself. Clearing its state means that the agent has left the pane.
+pub fn report_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
+    if state == .Unknown && s.panes[i].agent {
+        s.panes[i].agent = is_agent(s.panes[i].program)
+        s.chrome_dirty = true
+    }
+    set_state(mut s, i, state, message)
+}
+
 pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
     let text = plain_label(message, 200)
     if s.panes[i].state == state && s.panes[i].message == text { return }
@@ -528,6 +543,7 @@ pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs {
         to_viewers(mut s, K_OUTPUT, b"\x07")
     }
     if s.panes[i].state != state { s.panes[i].state_at = std.perf.now_ns() }
+    if state != .Unknown { s.panes[i].agent = true }
     s.panes[i].state = state
     s.panes[i].message = text
     s.chrome_dirty = true
@@ -681,8 +697,14 @@ pub fn redraw_all(mut s: Server) {
 /// The directory a new pane next to `pane` should start in.
 pub fn near(s: Server, pane: u64) -> str needs { System, Posix } {
     let .Some(i) = pane_index(s, pane) else { return "" }
-    let asked = cwd_of(s.panes[i].pid)
-    if asked.len() > 0 { asked } else { s.panes[i].cwd.clone() }
+    dir_of(s.panes[i])
+}
+
+/// Where a pane is: what its program reports, or else where its first process is.
+pub fn dir_of(p: Pane) -> str needs { System, Posix } {
+    if p.reports_cwd { return p.cwd.clone() }
+    let asked = cwd_of(p.pid)
+    if asked.len() > 0 { asked } else { p.cwd.clone() }
 }
 
 pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
@@ -1017,7 +1039,7 @@ pub fn build_chrome(s: Server, c: u64) -> Chrome {
     for (t, i) in by_urgency(s) {
         let p = s.panes[i]
         if p.state == .Blocked { blocked += 1 }
-        if p.state == .Unknown && !is_agent(p.program) { continue }
+        if p.state == .Unknown && !p.agent { continue }
         let detail = if p.message.len() > 0 { p.message.clone() } else { whereabouts(s, t, i) }
         rows.push(SideRow { pane: p.id, name: pane_label(p), detail, state: p.state, active: p.id == front })
     }
@@ -1193,11 +1215,10 @@ priv fn held_until(s: Server) -> u64 {
 
 // The loop
 
-/// Reads where a pane is now. A shell that never reports its directory is asked for it.
+/// Reads where a pane is now, and what git has checked out there.
 priv fn look_around(mut s: Server, i: u64) needs { System, Native } {
     s.panes[i].moved = false
-    let dir = cwd_of(s.panes[i].pid)
-    if dir.len() == 0 { dir = s.panes[i].cwd.clone() }
+    let dir = dir_of(s.panes[i])
     let branch = branch_at(dir)
     if dir == s.panes[i].cwd && branch == s.panes[i].branch { return }
     if dir != s.panes[i].cwd { s.unsaved = true }

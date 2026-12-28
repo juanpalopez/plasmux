@@ -161,3 +161,12 @@ test "labels lose their control characters" {
     assert plain_label("  hello  ", 40) == "hello"
     assert plain_label("abcdef", 3) == "abc"
 }
+
+test "a light theme darkens text but not text with its own ground" {
+    let t = theme_named("icefish") ?? plasma_theme()
+    let g = terminal.new_grid(10, 1)
+    let _ = draw_pane(mut g, Rect { x: 0, y: 0, w: 10, h: 1 }, shot("\u{1b}[97ma\u{1b}[41mb", 1, 10), true, .None, false, t)
+    assert terminal.cell_style(g, 0, 0).fg == t.basic(15)
+    assert terminal.cell_style(g, 1, 0).fg == .Ansi { idx: 15 }
+    assert terminal.cell_style(g, 1, 0).bg == .Ansi { idx: 1 }
+}
