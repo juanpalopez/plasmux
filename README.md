@@ -24,7 +24,7 @@ The approach follows [Blood Browser](https://github.com/context-dot-dev/blood-br
 - Copy mode with vi keys and search, 10,000 lines of history, and the system clipboard.
 - Tabs, splits and folders come back after a restart. The programs in them do not.
 
-Not there yet: a config file, remote sessions, and packaged releases.
+Not there yet: remote sessions and packaged releases. The guide has the [known limits](docs/GUIDE.md#known-limits).
 
 ## Build from source
 
@@ -38,6 +38,8 @@ blood build -o out/plasmux --release --opt z
 ```
 
 ## Use
+
+**[The guide](docs/GUIDE.md)** covers every key, command and setting. In short:
 
 Run `plasmux` to open your session and again to come back to it. `plasmux -s work` keeps a second, separate one. Inside, press `ctrl-b` and then:
 
@@ -66,7 +68,7 @@ plasmux wait "$pane" --exit --timeout 600
 plasmux list --json
 ```
 
-`plasmux --help` lists every command.
+`plasmux --help` lists every command, and [the guide](docs/GUIDE.md#commands) explains them.
 
 ### Themes
 
