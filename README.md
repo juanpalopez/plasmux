@@ -47,9 +47,10 @@ Run `plasmux` to open your session and again to come back to it. `plasmux -s wor
 | `%`, `"` | split side by side, split one above the other |
 | arrows or `h` `j` `k` `l` | move between panes (`ctrl-arrows` resize) |
 | `z`, `x`, `&` | zoom, close the pane, close the tab |
+| `w` | find a pane or an agent in a list, blocked ones first |
 | `a` | go to the agent that has waited for you the longest |
 | `[` or page up, `]` | copy mode, paste |
-| `b`, `,` | sidebar on or off, rename the tab |
+| `b`, `T`, `,` | sidebar on or off, next theme, rename the tab |
 | `o`, `;` | next pane, last pane |
 | `{`, `}`, `!` | swap with the previous or next pane, move the pane to its own tab |
 | `d`, `?` | detach, show all keys |
@@ -64,6 +65,10 @@ plasmux list --json
 ```
 
 `plasmux --help` lists every command.
+
+### Themes
+
+`plasmux theme` lists them and `plasmux theme icefish` changes to one, for the open session and for every later one. `terminal` keeps your terminal's own colours.
 
 ### Agent states
 

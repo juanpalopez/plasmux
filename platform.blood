@@ -132,6 +132,97 @@ pub fn state_dir() -> str needs { std.sys.Env } {
     "${home}/.local/state/plasmux"
 }
 
+priv fn theme_file() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(d) {
+        if d.starts_with("/") { return "${d}/plasmux/theme" }
+    }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "${home}/.config/plasmux/theme"
+}
+
+/// The theme a person chose, which every session starts with.
+pub fn read_theme() -> str needs { std.sys.Env, std.sys.Fs } {
+    let name = (std.sys.Fs.read_text(theme_file()) ?? "").trim()
+    if theme_named(name) is .None { themes()[0].name.clone() } else { name }
+}
+
+/// Returns false when it could not be written.
+pub fn save_theme(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = theme_file()
+    try {
+        std.sys.Fs.make_dir_all(path[0..path.len() - "/theme".len()])?
+        std.sys.Fs.write_atomic(path, "${name}\n")?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+}
+
+/// Whether `path` is on another machine, where looking could take as long as the network does. The
+/// server has one thread, so it does not look there.
+priv fn is_far(path: str) -> bool needs { std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return path.starts_with("/Volumes/") || path.starts_with("/net/") }
+    far_in(std.sys.Fs.read_text("/proc/self/mounts") ?? "", path)
+}
+
+/// The same, from the text of Linux's table of mounts.
+pub fn far_in(mounts: str, path: str) -> bool {
+    let longest: u64 = 0
+    let far = false
+    for line in mounts.split("\n") {
+        let words: Vec<str> = []
+        for w in line.split(" ") { words.push(w.clone()) }
+        if words.len() < 3 { continue }
+        let at = words[1]
+        let inside = at == "/" || path == at || path.starts_with("${at}/")
+        // A later mount on the same place hides the one before it.
+        if !inside || at.len() < longest { continue }
+        longest = at.len()
+        let kind = words[2]
+        far = kind.starts_with("nfs") || kind.starts_with("fuse") || kind == "cifs" || kind == "smb3" || kind == "9p"
+            || kind == "autofs" || kind == "afs" || kind == "ceph" || kind == "davfs"
+    }
+    far
+}
+
+/// The git branch checked out at `dir`, or the start of a commit's name, or "".
+pub fn branch_at(dir: str) -> str needs { std.sys.Fs } {
+    if is_far(dir) { return "" }
+    let at = dir.clone()
+    while at.starts_with("/") {
+        let git = if at == "/" { "/.git" } else { "${at}/.git" }
+        // A worktree has a file here that names the real place.
+        let link = read_small(git)
+        if link.starts_with("gitdir: ") {
+            let to = link["gitdir: ".len()..link.len()].trim()
+            git = if to.starts_with("/") { to } else { "${at}/${to}" }
+            if is_far(git) { return "" }
+        }
+        let head = read_small("${git}/HEAD")
+        if head.len() > 0 { return branch_of(head) }
+        if at == "/" { break }
+        let cut = at.len() - 1
+        while cut > 0 && at.byte(cut) != '/' { cut -= 1 }
+        at = if cut == 0 { "/" } else { at[0..cut].clone() }
+    }
+    ""
+}
+
+/// A short ordinary file, or "". Anything else in its place could keep the server waiting.
+priv fn read_small(path: str) -> str needs { std.sys.Fs } {
+    let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return "" }
+    if !(st.kind is .File) || st.len > 4096 { return "" }
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+/// What git's HEAD file says is checked out.
+pub fn branch_of(head: str) -> str {
+    let line = head.trim()
+    let start = "ref: refs/heads/"
+    if line.starts_with(start) { return plain_label(line[start.len()..line.len()], 60) }
+    plain_label(line, 7)
+}
+
 /// The last part of a path, for showing.
 pub fn leaf(path: str) -> str {
     let end = path.len()

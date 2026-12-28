@@ -20,6 +20,8 @@ priv const COLD_NS: u64 = 5_000_000_000
 priv const COLD_PAGES: u64 = 32
 /// Where the system cannot say when a program ends, look once after each thing its pane does.
 priv const REAP_NS: u64 = 300_000_000
+/// How long a pane must be quiet before its directory and branch are read.
+priv const LOOK_NS: u64 = 250_000_000
 /// A client that has this much unread output waits for a whole new frame.
 priv const CLIENT_BACKLOG: u64 = 1_048_576
 priv const MAX_PENDING_INPUT: u64 = 33_554_432
@@ -48,8 +50,16 @@ pub struct Pane {
     pub cwd: str
     pub state: AgentState
     pub message: str
-    /// When it last became blocked.
-    pub blocked_at: u64
+    /// When its state last changed.
+    pub state_at: u64
+    /// The program reports `cwd` itself, which also follows a shell started inside the first one.
+    pub reports_cwd: bool
+    /// Is, or has been, an agent, so the sidebar keeps it while its state is unknown.
+    pub agent: bool
+    /// The git branch at `cwd`, if there is one.
+    pub branch: str
+    /// Has done something since its directory and branch were last read.
+    pub moved: bool
     pub tx: std.bytes.Bytes
     pub watched: u8
     pub dirty: bool
@@ -100,6 +110,15 @@ pub enum Drag {
     Program { pane: u64 }
 }
 
+/// The list that finds a pane, as one person is using it.
+pub struct Finder {
+    /// The pane the bar is on.
+    pub chosen: u64
+    pub text: str
+    pub typing: bool
+    pub only: Option<AgentState>
+}
+
 pub enum WaitFor {
     Nothing
     State { pane: u64, wanted: str }
@@ -116,6 +135,8 @@ pub struct Conn {
     pub view: Vec<View>
     pub armed: bool
     pub help: bool
+    /// The list that finds a pane, when it is open.
+    pub finder: Vec<Finder>
     pub prompt: Prompt
     pub drag: Drag
     pub wait: WaitFor
@@ -163,6 +184,9 @@ pub struct Server {
     pub press_at: (u64, u64)
     pub note: str
     pub theme: Theme
+    pub theme_name: str
+    /// The person's home directory, to show paths from it.
+    pub home: str
     pub unsaved: bool
     /// What the layout file holds now.
     pub saved: str
@@ -180,9 +204,9 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
         next_pane: 1, next_tab: 1, cols: 120, rows: 40,
         sidebar: .None,
         places: Placement { panes: [], dividers: [] },
-        areas: regions(120, 40, false, false),
+        areas: regions(120, 40, false),
         chrome_dirty: true, last_frame: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
-        theme: plasma_theme(), unsaved: false, saved: "", stopping: false, ended: false,
+        theme: plasma_theme(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }
 }
@@ -295,14 +319,17 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
     let pid = child.process_id().raw()
     unblock(fd)
     let exit_fd = exit_watch(pid)
+    let term = vt.Terminal.new(r, c)
+    dress(mut term, s.theme)
     s.next_pane += 1
     let p = Pane {
         id, pty: child, fd, pid, exit_fd,
-        term: vt.Terminal.new(r, c),
+        term,
         snap: vt.Snapshot.empty(),
         rows: r, cols: c,
+        reports_cwd: false, agent: is_agent(leaf(program)),
         name: "", program: plain_label(leaf(program), 40), title: "", cwd: cwd.clone(),
-        state: .Unknown, message: "", blocked_at: 0,
+        state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: std.perf.now_ns(), cold: false, reap: exit_fd < 0,
@@ -317,6 +344,26 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
     s.chrome_dirty = true
     s.unsaved = true
     id
+}
+
+/// Tells a pane's emulator the theme, for programs that ask.
+priv fn dress(mut term: vt.Terminal, t: Theme) {
+    term.set_palette(t.palette())
+    term.set_color_scheme(if t.light { .Light } else { .Dark })
+}
+
+/// Draws in another theme from now on. Returns false when there is none by that name.
+pub fn use_theme(mut s: Server, name: str) -> bool needs { System, Native } {
+    let .Some(t) = theme_named(name) else { return false }
+    s.theme = t
+    s.theme_name = name.clone()
+    for i in 0..s.panes.len() {
+        dress(mut s.panes[i].term, t)
+        s.panes[i].full = true
+        take_events(mut s, i)
+    }
+    redraw_all(mut s)
+    true
 }
 
 /// Sends bytes to a pane's program, keeping what it is not ready for.
@@ -369,6 +416,7 @@ priv fn read_pane(mut s: Server, i: u64) -> bool needs { System, Native } {
     if total > 0 {
         s.panes[i].dirty = true
         s.panes[i].cold = true
+        s.panes[i].moved = true
         s.panes[i].reap = s.panes[i].exit_fd < 0
         s.panes[i].last_out = std.perf.now_ns()
         if !s.panes[i].term.modes().sync_output { s.panes[i].sync_since = 0 }
@@ -416,6 +464,7 @@ priv fn take_events(mut s: Server, i: u64) needs { System, Native } {
             }
             .Cwd(path) => {
                 let dir = cwd_of_report(path)
+                if dir.len() > 0 { s.panes[i].reports_cwd = true }
                 if dir.len() > 0 && dir != s.panes[i].cwd {
                     s.panes[i].cwd = dir
                     s.chrome_dirty = true
@@ -434,7 +483,7 @@ priv fn take_events(mut s: Server, i: u64) needs { System, Native } {
                             for f in fields {
                                 if f.key == "msg" { message = report_text(f.value) }
                             }
-                            set_state(mut s, i, state_of_report(state), message)
+                            report_state(mut s, i, state_of_report(state), message)
                         }
                     }
                     // Only the pane a person is looking at may set their clipboard, and none may read it.
@@ -477,14 +526,24 @@ pub fn cwd_of_report(report: str) -> str {
     path
 }
 
+/// What a program says of itself. Clearing its state means that the agent has left the pane.
+pub fn report_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
+    if state == .Unknown && s.panes[i].agent {
+        s.panes[i].agent = is_agent(s.panes[i].program)
+        s.chrome_dirty = true
+    }
+    set_state(mut s, i, state, message)
+}
+
 pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
     let text = plain_label(message, 200)
     if s.panes[i].state == state && s.panes[i].message == text { return }
     // A bell reaches a person who is looking at another window.
     if state == .Blocked && s.panes[i].state != .Blocked {
-        s.panes[i].blocked_at = std.perf.now_ns()
         to_viewers(mut s, K_OUTPUT, b"\x07")
     }
+    if s.panes[i].state != state { s.panes[i].state_at = std.perf.now_ns() }
+    if state != .Unknown { s.panes[i].agent = true }
     s.panes[i].state = state
     s.panes[i].message = text
     s.chrome_dirty = true
@@ -586,13 +645,17 @@ priv fn after(l: Layout, pane: u64) -> Option<u64> {
 
 pub fn sidebar_shown(s: Server) -> bool { s.sidebar ?? (s.cols >= SIDEBAR_FROM) }
 
+/// Whether a tab shows only its active pane: it is zoomed, or the screen is too narrow for more.
+priv fn one_shown(s: Server, t: u64) -> bool {
+    s.tabs[t].zoomed || (s.cols < SPLITS_FROM && s.tabs[t].layout.panes().len() > 1)
+}
+
 /// Works out where everything goes and tells each program its new size.
 pub fn arrange(mut s: Server) needs { System, Native } {
     if s.current >= s.tabs.len() { return }
-    let zoomed = s.tabs[s.current].zoomed
-    s.areas = regions(s.cols, s.rows, sidebar_shown(s), zoomed)
-    s.places = if zoomed {
-        Placement { panes: [Placed { pane: s.tabs[s.current].active, rect: s.areas.panes }], dividers: [] }
+    s.areas = regions(s.cols, s.rows, sidebar_shown(s))
+    s.places = if one_shown(s, s.current) {
+        Placement { panes: [titled(s.tabs[s.current].active, s.areas.panes)], dividers: [] }
     } else {
         s.tabs[s.current].layout.place(s.areas.panes)
     }
@@ -634,13 +697,19 @@ pub fn redraw_all(mut s: Server) {
 /// The directory a new pane next to `pane` should start in.
 pub fn near(s: Server, pane: u64) -> str needs { System, Posix } {
     let .Some(i) = pane_index(s, pane) else { return "" }
-    let asked = cwd_of(s.panes[i].pid)
-    if asked.len() > 0 { asked } else { s.panes[i].cwd.clone() }
+    dir_of(s.panes[i])
+}
+
+/// Where a pane is: what its program reports, or else where its first process is.
+pub fn dir_of(p: Pane) -> str needs { System, Posix } {
+    if p.reports_cwd { return p.cwd.clone() }
+    let asked = cwd_of(p.pid)
+    if asked.len() > 0 { asked } else { p.cwd.clone() }
 }
 
 pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
     needs { System, Native } fails { std.sys.IoError } {
-    let area = regions(s.cols, s.rows, sidebar_shown(s), false).panes
+    let area = regions(s.cols, s.rows, sidebar_shown(s)).panes
     let id = open_pane(mut s, args, cwd, area.h, area.w)?
     let t = Tab { id: s.next_tab, name: "", layout: Layout.single(id), active: id, last: 0, zoomed: false }
     s.next_tab += 1
@@ -697,7 +766,7 @@ pub fn break_pane(mut s: Server, pane: u64) needs { System, Native } {
 pub fn focus_pane(mut s: Server, pane: u64) needs { System, Native } {
     let .Some(t) = tab_of(s, pane) else { return }
     let was = active_pane(s)
-    let moved = s.current != t || (s.tabs[t].zoomed && s.tabs[t].active != pane)
+    let moved = s.current != t || (one_shown(s, t) && s.tabs[t].active != pane)
     s.current = t
     if s.tabs[t].active != pane { s.tabs[t].zoomed = false }
     if s.tabs[t].active != pane { s.tabs[t].last = s.tabs[t].active }
@@ -799,7 +868,7 @@ priv fn accept_all(mut s: Server, listener: i32, uid: u32) needs { System } {
                 let fd = std.os.into_raw(move client)
                 let c = Conn {
                     fd, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent: 0, watched: 0,
-                    view: [], armed: false, help: false, prompt: .None, drag: .None, wait: .Nothing,
+                    view: [], armed: false, help: false, finder: [], prompt: .None, drag: .None, wait: .Nothing,
                     closing: false, gone: false,
                 }
                 watch(mut s.poll, fd, TOKEN_CONN | fd.to_u64(), mut c.watched, 1)
@@ -913,31 +982,79 @@ pub fn check_waits(mut s: Server) {
 
 // Drawing
 
+/// A path as a person would write it.
+priv fn short_path(s: Server, path: str) -> str {
+    if s.home.len() > 1 && path == s.home { return "~" }
+    if s.home.len() > 1 && path.starts_with("${s.home}/") { return "~${path[s.home.len()..path.len()]}" }
+    path.clone()
+}
+
+/// Panes in the order they need a person, and otherwise in the order of the tabs.
+priv fn by_urgency(s: Server) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for want in [5u64, 4, 3, 2, 1, 0] {
+        for t in 0..s.tabs.len() {
+            for id in s.tabs[t].layout.panes() {
+                let .Some(i) = pane_index(s, id) else { continue }
+                if s.panes[i].state.urgency() == want { out.push((t, i)) }
+            }
+        }
+    }
+    out
+}
+
+priv fn whereabouts(s: Server, t: u64, i: u64) -> str {
+    let dir = plain_label(leaf(s.panes[i].cwd), 40)
+    let tab = tab_label(s, s.tabs[t])
+    if dir.len() > 0 { "${dir} / ${tab}" } else { tab }
+}
+
+/// The panes a list shows, after its filters.
+pub fn found_rows(s: Server, f: Finder) -> Vec<FoundRow> {
+    let now = std.perf.now_ns()
+    let want = f.text.lower()
+    let out: Vec<FoundRow> = []
+    for (t, i) in by_urgency(s) {
+        let p = s.panes[i]
+        if f.only is .Some(state) {
+            // Someone looking for what is stuck wants the ones that failed too.
+            if p.state != state && !(state == .Blocked && p.state == .Failed) { continue }
+        }
+        let name = pane_label(p)
+        let detail = whereabouts(s, t, i)
+        if p.branch.len() > 0 { detail = "${detail} (${p.branch})" }
+        if want.len() > 0 && !"${name} ${detail}".lower().contains(want) { continue }
+        let age = if p.state == .Unknown { "" } else { age_text(now.saturating_sub(p.state_at)) }
+        out.push(FoundRow { pane: p.id, name, detail, state: p.state, age })
+    }
+    out
+}
+
 pub fn build_chrome(s: Server, c: u64) -> Chrome {
     let tabs: Vec<TabLabel> = []
     let rows: Vec<SideRow> = []
-    let titles: Vec<FrameTitle> = []
+    let titles: Vec<PaneTitle> = []
     let blocked: u64 = 0
     let front = active_pane(s)
+    for (t, i) in by_urgency(s) {
+        let p = s.panes[i]
+        if p.state == .Blocked { blocked += 1 }
+        if p.state == .Unknown && !p.agent { continue }
+        let detail = if p.message.len() > 0 { p.message.clone() } else { whereabouts(s, t, i) }
+        rows.push(SideRow { pane: p.id, name: pane_label(p), detail, state: p.state, active: p.id == front })
+    }
     for t in 0..s.tabs.len() {
         let state: AgentState = .Unknown
+        let place = ""
         for id in s.tabs[t].layout.panes() {
             let .Some(i) = pane_index(s, id) else { continue }
-            if s.panes[i].state.urgency() > state.urgency() { state = s.panes[i].state }
-            if s.panes[i].state == .Blocked { blocked += 1 }
-            let label = pane_label(s.panes[i])
-            let detail = if s.panes[i].message.len() > 0 {
-                s.panes[i].message.clone()
-            } else {
-                let n = t + 1
-                let dir = plain_label(leaf(s.panes[i].cwd), 40)
-                let tab = tab_label(s, s.tabs[t])
-                if dir.len() > 0 { "${dir}, ${n} ${tab}" } else { "${n} ${tab}" }
-            }
-            rows.push(SideRow { pane: id, name: label.clone(), detail, state: s.panes[i].state, active: id == front })
-            if t == s.current { titles.push(FrameTitle { pane: id, text: label }) }
+            let p = s.panes[i]
+            if p.state.urgency() > state.urgency() { state = p.state }
+            let path = plain_label(short_path(s, p.cwd), 200)
+            if id == s.tabs[t].active { place = if p.branch.len() > 0 { p.branch.clone() } else { path.clone() } }
+            if t == s.current { titles.push(PaneTitle { pane: id, text: pane_label(p), path, state: p.state }) }
         }
-        tabs.push(TabLabel { name: tab_label(s, s.tabs[t]), state, active: t == s.current })
+        tabs.push(TabLabel { name: tab_label(s, s.tabs[t]), state, active: t == s.current, place })
     }
     let alert = false
     let note = match s.conns[c].prompt {
@@ -950,7 +1067,7 @@ pub fn build_chrome(s: Server, c: u64) -> Chrome {
         if !s.panes[i].copy.is_empty() { note = copy_note(s.panes[i].copy[0]) }
     }
     Chrome {
-        session: s.session.clone(), tabs, rows, titles, active_pane: front, blocked, note, alert,
+        session: s.session.clone(), tabs, rows, titles, active_pane: front, zoomed: s.tabs[s.current].zoomed, blocked, note, alert,
         armed: s.conns[c].armed, help: s.conns[c].help, theme: s.theme,
     }
 }
@@ -965,7 +1082,8 @@ priv fn cursor_shape(shape: vt.CursorShape, blink: bool) -> terminal.CursorShape
 
 /// Draws one client's frame and queues the bytes that change its terminal into it.
 priv fn draw_client(mut s: Server, c: u64) needs { System } {
-    let all = s.conns[c].view[0].full
+    // The list changes size with what it shows, so what it no longer covers is drawn again.
+    let all = s.conns[c].view[0].full || (s.chrome_dirty && !s.conns[c].finder.is_empty())
     if all { terminal.clear(mut s.conns[c].view[0].grid) }
     let links = s.conns[c].view[0].look.links
     let front = active_pane(s)
@@ -977,9 +1095,9 @@ priv fn draw_client(mut s: Server, c: u64) needs { System } {
         let copying = !s.panes[i].copy.is_empty()
         if all || s.panes[i].full || s.panes[i].dirty {
             let sel: Option<vt.Selection> = if copying { s.panes[i].copy[0].selection() } else { .None }
-            let _ = draw_pane(mut s.conns[c].view[0].grid, q.rect, s.panes[i].snap, all || s.panes[i].full, sel, links)
+            let _ = draw_pane(mut s.conns[c].view[0].grid, q.rect, s.panes[i].snap, all || s.panes[i].full, sel, links, s.theme)
         }
-        if q.pane != front || s.conns[c].help { continue }
+        if q.pane != front || s.conns[c].help || !s.conns[c].finder.is_empty() { continue }
         if copying {
             let (x, y) = copy_cursor(s.panes[i].copy[0], s.panes[i].snap)
             if x < q.rect.w && y < q.rect.h {
@@ -996,15 +1114,23 @@ priv fn draw_client(mut s: Server, c: u64) needs { System } {
     if all || s.chrome_dirty {
         let chrome = build_chrome(s, c)
         let hits: Vec<Hit> = []
-        if !s.tabs[s.current].zoomed {
-            draw_frame(mut s.conns[c].view[0].grid, s.areas.frame, s.places.panes, chrome)
-        }
+        draw_dividers(mut s.conns[c].view[0].grid, s.areas.rail, s.places, chrome)
+        draw_titles(mut s.conns[c].view[0].grid, s.places.panes, chrome, mut hits)
         draw_sidebar(mut s.conns[c].view[0].grid, s.areas.side, chrome, mut hits)
         draw_status(mut s.conns[c].view[0].grid, s.areas.status, chrome, mut hits)
-        if chrome.help { draw_help(mut s.conns[c].view[0].grid, chrome.theme, s.areas.frame) }
         s.conns[c].view[0].hits = hits
-    } else if s.conns[c].help {
-        draw_help(mut s.conns[c].view[0].grid, s.theme, s.areas.frame)
+    }
+    // On top of the panes, which may have drawn over them.
+    if s.conns[c].help { draw_help(mut s.conns[c].view[0].grid, s.theme, s.areas.panes) }
+    if !s.conns[c].finder.is_empty() {
+        let f = s.conns[c].finder[0]
+        let list = FoundList { rows: found_rows(s, f), chosen: 0, text: f.text.clone(), typing: f.typing, only: f.only }
+        for i in 0..list.rows.len() {
+            if list.rows[i].pane == f.chosen { list.chosen = i }
+        }
+        let hits: Vec<Hit> = []
+        draw_found(mut s.conns[c].view[0].grid, s.theme, s.areas.panes, list, mut hits)
+        s.conns[c].view[0].hits = hits
     }
     s.scratch.clear()
     let n = terminal.diff(mut s.conns[c].view[0].grid, mut s.conns[c].view[0].enc, mut s.scratch)
@@ -1089,6 +1215,18 @@ priv fn held_until(s: Server) -> u64 {
 
 // The loop
 
+/// Reads where a pane is now, and what git has checked out there.
+priv fn look_around(mut s: Server, i: u64) needs { System, Native } {
+    s.panes[i].moved = false
+    let dir = dir_of(s.panes[i])
+    let branch = branch_at(dir)
+    if dir == s.panes[i].cwd && branch == s.panes[i].branch { return }
+    if dir != s.panes[i].cwd { s.unsaved = true }
+    s.panes[i].cwd = dir
+    s.panes[i].branch = branch
+    s.chrome_dirty = true
+}
+
 /// Quiet-time work: packing history, and noticing shells that have gone. Returns when there will
 /// be more to do, or 0 when there is nothing left and the server may sleep.
 priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
@@ -1106,6 +1244,14 @@ priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
                     close_pane(mut s, i)
                     continue
                 }
+            }
+        }
+        if s.panes[i].moved {
+            let due = s.panes[i].last_out + LOOK_NS
+            if now < due {
+                next = soonest(next, due)
+            } else {
+                look_around(mut s, i)
             }
         }
         if s.panes[i].cold {

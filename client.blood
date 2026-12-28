@@ -368,13 +368,34 @@ pub fn run_request(session: str, r: Request, limit_ns: u64, json: bool) -> u8 ne
 /// Reports a pane's state, and stays quiet when there is no session to tell: hooks call this
 /// everywhere, inside plasmux or not.
 pub fn run_status(session: str, r: Request) -> u8 needs { System } {
-    if r.pane == 0 { return 0 }
+    if r.pane != 0 { tell(session, r) }
+    0
+}
+
+/// Sends a request to a session that may not be there.
+priv fn tell(session: str, r: Request) needs { System } {
     let fd = try { dial(socket_path(session)?)? } catch {
-        Refused { .. } => return 0,
-        std.sys.IoError { .. } => return 0,
+        Refused { .. } => return,
+        std.sys.IoError { .. } => return,
     }
     let _ = try { ask(fd, r, 1_000_000_000)? } catch { std.sys.IoError { .. } => Reply { ok: false } }
     std.sys.Net.close_quiet(move fd)
+}
+
+/// Lists the themes, or keeps `name` for every session from now on and shows it in this one.
+pub fn run_theme(session: str, name: str) -> u8 needs { System } fails { std.sys.IoError } {
+    if name.len() == 0 {
+        let now = read_theme()
+        let out = ""
+        for t in themes() { out.push("${if t.name == now { "*" } else { " " }} ${pad(t.name, 12)}  ${t.about}\n") }
+        std.sys.Stdio.write_out(out)?
+        return 0
+    }
+    if !save_theme(name) {
+        say("could not write the theme to your configuration directory")
+        return 1
+    }
+    tell(session, Request { cmd: "theme", text: name.clone() })
     0
 }
 
@@ -403,6 +424,8 @@ priv fn serve_at(session: str, path: str) needs { System, Native } fails { std.s
     unblock(listener)
     let poll = std.sys.Poll.open()?
     let s = server_new(session, path, "${state_dir()}/${session}.json", move poll)
+    s.home = std.sys.Env.var("HOME") ?? ""
+    let _ = use_theme(mut s, read_theme())
     let ran: Result<(), std.sys.IoError> = try { serve(mut s, listener, my_uid())?; .Ok(()) } catch { e => .Err(e) }
     std.sys.Fs.remove(path) ?? ()
     if s.ended {

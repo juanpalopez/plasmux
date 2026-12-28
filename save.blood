@@ -64,8 +64,8 @@ pub fn save(mut s: Server) needs { System, Posix } {
     if s.tabs.is_empty() { return }
     // A shell that does not report its directory is asked for it here.
     for i in 0..s.panes.len() {
-        let dir = cwd_of(s.panes[i].pid)
-        if dir.len() > 0 { s.panes[i].cwd = dir }
+        let dir = dir_of(s.panes[i])
+        s.panes[i].cwd = dir
     }
     let text = write_saved(s)
     if text == s.saved { return }
@@ -89,7 +89,7 @@ pub fn restore(mut s: Server) -> bool needs { System, Native } {
         std.sys.Fs.rename(s.state_file, "${s.state_file}.damaged") ?? ()
         return false
     }
-    let area = regions(s.cols, s.rows, sidebar_shown(s), false).panes
+    let area = regions(s.cols, s.rows, sidebar_shown(s)).panes
     for t in saved.tabs {
         let layout = t.layout.clone()
         let active = t.active

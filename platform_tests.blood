@@ -1,0 +1,14 @@
+namespace plasmux
+
+test "HEAD names a branch or a commit" {
+    assert branch_of("ref: refs/heads/feat/x\n") == "feat/x"
+    assert branch_of("d233d3454d9c9017e95bdf353ea93927599f9a6a\n") == "d233d34"
+}
+
+test "directories on another machine are told apart" {
+    let mounts = "/dev/sda1 / ext4 rw 0 0\nhost:/home /mnt/home nfs4 rw 0 0\n/dev/sdb1 /mnt/home/local ext4 rw 0 0\n"
+    assert !far_in(mounts, "/home/me")
+    assert far_in(mounts, "/mnt/home/me")
+    assert !far_in(mounts, "/mnt/homes")
+    assert !far_in(mounts, "/mnt/home/local/x")
+}

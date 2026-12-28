@@ -60,12 +60,24 @@ pub fn AgentState.urgency(s: AgentState) -> u64 {
     }
 }
 
+/// Whether an agent stands still until a person does something.
+pub fn AgentState.is_urgent(s: AgentState) -> bool { s == .Blocked || s == .Failed }
+
+/// Whether `program` is a coding agent, so that it is listed as one before it reports anything.
+pub fn is_agent(program: str) -> bool {
+    for name in ["claude", "codex", "opencode", "aider", "gemini", "goose", "amp", "cursor-agent", "droid"] {
+        if program == name { return true }
+    }
+    false
+}
+
+/// A different sign for each, so that none rests on its colour.
 pub fn AgentState.mark(s: AgentState) -> str {
     match s {
-        .Unknown => " ",
+        .Unknown => "?",
         .Idle => "○",
-        .Working => "◐",
-        .Blocked => "●",
+        .Working => "●",
+        .Blocked => "!",
         .Done => "✓",
         .Failed => "✗",
     }

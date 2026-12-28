@@ -49,9 +49,11 @@ pub struct Layout {
 pub struct Placed {
     pub pane: u64
     pub rect: Rect
+    /// The row over it, empty when the pane has none.
+    pub title: Rect
 }
 
-/// The line between two halves. `span` is the whole area the split divides.
+/// The line between two halves: a column of its own, or the title row of the lower half. `span` is the whole area the split divides.
 @derive(Copy, Eq, Show)
 pub struct Divider {
     pub node: u64
@@ -153,20 +155,33 @@ pub fn Layout.swap(mut l: Layout, a: u64, b: u64) -> bool {
     true
 }
 
-/// How many cells the first half gets out of `len`, leaving one for the line between.
-priv fn first_len(len: u64, share: u64) -> u64 {
+/// How many columns the first half gets out of `len`, leaving one for the line between.
+priv fn first_cols(len: u64, share: u64) -> u64 {
     if len < 3 { return len }
     let inner = len - 1
     std.num.clamp<u64>(inner * share / 1000, 1, inner - 1)
 }
 
+/// How many rows the upper half gets. Each half needs a title and a row under it.
+priv fn first_rows(len: u64, share: u64) -> u64 {
+    if len < 4 { return len }
+    // To the nearest row, so that an odd one goes to the upper half.
+    std.num.clamp<u64>((len * share + 500) / 1000, 2, len - 2)
+}
+
+/// Gives `pane` the area `r`, with its top row for the title.
+pub fn titled(pane: u64, r: Rect) -> Placed {
+    if r.h < 2 { return Placed { pane, rect: r, title: Rect { h: 0, ..r } } }
+    Placed { pane, rect: Rect { y: r.y + 1, h: r.h - 1, ..r }, title: Rect { h: 1, ..r } }
+}
+
 priv fn place_node(l: Layout, at: u64, r: Rect, mut out: Placement) {
     match l.nodes[at] {
-        .Leaf { pane } => { out.panes.push(Placed { pane, rect: r }) }
+        .Leaf { pane } => { out.panes.push(titled(pane, r)) }
         .Split { axis, share, first, second } => {
             match axis {
                 .Row => {
-                    let a = first_len(r.w, share)
+                    let a = first_cols(r.w, share)
                     let line = if a < r.w { 1u64 } else { 0u64 }
                     place_node(l, first, Rect { w: a, ..r }, mut out)
                     if line == 1 {
@@ -175,13 +190,12 @@ priv fn place_node(l: Layout, at: u64, r: Rect, mut out: Placement) {
                     place_node(l, second, Rect { x: r.x + a + line, w: r.w - a - line, ..r }, mut out)
                 }
                 .Column => {
-                    let a = first_len(r.h, share)
-                    let line = if a < r.h { 1u64 } else { 0u64 }
+                    let a = first_rows(r.h, share)
                     place_node(l, first, Rect { h: a, ..r }, mut out)
-                    if line == 1 {
+                    if a < r.h {
                         out.dividers.push(Divider { node: at, axis, rect: Rect { y: r.y + a, h: 1, ..r }, span: r })
                     }
-                    place_node(l, second, Rect { y: r.y + a + line, h: r.h - a - line, ..r }, mut out)
+                    place_node(l, second, Rect { y: r.y + a, h: r.h - a, ..r }, mut out)
                 }
             }
         }
@@ -189,9 +203,13 @@ priv fn place_node(l: Layout, at: u64, r: Rect, mut out: Placement) {
     }
 }
 
-/// Where every pane and dividing line falls inside `area`.
+/// Where every pane and dividing line falls inside `area`. A pane on its own needs no title.
 pub fn Layout.place(l: Layout, area: Rect) -> Placement {
     let out = Placement { panes: [], dividers: [] }
+    if l.nodes[l.root] is .Leaf { pane } {
+        out.panes.push(Placed { pane, rect: area, title: Rect { h: 0, ..area } })
+        return out
+    }
     place_node(l, l.root, area, mut out)
     out
 }
@@ -205,9 +223,12 @@ pub fn Layout.drag(mut l: Layout, d: Divider, x: u64, y: u64) {
             .Column => (d.span.h, y.saturating_sub(d.span.y)),
         }
         if len < 3 { return }
-        let inner = len - 1
-        // Rounded up, so the line lands on the pointer and not a cell short of it.
-        let share = std.num.clamp<u64>((off * 1000 + inner - 1) / inner, MIN_SHARE, MAX_SHARE)
+        // Rounded the way `first_cols` and `first_rows` undo, so the line lands on the pointer.
+        let exact = match axis {
+            .Row => (off * 1000 + len - 2) / (len - 1),
+            .Column => (off * 1000 + len / 2) / len,
+        }
+        let share = std.num.clamp<u64>(exact, MIN_SHARE, MAX_SHARE)
         l.nodes[d.node] = .Split { axis, share, first, second }
     }
 }

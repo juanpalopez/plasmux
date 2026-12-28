@@ -141,6 +141,7 @@ priv fn on_key(mut s: Server, c: u64, typed: KeyIn) needs { System, Native } {
         }
         return
     }
+    if !s.conns[c].finder.is_empty() { return on_finder(mut s, c, k) }
     if !(s.conns[c].prompt is .None) { return on_prompt(mut s, c, k) }
     if s.conns[c].armed {
         if !k.types() { return }
@@ -208,6 +209,70 @@ pub fn leave_copy(mut s: Server, i: u64) {
     s.chrome_dirty = true
 }
 
+/// Moves the bar `by` rows, stopping at the ends. A pane that has gone leaves it on the first row.
+priv fn move_bar(s: Server, mut f: Finder, by: i64) {
+    let rows = found_rows(s, f)
+    if rows.is_empty() { return }
+    let at: i64 = 0
+    for i in 0..rows.len() {
+        if rows[i].pane == f.chosen { at = i.to_i64() }
+    }
+    let to = std.num.clamp<i64>(at + by, 0, rows.len().to_i64() - 1)
+    f.chosen = rows[to.to_u64()].pane
+}
+
+priv fn close_finder(mut s: Server, c: u64) {
+    s.conns[c].finder.clear()
+    redraw_all(mut s)
+}
+
+/// The keys of tmux's own lists, and a letter for each state.
+priv fn on_finder(mut s: Server, c: u64, k: KeyIn) needs { System, Native } {
+    if !k.types() { return }
+    let Finder { chosen, text, typing, only } = s.conns[c].finder[0]
+    let f = Finder { chosen, text: text.clone(), typing, only }
+    if k.code == terminal.KEY_ENTER {
+        if found_rows(s, f).is_empty() { return }
+        move_bar(s, mut f, 0)
+        close_finder(mut s, c)
+        return focus_pane(mut s, f.chosen)
+    }
+    if k.is_ctrl('c') { return close_finder(mut s, c) }
+    if k.code == terminal.KEY_UP {
+        move_bar(s, mut f, -1)
+    } else if k.code == terminal.KEY_DOWN {
+        move_bar(s, mut f, 1)
+    } else if f.typing {
+        if k.code == terminal.KEY_ESCAPE {
+            f.typing = false
+            f.text = ""
+        } else if k.code == terminal.KEY_BACKSPACE {
+            f.text = drop_last(f.text)
+        } else if (k.held() & (terminal.MOD_CTRL | terminal.MOD_ALT)) == 0 {
+            f.text = "${f.text}${char_text(k.code)}"
+        }
+        move_bar(s, mut f, 0)
+    } else {
+        if k.code == terminal.KEY_ESCAPE { return close_finder(mut s, c) }
+        match k.code {
+            'q' => return close_finder(mut s, c),
+            'k' => move_bar(s, mut f, -1),
+            'j' => move_bar(s, mut f, 1),
+            '/' => { f.typing = true }
+            'a' => { f.only = .None }
+            'b' => { f.only = .Some(.Blocked) }
+            'd' => { f.only = .Some(.Done) }
+            'w' => { f.only = .Some(.Working) }
+            'i' => { f.only = .Some(.Idle) }
+            _ => (),
+        }
+        move_bar(s, mut f, 0)
+    }
+    s.conns[c].finder = [f]
+    // The list may be shorter now, so what was under it has to be drawn again.
+    redraw_all(mut s)
+}
+
 priv fn on_prompt(mut s: Server, c: u64, k: KeyIn) needs { System, Native } {
     if !k.types() { return }
     s.chrome_dirty = true
@@ -267,7 +332,11 @@ pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
         .PrevTab => to_tab(mut s, (s.current + n - 1) % n),
         .ToTab(t) => to_tab(mut s, t),
         .Split(axis) => {
-            let room = if axis == .Row { s.panes[i].cols } else { s.panes[i].rows }
+            // Its share of the split, which is not its size while it has the screen to itself.
+            let room: u64 = 0
+            for q in s.tabs[s.current].layout.place(s.areas.panes).panes {
+                if q.pane == pane { room = if axis == .Row { q.rect.w } else { q.rect.h } }
+            }
             if room < 5 {
                 s.note = "no room to split here"
             } else {
@@ -278,7 +347,7 @@ pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
             }
         }
         .Focus(dir) => {
-            let places = s.tabs[s.current].layout.place(regions(s.cols, s.rows, sidebar_shown(s), false).panes)
+            let places = s.tabs[s.current].layout.place(regions(s.cols, s.rows, sidebar_shown(s)).panes)
             if places.neighbor(pane, dir) is .Some(next) { focus_pane(mut s, next) }
         }
         .NextPane => {
@@ -329,6 +398,18 @@ pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
         }
         .Rename => { s.conns[c].prompt = .RenameTab { text: s.tabs[s.current].name.clone() } }
         .Help => { s.conns[c].help = true }
+        .Find => {
+            if s.areas.panes.w < FOUND_COLS || s.areas.panes.h < FOUND_ROWS {
+                s.note = "no room to show the list here"
+            } else {
+                s.conns[c].finder = [Finder { chosen: pane, text: "", typing: false, only: .None }]
+            }
+        }
+        .NextTheme => {
+            let name = theme_after(s.theme_name)
+            let _ = use_theme(mut s, name)
+            s.note = if save_theme(name) { "theme: ${name}" } else { "theme: ${name}, but it could not be saved" }
+        }
         .Prefix => write_pane(mut s, i, b"\x02"),
         .Unbound => (),
     }
@@ -355,9 +436,9 @@ pub fn next_blocked(s: Server) -> Option<u64> {
     let since: u64 = 0
     for p in s.panes {
         if p.state != .Blocked || p.id == active_pane(s) { continue }
-        if found is .None || p.blocked_at < since {
+        if found is .None || p.state_at < since {
             found = .Some(p.id)
-            since = p.blocked_at
+            since = p.state_at
         }
     }
     found
@@ -376,7 +457,16 @@ priv fn on_paste(mut s: Server, c: u64, text: str) needs { System, Native } {
         s.chrome_dirty = true
         return
     }
-    if !(s.conns[c].prompt is .None) { return }
+    if !s.conns[c].finder.is_empty() {
+        let f = std.mem.replace(mut s.conns[c].finder, [])
+        for i in 0..f.len() {
+            if f[i].typing { f[i].text = "${f[i].text}${plain_label(text, 40)}" }
+            move_bar(s, mut f[i], 0)
+        }
+        s.conns[c].finder = f
+        return redraw_all(mut s)
+    }
+    if s.conns[c].help || !(s.conns[c].prompt is .None) { return }
     if pane_index(s, active_pane(s)) is .Some(i) { paste_into(mut s, i, text) }
 }
 
@@ -399,6 +489,23 @@ priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Native } {
             s.conns[c].help = false
             redraw_all(mut s)
         }
+        return
+    }
+    if !s.conns[c].finder.is_empty() {
+        let by: i64 = if m.kind == terminal.MOUSE_SCROLL_UP { -1 } else if m.kind == terminal.MOUSE_SCROLL_DOWN { 1 } else { 0 }
+        if by != 0 {
+            let f = std.mem.replace(mut s.conns[c].finder, [])
+            for i in 0..f.len() { move_bar(s, mut f[i], by) }
+            s.conns[c].finder = f
+            redraw_all(mut s)
+        }
+        if m.kind != terminal.MOUSE_PRESS { return }
+        let pane: u64 = 0
+        for h in s.conns[c].view[0].hits {
+            if h.rect.contains(x, y) && h.target is .Found(p) { pane = p }
+        }
+        close_finder(mut s, c)
+        if pane != 0 { focus_pane(mut s, pane) }
         return
     }
     // A drag that has begun keeps going wherever the pointer is.
@@ -425,19 +532,24 @@ priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Native } {
     }
     let press = m.kind == terminal.MOUSE_PRESS
     if press && m.button == 0 {
+        // A title row is both: a click goes to its pane and a drag moves the line it stands on.
+        let held = false
+        for d in s.places.dividers {
+            if d.rect.contains(x, y) {
+                s.conns[c].drag = .Line { tab: s.tabs[s.current].id, line: d }
+                held = true
+            }
+        }
         for h in s.conns[c].view[0].hits {
             if !h.rect.contains(x, y) { continue }
             return match h.target {
                 .Tab(t) => to_tab(mut s, t),
                 .Pane(p) => focus_pane(mut s, p),
+                .Blocked => act(mut s, c, .NextBlocked),
+                .Found(_) => (),
             }
         }
-        for d in s.places.dividers {
-            if d.rect.contains(x, y) {
-                s.conns[c].drag = .Line { tab: s.tabs[s.current].id, line: d }
-                return
-            }
-        }
+        if held { return }
     }
     let hit: Option<Placed> = .None
     for q in s.places.panes {
@@ -615,6 +727,10 @@ priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
         s.ended = true
         return yes(mut s, c, 0)
     }
+    if r.cmd == "theme" {
+        if !use_theme(mut s, r.text) { return no(mut s, c, "there is no theme '${r.text}'") }
+        return yes(mut s, c, 0)
+    }
     if r.cmd == "new" { return new_by_command(mut s, c, r) }
     let id = if r.pane == 0 { active_pane(s) } else { r.pane }
     let found = pane_index(s, id)
@@ -670,7 +786,7 @@ priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
         }
         "status" => {
             let .Some(state) = agent_state(r.state) else { return no(mut s, c, "'${r.state}' is not a state") }
-            set_state(mut s, i, state, r.text)
+            report_state(mut s, i, state, r.text)
             yes(mut s, c, id)
         }
         _ => no(mut s, c, "'${r.cmd}' is not a command this session knows"),

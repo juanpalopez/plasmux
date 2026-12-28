@@ -13,6 +13,8 @@ pub enum Command {
     List { json: bool }
     /// Does nothing, quietly, outside a pane.
     Status(Request)
+    /// Shows the themes, or changes to the one named.
+    Theme(str)
     Hooks
     Skill
     Wrong(str)
@@ -115,6 +117,11 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
         "wait" => parse_wait(mut w, here),
         "hooks" => {
             if (w.next() ?? "") == "claude" { .Hooks } else { wrong("which hooks? only 'hooks claude' exists so far") }
+        }
+        "theme" => {
+            let name = w.next() ?? ""
+            if name.len() > 0 && theme_named(name) is .None { return wrong("there is no theme '${name}' (plasmux theme shows them)") }
+            if w.next() is .Some(more) { extra(word, more) } else { .Theme(name) }
         }
         "skill" => .Skill,
         "status" => {
@@ -245,6 +252,7 @@ usage: plasmux [-s NAME] [command]
   kill PANE               close a pane and stop what runs in it
   status STATE [-m TEXT]  say what this pane is doing: working, blocked,
                           done, idle, failed or clear
+  theme [NAME]            show the themes, or change to one
   stop                    end the session and everything in it
   hooks claude            print hooks that make Claude Code report its state
   skill                   print instructions that teach an agent to use plasmux
