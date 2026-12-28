@@ -1,0 +1,200 @@
+name: release
+
+# Builds the files of a release on every platform. It publishes them only when someone starts it
+# by hand from main with "publish" ticked; every other run is a rehearsal. See docs/RELEASING.md.
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the version in package.blood (leave off for a rehearsal)
+        type: boolean
+        default: false
+  pull_request:
+    paths:
+      - .github/actions/setup-blood/**
+      - .github/workflows/release.yml
+      - CHANGELOG.md
+      - install.sh
+      - package.blood
+      - tools/version.sh
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - id: version
+        run: |
+          version=$(sh tools/version.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Check that this version can be published
+        if: inputs.publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::Releases are published from main only."; exit 1; }
+          sh tools/version.sh notes
+          tag=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" \
+            --jq '.[] | select(.ref == "refs/tags/v" + env.VERSION) | .ref')
+          if [ -n "$tag" ]; then
+            echo "::error::v$VERSION is already released. Set a new version first."
+            exit 1
+          fi
+
+  build:
+    name: build (${{ matrix.name }})
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # A program built on Linux needs at least the glibc it was built with, so build on an old
+          # one: 2.34, which Ubuntu 22.04, Debian 12 and RHEL 9 all have or exceed.
+          - name: linux-x64
+            runner: ubuntu-24.04
+            container: almalinux:9
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+            container: almalinux:9
+          - name: macos-arm64
+            runner: macos-15
+            container: ''
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    env:
+      NAME: plasmux-${{ matrix.name }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - if: matrix.container != ''
+        run: dnf install -y -q clang lld git tar gzip findutils
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: ./.github/actions/setup-blood
+      - run: blood check
+      - run: blood test
+      - run: blood lint
+      - name: Build
+        run: |
+          mkdir -p "out/$NAME"
+          blood build -o "out/$NAME/plasmux"
+          [ "$("out/$NAME/plasmux" --version)" = "plasmux $VERSION" ]
+      - name: Pack with the licenses
+        run: |
+          cp LICENSE "out/$NAME/"
+          {
+            echo "plasmux contains parts of the Blood runtime and packages, under these terms."
+            for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
+              printf '\n======== Blood: %s ========\n\n' "$file"
+              cat "$HOME/.blood/default/$file"
+            done
+          } > "out/$NAME/NOTICES.txt"
+          tar -czf "out/$NAME.tar.gz" -C out "$NAME"
+          ls -l "out/$NAME" "out/$NAME.tar.gz"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: ${{ env.NAME }}
+          path: out/${{ env.NAME }}.tar.gz
+          if-no-files-found: error
+
+  pack:
+    needs: [plan, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: plasmux-*
+          merge-multiple: true
+          path: release
+      - run: |
+          cp install.sh release/
+          cd release
+          sha256sum plasmux-linux-x64.tar.gz plasmux-linux-arm64.tar.gz plasmux-macos-arm64.tar.gz install.sh | tee SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  install:
+    name: install (${{ matrix.name }})
+    needs: [plan, pack]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Older and newer systems than the build one.
+          - name: ubuntu-22.04
+            runner: ubuntu-22.04
+          - name: linux-arm64
+            runner: ubuntu-24.04-arm
+          - name: macos-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    env:
+      PLASMUX_BASE_URL: file://${{ github.workspace }}/release
+      PLASMUX_INSTALL_DIR: ${{ github.workspace }}/bin
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release
+          path: release
+      - name: Install and run
+        run: |
+          sh release/install.sh
+          [ "$(bin/plasmux --version)" = "plasmux $VERSION" ]
+      - name: Refuse a changed download
+        run: |
+          for file in release/plasmux-*.tar.gz; do echo changed >> "$file"; done
+          rm bin/plasmux
+          if sh release/install.sh; then echo "::error::A changed download was installed."; exit 1; fi
+          [ -z "$(ls -A bin)" ]
+
+  publish:
+    if: inputs.publish
+    needs: [plan, install]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release
+          path: release
+      # Lets anyone check where a file was built: gh attestation verify FILE -R juanpalopez/plasmux
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: release/*
+      # gh uploads to a draft and publishes last. Publishing is what creates the tag, so a failed
+      # run leaves neither a tag nor a half-filled release.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          sh tools/version.sh notes > notes.md
+          set -- --target "$GITHUB_SHA" --title "plasmux $VERSION" --notes-file notes.md
+          case "$VERSION" in *-*) set -- "$@" --prerelease ;; esac
+          gh release create "v$VERSION" "$@" release/*

@@ -1,0 +1,13 @@
+name: Set up Blood
+description: Install the Blood version that package.blood pins, and fetch the locked packages.
+
+runs:
+  using: composite
+  steps:
+    - shell: sh
+      run: |
+        blood=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' package.blood)
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-blood.sh" "https://raw.githubusercontent.com/anomalyco/blood/v$blood/tools/install/install.sh"
+        sh "$RUNNER_TEMP/install-blood.sh" --version "$blood"
+        echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+        if [ -f package.lock ]; then "$HOME/.blood/bin/blood" pkg fetch; fi
