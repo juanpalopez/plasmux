@@ -114,3 +114,9 @@ test "answers in JSON hold what the command is for" {
     assert answer_json(Request { cmd: "wait", place: "exit" }, ok) == "{\"ok\":true,\"pane\":3,\"code\":7}\n"
     assert answer_json(Request { cmd: "kill" }, Reply { ok: false, error: "no" }) == "{\"ok\":false,\"error\":\"no\"}\n"
 }
+
+test "keys are shown or loaded" {
+    assert line(["keys"]) is .Keys { load: false }
+    assert line(["keys", "load"]) is .Keys { load: true }
+    assert line(["keys", "x"]) is .Wrong(_)
+}

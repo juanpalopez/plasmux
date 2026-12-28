@@ -429,6 +429,42 @@ pub fn run_theme(session: str, name: str, json: bool) -> u8 needs { System } fai
     finish("", json)?
 }
 
+// Keys
+
+/// Prints every key as it is now, or gives a changed file to a running session.
+pub fn run_keys(session: str, load: bool, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    let m = usual_keymap()
+    let file = read_keys()
+    let wrong = change_keys(mut m, file)
+    if load { tell(session, Request { cmd: "keys", text: file }) }
+    if load && !wrong.is_empty() {
+        let why = ""
+        for w in wrong { why.push(if why.len() > 0 { "; ${w}" } else { w }) }
+        return trouble("${config_file("keys")}: ${why}", 1, json)?
+    }
+    if load { return finish("The keys are loaded.\n", json)? }
+    if json {
+        let all: Vec<KeyInfo> = []
+        for b in m.all { all.push(KeyInfo { key: b.key.name(), action: b.action.name() }) }
+        std.sys.Stdio.write_out("${std.json.encode(KeysInfo { prefix: m.prefix.name(), keys: all })}\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out(keys_text(m, config_file("keys")))?
+    0
+}
+
+@derive(std.Json)
+struct KeyInfo {
+    key: str
+    action: str
+}
+
+@derive(std.Json)
+struct KeysInfo {
+    prefix: str
+    keys: Vec<KeyInfo>
+}
+
 // Hooks
 
 priv fn has_hooks(agent: Agent) -> bool needs { System } fails { Refused, Odd } {
@@ -526,6 +562,11 @@ priv fn serve_at(session: str, path: str) needs { System, Native } fails { std.s
     let s = server_new(session, path, "${state_dir()}/${session}.json", move poll)
     s.home = std.sys.Env.var("HOME") ?? ""
     let _ = use_theme(mut s, read_theme())
+    let wrong = change_keys(mut s.keys, read_keys())
+    if !wrong.is_empty() {
+        for w in wrong { say("keys: ${w}") }
+        s.note = "some keys in your file were not understood; 'plasmux keys load' says which"
+    }
     let ran: Result<(), std.sys.IoError> = try { serve(mut s, listener, my_uid())?; .Ok(()) } catch { e => .Err(e) }
     std.sys.Fs.remove(path) ?? ()
     if s.ended {

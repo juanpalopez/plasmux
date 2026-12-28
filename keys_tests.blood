@@ -23,14 +23,14 @@ test "keys reach a plain program as the bytes it expects" {
 }
 
 test "bindings follow tmux" {
-    assert bound(KeyIn { code: 'c' }) == .NewTab
-    assert bound(KeyIn { code: '%', mods: 1 }) == .Split(.Row)
-    assert bound(KeyIn { code: '"', mods: 1 }) == .Split(.Column)
-    assert bound(KeyIn { code: 'b', mods: 4 }) == .Prefix
-    assert bound(KeyIn { code: '3' }) == .ToTab(2)
-    assert bound(KeyIn { code: terminal.KEY_LEFT }) == .Focus(.Left)
-    assert bound(KeyIn { code: terminal.KEY_LEFT, mods: 4 }) == .Resize(.Left)
-    assert bound(KeyIn { code: 'Q' }) == .Unbound
+    assert usual_keymap().bound(KeyIn { code: 'c' }) == .NewTab
+    assert usual_keymap().bound(KeyIn { code: '%', mods: 1 }) == .Split(.Row)
+    assert usual_keymap().bound(KeyIn { code: '"', mods: 1 }) == .Split(.Column)
+    assert usual_keymap().bound(KeyIn { code: 'b', mods: 4 }) == .Prefix
+    assert usual_keymap().bound(KeyIn { code: '3' }) == .ToTab(2)
+    assert usual_keymap().bound(KeyIn { code: terminal.KEY_LEFT }) == .Focus(.Left)
+    assert usual_keymap().bound(KeyIn { code: terminal.KEY_LEFT, mods: 4 }) == .Resize(.Left)
+    assert usual_keymap().bound(KeyIn { code: 'Q' }) == .Unbound
 }
 
 test "a modifier pressed alone is told apart" {
@@ -47,20 +47,20 @@ test "the number pad types digits" {
 test "ctrl works from a keyboard with another alphabet" {
     let k = KeyIn { code: 1080, key: 1080, us_key: 'b', mods: terminal.MOD_CTRL }
     assert k.usual().is_ctrl('b')
-    assert bound(KeyIn { code: 1074, key: 1074, us_key: 'd' }) == .Detach
+    assert usual_keymap().bound(KeyIn { code: 1074, key: 1074, us_key: 'd' }) == .Detach
     // Dvorak types x where a US keyboard has b, and means x.
     assert !(KeyIn { code: 'x', key: 'x', us_key: 'b', mods: terminal.MOD_CTRL }.usual().is_ctrl('b'))
 }
 
 test "the prefix keys are tmux's" {
-    assert bound(KeyIn { code: '}' }) == .SwapNext
-    assert bound(KeyIn { code: '{' }) == .SwapPrev
-    assert bound(KeyIn { code: ';' }) == .LastPane
-    assert bound(KeyIn { code: '!' }) == .Break
-    assert bound(KeyIn { code: terminal.KEY_PAGE_UP }) == .Copy
+    assert usual_keymap().bound(KeyIn { code: '}' }) == .SwapNext
+    assert usual_keymap().bound(KeyIn { code: '{' }) == .SwapPrev
+    assert usual_keymap().bound(KeyIn { code: ';' }) == .LastPane
+    assert usual_keymap().bound(KeyIn { code: '!' }) == .Break
+    assert usual_keymap().bound(KeyIn { code: terminal.KEY_PAGE_UP }) == .Copy
     // tmux lists sessions on s, so plasmux must not use it for something else.
-    assert bound(KeyIn { code: 's' }) == .Unbound
-    assert bound(KeyIn { code: 'b' }) == .Sidebar
+    assert usual_keymap().bound(KeyIn { code: 's' }) == .Unbound
+    assert usual_keymap().bound(KeyIn { code: 'b' }) == .Sidebar
 }
 
 test "each theme is reached by going round" {
