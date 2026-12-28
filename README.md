@@ -2,6 +2,8 @@
 
 <p align="center"><b>A terminal multiplexer written in <a href="https://blood-lang.org">Blood</a>.</b></p>
 
+<p align="center"><a href="https://bloodpulse.dev/p/juanpalopez/plasmux"><img src="https://bloodpulse.dev/api/badge/juanpalopez/plasmux.svg" alt="BloodPulse: juanpalopez/plasmux"></a></p>
+
 > [!WARNING]
 > plasmux is young and has had little use outside its own tests. Blood itself is pre-alpha. Expect rough edges.
 
