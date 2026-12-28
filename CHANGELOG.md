@@ -20,6 +20,7 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 - `plasmux hooks install` and `remove`, for the states of OpenCode and of older versions of Claude Code. Current Claude Code and Codex need no setup.
 - An agent's state clears when the agent exits. A result that nobody has seen yet stays until someone looks.
 - `--json` on every command, and documented exit codes.
+- Every key and the prefix can be changed in `~/.config/plasmux/keys`; `plasmux keys` prints the file to start from.
 - `plasmux skill` to teach an agent the commands.
 - Programs, tabs and splits survive a crash of the background server, and an open window comes back by itself. A second small process keeps the terminals open meanwhile. A program that ends after a crash reports exit code 255.
 - Tabs, splits and folders come back after a restart.

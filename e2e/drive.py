@@ -311,6 +311,21 @@ def main():
     with open(plugin, "w") as f:
         f.write("mine")
     check("leaves another plugin alone", run("hooks", "install", "opencode")[0] == 1 and open(plugin).read() == "mine")
+    # Keys from a file.
+    with open(HOME + "/config/plasmux/keys", "w") as f:
+        f.write("prefix ctrl-a\nv split-right\nq dance\n")
+    code, out, err = run("keys", "load")
+    check("says which key line is wrong", code == 1 and "line 3" in err and "dance" in err, (code, out, err))
+    count = len(panes())
+    t.send(b"\x01v")
+    check("a changed prefix and key work", t.until(lambda: len(panes()) == count + 1), panes())
+    t.send(b"\x01?")
+    check("help shows the changed keys", b"ctrl-a, then" in t.seen and b"v" in t.seen, t.seen[-800:])
+    t.send(b"q")
+    run("kill", str(active()["id"]))
+    os.remove(HOME + "/config/plasmux/keys")
+    check("without the file the usual keys are back", run("keys", "load")[0] == 0 and "prefix ctrl-b\n" in run("keys")[1])
+    t.until(lambda: len(panes()) == count)
     check("status outside a session is quiet", run("status", "working") == (0, "", ""))
 
     run("focus", "1")

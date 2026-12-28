@@ -56,6 +56,8 @@ Run `plasmux` to open your session and again to come back to it. `plasmux -s wor
 | `{`, `}`, `!` | swap with the previous or next pane, move the pane to its own tab |
 | `d`, `?` | detach, show all keys |
 
+`plasmux keys` prints every key. To change some, or the prefix, save its output as `~/.config/plasmux/keys`, edit it and run `plasmux keys load`.
+
 From a script, or from an agent in a pane:
 
 ```sh

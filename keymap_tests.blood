@@ -1,0 +1,63 @@
+namespace plasmux
+
+priv fn changed(file: str) -> Keymap {
+    let m = usual_keymap()
+    assert change_keys(mut m, file).is_empty()
+    m
+}
+
+test "every action and key reads back from its name" {
+    for b in usual_keymap().all {
+        assert b.action != .Unbound
+        assert action_named(b.action.name()) == .Some(b.action)
+        assert chord_named(b.key.name()) == .Some(b.key)
+    }
+    for word in ["ctrl-a", "alt-x", "ctrl-alt-space", "shift-f5", "é", "-", "ctrl--", "hash", "page-down"] {
+        let .Some(c) = chord_named(word) else { assert false; return }
+        assert c.name() == word
+    }
+    for word in ["", "ctrl-", "ab", "f13", "shift-a", "ctrl"] { assert chord_named(word) is .None }
+}
+
+test "printing the keys and reading them back changes nothing" {
+    let m = changed("prefix ctrl-a\nv split-right\nx none")
+    let again = changed(keys_text(m, "/there"))
+    assert again.text() == m.text()
+}
+
+test "a file changes the prefix and the keys it names" {
+    let m = changed("# mine\n\nprefix ctrl-a\n  v   split-right \r\nx none\nalt-1 tab-1\n")
+    assert m.is_prefix(KeyIn { code: 'a', mods: terminal.MOD_CTRL })
+    assert !m.is_prefix(KeyIn { code: 'b', mods: terminal.MOD_CTRL })
+    assert m.bound(KeyIn { code: 'a', mods: terminal.MOD_CTRL }) == .Prefix
+    assert m.bound(KeyIn { code: 'v' }) == .Split(.Row)
+    assert m.bound(KeyIn { code: 'x' }) == .Unbound
+    assert m.bound(KeyIn { code: '1', mods: terminal.MOD_ALT }) == .ToTab(0)
+    assert m.bound(KeyIn { code: 'c' }) == .NewTab
+}
+
+test "holding ctrl on from the prefix still finds the key" {
+    assert usual_keymap().bound(KeyIn { code: 'c', mods: terminal.MOD_CTRL }) == .NewTab
+    assert changed("ctrl-c detach").bound(KeyIn { code: 'c', mods: terminal.MOD_CTRL }) == .Detach
+}
+
+test "lines that make no sense are named, and the others count" {
+    let m = usual_keymap()
+    let wrong = change_keys(mut m, "v split-right\nqq zoom\nv dance\nzoom\nprefix a\nprefix f13")
+    assert wrong.len() == 5
+    assert wrong[0].starts_with("line 2: 'qq'")
+    assert wrong[1].starts_with("line 3: 'dance'")
+    assert m.bound(KeyIn { code: 'v' }) == .Split(.Row)
+    assert m.prefix.name() == "ctrl-b"
+}
+
+test "help shows the keys as they are now" {
+    let usual = usual_keymap().help()
+    assert usual[1].0 == "n  p  1-9"
+    assert usual[4].0 == "arrows  hjkl"
+    assert usual[5].0 == "ctrl/shift-arrows"
+    for (keys, _) in usual { assert keys.len() <= 18 }
+    let mine = changed("x none\n& none\nl last-pane").help()
+    assert mine.len() == usual.len() - 1
+    assert mine[4].0 == "arrows  h  j  k"
+}

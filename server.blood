@@ -217,6 +217,7 @@ pub struct Server {
     pub press_at: (u64, u64)
     pub note: str
     pub theme: Theme
+    pub keys: Keymap
     pub theme_name: str
     /// The person's home directory, to show paths from it.
     pub home: str
@@ -240,7 +241,7 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
         areas: regions(120, 40, false),
         chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, echoed: false, trim: false,
         hold: no_link(), hold_call: 0, hold_starts: [], settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
-        theme: plasma_theme(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, ended: false,
+        theme: plasma_theme(), keys: usual_keymap(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }
 }
@@ -1244,7 +1245,7 @@ pub fn build_chrome(s: Server, c: u64) -> Chrome {
     }
     Chrome {
         session: s.session.clone(), tabs, rows, titles, active_pane: front, zoomed: s.tabs[s.current].zoomed, blocked, note, alert,
-        armed: s.conns[c].armed, help: s.conns[c].help, theme: s.theme,
+        armed: s.conns[c].armed, prefix: s.keys.prefix.name(), help: s.conns[c].help, theme: s.theme,
     }
 }
 
@@ -1297,7 +1298,7 @@ priv fn draw_client(mut s: Server, c: u64) needs { System } {
         s.conns[c].view[0].hits = hits
     }
     // On top of the panes, which may have drawn over them.
-    if s.conns[c].help { draw_help(mut s.conns[c].view[0].grid, s.theme, s.areas.panes) }
+    if s.conns[c].help { draw_help(mut s.conns[c].view[0].grid, s.theme, s.areas.panes, s.keys.prefix.name(), s.keys.help()) }
     if !s.conns[c].finder.is_empty() {
         let f = s.conns[c].finder[0]
         let list = FoundList { rows: found_rows(s, f), chosen: 0, text: f.text.clone(), typing: f.typing, only: f.only }

@@ -25,6 +25,7 @@ priv fn run() -> u8 needs { Screen } fails { std.sys.IoError } {
         .HooksShow(agent) => { std.sys.Stdio.write_out(hooks_text(agent))?; 0 }
         .HooksEdit { agent, add } => run_hooks_edit(agent, add, json)?,
         .Theme(name) => run_theme(line.session, name, json)?,
+        .Keys { load } => run_keys(line.session, load, json)?,
         .Skill => { std.sys.Stdio.write_out(skill_text())?; 0 }
         .Wrong(why) => trouble(why, 2, json)?
         .Attach => attach_here(line.session, here),

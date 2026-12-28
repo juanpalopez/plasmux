@@ -17,6 +17,8 @@ pub enum Command {
     Status(Request)
     /// Shows the themes, or changes to the one named.
     Theme(str)
+    /// Shows the keys, or loads the file that changes them.
+    Keys { load: bool }
     /// Which agents have the hooks.
     HooksList
     HooksShow(Agent)
@@ -136,6 +138,11 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
             let name = w.word() ?? ""
             if name.len() > 0 && theme_named(name) is .None { return wrong("there is no theme '${name}' (plasmux theme shows them)") }
             if w.word() is .Some(more) { extra(word, more) } else { .Theme(name) }
+        }
+        "keys" => {
+            let what = w.word() ?? ""
+            if what.len() > 0 && what != "load" { return extra(word, what) }
+            if w.word() is .Some(more) { extra(word, more) } else { .Keys { load: what == "load" } }
         }
         "skill" => .Skill,
         "status" => {
@@ -279,6 +286,8 @@ usage: plasmux [-s NAME] [command]
   status STATE [-m TEXT]  say what this pane is doing: working, blocked,
                           done, idle, failed or clear
   theme [NAME]            show the themes, or change to one
+  keys                    show every key, in the form of the file that changes them
+  keys load               check that file and use it in a running session
   stop                    end the session and everything in it
   hooks                   show which agents have hooks that report their state
   hooks install AGENT     add them for opencode, or for an older claude
