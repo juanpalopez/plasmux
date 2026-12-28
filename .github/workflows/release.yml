@@ -15,7 +15,7 @@ on:
       - .github/actions/setup-blood/**
       - .github/workflows/release.yml
       - CHANGELOG.md
-      - install.sh
+      - docs/install.sh
       - package.blood
       - tools/version.sh
 
@@ -123,7 +123,7 @@ jobs:
           merge-multiple: true
           path: release
       - run: |
-          cp install.sh release/
+          cp docs/install.sh release/
           cd release
           sha256sum plasmux-linux-x64.tar.gz plasmux-linux-arm64.tar.gz plasmux-macos-arm64.tar.gz install.sh | tee SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -147,12 +147,13 @@ jobs:
           - name: macos-arm64
             runner: macos-15
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
       PLASMUX_BASE_URL: file://${{ github.workspace }}/release
       PLASMUX_INSTALL_DIR: ${{ github.workspace }}/bin
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release
@@ -161,6 +162,9 @@ jobs:
         run: |
           sh release/install.sh
           [ "$(bin/plasmux --version)" = "plasmux $VERSION" ]
+      # ci tests a build made on the runner. This is the file that people download.
+      - name: Drive the installed program in a real terminal
+        run: python3 e2e/drive.py bin/plasmux
       - name: Refuse a changed download
         run: |
           for file in release/plasmux-*.tar.gz; do echo changed >> "$file"; done
