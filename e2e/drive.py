@@ -290,9 +290,9 @@ def main():
     check("a wait times out in JSON", answer("wait", "1", "--state", "done", "--timeout", "1") == (124, {"ok": False, "error": "timed out"}))
     code, out, err = run("hooks", "install", "claude")
     added = json.load(open(link))
-    check("adds hooks", code == 0 and "Stop" in added["hooks"] and "PermissionRequest" in added["hooks"], (out, err, added))
+    check("adds hooks", code == 0 and "Stop" in added["hooks"] and "Notification" in added["hooks"], (out, err, added))
     check("keeps a linked file and its mode", os.path.islink(link) and os.stat(link).st_mode & 0o777 == 0o640)
-    command = added["hooks"]["PermissionRequest"][0]["hooks"][0]["command"]
+    command = added["hooks"]["Notification"][0]["hooks"][0]["command"]
     # From a program that goes on for a moment, as an agent does, or the state would clear at once.
     with open(HOME + "/hook.sh", "w") as f:
         f.write(command + "\nsleep 1\n")

@@ -50,20 +50,16 @@ priv fn hook(event: str, matcher: str, state: str) -> Hook {
     Hook { event: event.clone(), matcher: matcher.clone(), state: state.clone() }
 }
 
-/// Recent versions of Claude Code (2.1.358 for one) also report by themselves. Both say the same.
+/// For versions of Claude Code that do not report by themselves (2.1.358 does). Only events that
+/// they already know: one unknown name, and they ignore the whole settings file.
 priv fn claude_hooks() -> Vec<Hook> {
     [
         // Not "compact", which happens in the middle of work.
         hook("SessionStart", "startup|resume|clear", "idle"),
         hook("UserPromptSubmit", "", "working"),
-        // These two tools wait for an answer.
-        hook("PreToolUse", "AskUserQuestion|ExitPlanMode", "blocked"),
-        hook("PermissionRequest", "", "blocked"),
         hook("Notification", "permission_prompt|elicitation_dialog", "blocked"),
         hook("PostToolUse", "", "working"),
-        hook("PostToolUseFailure", "", "working"),
         hook("Stop", "", "done"),
-        hook("StopFailure", "", "failed"),
         hook("SessionEnd", "", "clear"),
     ]
 }
