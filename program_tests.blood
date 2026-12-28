@@ -127,12 +127,17 @@ test "a program that is not there fails to start" {
 @timeout(ms: 30000)
 test "a program inherits no descriptor of ours" {
     provide { Starts } {
+        // One that nobody marked as ours alone, as the server may itself have been given.
+        let stray = std.os.Libc.open("/dev/null", std.os.O_RDWR, 0)?
+        let _ = std.os.Libc.fcntl(stray, std.os.F_SETFD, 0)?
         // The first is still open while the second starts.
         let first = Program.start(sh("sleep 100"))?
-        let second = Program.start(sh("ls /dev/fd | tr '\\n' ' '; echo end"))?
+        // The shell looks by itself, because a program that lists them has some of its own. A shell
+        // may keep its own from 10 up, so there it looks only for the stray one.
+        let second = Program.start(sh("for n in 3 4 5 6 7 8 9 ${stray}; do if [ -e /dev/fd/$$n ]; then echo open $$n; fi; done; [ -e /dev/fd/0 ] && echo end"))?
         let text = hear(mut second, "end")?
-        // 0, 1, 2 and the one that `ls` reads the list with.
-        assert !text.contains("4") && text.contains("0 1 2")
+        std.os.close_quiet(move std.os.from_raw(stray))
+        assert text.contains("end") && !text.contains("open")
         let _ = second.finish()
         let _ = first.finish()
     }

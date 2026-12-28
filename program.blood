@@ -8,6 +8,9 @@ pub extern service Terminals {
     priv fn unlock(fd: i32) -> i32 fails { std.os.Errno } = "unlockpt";
     /// Zero, or an error number.
     priv fn name_of(fd: i32, mut name: [u8]) -> i32 = "ptsname_r";
+    // Through `syscall`, because older C libraries have no `close_range`.
+    @target(os: "linux")
+    priv fn close_range(nr: i64, ...first: i64, last: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
 }
 
 @derive(Copy, Eq, Show)
@@ -77,6 +80,26 @@ pub fn Program.start(s: Starting) -> Program
 
 priv fn no_ctty() -> i32 { if std.os.target() is .MacOs { 0x20000 } else { 0x100 } }
 
+/// Keeps every descriptor of this process from the programs it starts, also one that it was itself
+/// given by whoever started it.
+priv fn keep_descriptors() needs { Terminals, std.os.Libc } {
+    // `SPAWN_CLOEXEC_DEFAULT` does it on macOS.
+    if std.os.target() is .Linux {
+        try { let _ = Terminals.close_range(CLOSE_RANGE, 3, 0xffff_ffff, CLOSE_RANGE_CLOEXEC)? } catch {
+            // Linux before 5.11.
+            std.os.Errno { .. } => for fd in 3..1024u64 {
+                try { let _ = std.os.Libc.fcntl(fd.to_i32(), std.os.F_SETFD, std.os.FD_CLOEXEC)? } catch {
+                    // Most numbers are not in use.
+                    std.os.Errno { code } => if code != std.os.EBADF { return }
+                }
+            }
+        }
+    }
+}
+
+priv const CLOSE_RANGE: i64 = 436
+priv const CLOSE_RANGE_CLOEXEC: i64 = 4
+
 priv fn start_in(fd: i32, s: Starting) -> u32
     needs { Terminals, Handoff, std.sys.ProcSys, std.os.Libc } fails { std.sys.IoError } {
     let name = std.Vec.filled<u8>(128, 0)
@@ -94,6 +117,7 @@ priv fn start_in(fd: i32, s: Starting) -> u32
     defer std.os.close_quiet(move std.os.from_raw(other))
     try { let _ = std.os.Libc.fcntl(other, std.os.F_SETFD, std.os.FD_CLOEXEC)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
     set_size(other, s.rows, s.cols)
+    keep_descriptors()
 
     let argv: Vec<str> = [s.program.clone()]
     for a in s.args { argv.push(a.clone()) }
