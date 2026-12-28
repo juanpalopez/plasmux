@@ -207,6 +207,36 @@ def main():
     run("send", str(right), "printf '\\033]7501;state=working:msg=aGk\\007'", "--enter")
     check("hears OSC 7501", run("wait", str(right), "--state", "working", "--timeout", "5")[0] == 0, panes())
     check("and its message", any(p["message"] == "hi" for p in panes()), panes())
+    run("send", str(right), "printf '\\033]7501;state=done:id=part\\007\\033]7501;state=idle\\007'", "--enter")
+    # Typing the line did not clear "working", so rest means that the work ended.
+    check("work that ends in rest is done", run("wait", str(right), "--state", "done", "--timeout", "5")[0] == 0, panes())
+    os.makedirs(HOME + "/.claude")
+    os.makedirs(HOME + "/dotfiles")
+    mine = '{\n\t"model": "opus",\n\t"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "say hi"}]}]}\n}\n'
+    with open(HOME + "/dotfiles/settings.json", "w") as f:
+        f.write(mine)
+    os.chmod(HOME + "/dotfiles/settings.json", 0o640)
+    link = HOME + "/.claude/settings.json"
+    os.symlink("../dotfiles/settings.json", link)
+    code, out, err = run("hooks", "install", "claude")
+    added = json.load(open(link))
+    check("adds hooks", code == 0 and "Stop" in added["hooks"] and "PermissionRequest" in added["hooks"], (out, err, added))
+    check("keeps a linked file and its mode", os.path.islink(link) and os.stat(link).st_mode & 0o777 == 0o640)
+    command = added["hooks"]["PermissionRequest"][0]["hooks"][0]["command"]
+    run("send", str(right), command, "--enter")
+    check("a hook reports from a pane", run("wait", str(right), "--state", "blocked", "--timeout", "5")[0] == 0, panes())
+    quiet = subprocess.run(command, shell=True, env=ENV, capture_output=True)
+    check("a hook outside plasmux does nothing", (quiet.returncode, quiet.stdout, quiet.stderr) == (0, b"", b""), quiet)
+    run("hooks", "remove", "claude")
+    check("removing hooks leaves the rest", json.load(open(link)) == json.loads(mine), open(link).read())
+    plugin = HOME + "/config/opencode/plugins/plasmux.js"
+    run("hooks", "install", "opencode")
+    check("adds the OpenCode plugin", os.path.exists(plugin))
+    run("hooks", "remove", "opencode")
+    check("removes it", not os.path.exists(plugin))
+    with open(plugin, "w") as f:
+        f.write("mine")
+    check("leaves another plugin alone", run("hooks", "install", "opencode")[0] == 1 and open(plugin).read() == "mine")
     check("status outside a session is quiet", run("status", "working") == (0, "", ""))
 
     run("focus", "1")

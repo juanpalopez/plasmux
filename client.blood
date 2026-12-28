@@ -402,6 +402,79 @@ pub fn run_theme(session: str, name: str) -> u8 needs { System } fails { std.sys
     0
 }
 
+// Hooks
+
+priv fn has_hooks(agent: Agent) -> bool needs { System } fails { Refused, Odd } {
+    let now = read_settings(hooks_file(agent))?
+    if agent == .OpenCode { is_our_plugin(now) } else { edit_settings(now, false)? != now }
+}
+
+pub fn run_hooks_list() -> u8 needs { System } fails { std.sys.IoError } {
+    let out = "AGENT     HOOKS    FILE\n"
+    for agent in agents() {
+        if agent.needs_no_hooks() {
+            out.push("${pad(agent.word(), 8)}  by itself\n")
+            continue
+        }
+        let on = try { if has_hooks(agent)? { "added" } else { "none" } } catch {
+            Refused { .. } => "?",
+            Odd { .. } => "?",
+        }
+        out.push("${pad(agent.word(), 8)}  ${pad(on, 7)}  ${plain_label(hooks_file(agent), 200)}\n")
+    }
+    out.push("\nplasmux hooks install AGENT adds the hooks, and plasmux hooks remove AGENT takes them out.\n")
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+/// Changes one agent's own settings, and nothing in them that plasmux did not write.
+pub fn run_hooks_edit(agent: Agent, add: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    if agent.needs_no_hooks() {
+        std.sys.Stdio.write_out(hooks_text(agent))?
+        return 0
+    }
+    let path = hooks_file(agent)
+    let why = try { edit_hooks(agent, path, add)?; "" } catch {
+        Refused { why } => why,
+        Odd { why } => "${path} was left as it is, because ${why}",
+    }
+    if why.len() > 0 {
+        say(why)
+        return 1
+    }
+    let done = if add {
+        "Added hooks that report ${agent.title()}'s state to plasmux.\nChanged: ${path}\n${next_step(agent)}\n"
+    } else {
+        "${agent.title()} has no plasmux hooks now.\n"
+    }
+    std.sys.Stdio.write_out(done)?
+    0
+}
+
+priv fn next_step(agent: Agent) -> str {
+    match agent {
+        .Codex => "",
+        .Claude => "Sessions that are already open may need a restart.",
+        .OpenCode => "Start OpenCode again to load it. This works with OpenCode 1, not the preview of 2.",
+    }
+}
+
+priv fn edit_hooks(agent: Agent, path: str, add: bool) needs { System } fails { Refused, Odd } {
+    let now = read_settings(path)?
+    if agent == .Claude {
+        let next = edit_settings(now, add)?
+        if next != now { write_settings(path, next)? }
+        return
+    }
+    let theirs = now.len() > 0 && !is_our_plugin(now)
+    if add {
+        if theirs { fail Odd { why: "plasmux did not write it" } }
+        write_settings(path, hooks_text(agent))?
+    } else if now.len() > 0 && !theirs {
+        try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => fail Refused { why: "cannot delete ${path}" } }
+    }
+}
+
 // Server
 
 pub fn run_server(session: str) -> u8 needs { System, Native } fails { std.sys.IoError } {

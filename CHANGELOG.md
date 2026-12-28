@@ -17,7 +17,8 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 - Mouse support, copy mode with search, 10,000 lines of history per pane, and the system clipboard.
 - A sidebar that shows which agents are working, blocked or done, and a key that goes to the one that has waited longest.
 - Commands to open, read, type into, wait for and close panes from a script or an agent.
-- `plasmux hooks claude` for Claude Code's states, and `plasmux skill` to teach an agent the commands.
+- `plasmux hooks install` and `remove`, for the states of OpenCode and of older versions of Claude Code. Current Claude Code and Codex need no setup.
+- `plasmux skill` to teach an agent the commands.
 - Tabs, splits and folders come back after a restart.
 - Typing stays quick beside a pane that prints without pause, and memory goes back to the system once long output has settled.
 - The program is about a third smaller, and a new session opens sooner.

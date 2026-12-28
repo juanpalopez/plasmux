@@ -15,7 +15,11 @@ pub enum Command {
     Status(Request)
     /// Shows the themes, or changes to the one named.
     Theme(str)
-    Hooks
+    /// Which agents have the hooks.
+    HooksList
+    HooksShow(Agent)
+    /// Adds the hooks to an agent's own settings, or takes them out.
+    HooksEdit { agent: Agent, add: bool }
     Skill
     Wrong(str)
 }
@@ -115,9 +119,7 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
         "stop" => if w.next() is .Some(more) { extra(word, more) } else { .Send(Request { cmd: "stop" }) },
         "new" => parse_new(mut w, here),
         "wait" => parse_wait(mut w, here),
-        "hooks" => {
-            if (w.next() ?? "") == "claude" { .Hooks } else { wrong("which hooks? only 'hooks claude' exists so far") }
-        }
+        "hooks" => parse_hooks(mut w),
         "theme" => {
             let name = w.next() ?? ""
             if name.len() > 0 && theme_named(name) is .None { return wrong("there is no theme '${name}' (plasmux theme shows them)") }
@@ -150,6 +152,18 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
         }
         _ => wrong("unknown command '${word}' (try --help)"),
     }
+}
+
+priv fn parse_hooks(mut w: Words) -> Command {
+    let first = w.next() ?? ""
+    if first.len() == 0 { return .HooksList }
+    let edit = first == "install" || first == "remove"
+    let name = if edit { w.next() ?? "" } else { first }
+    let .Some(agent) = agent_named(name) else {
+        return wrong("hooks are for claude, codex and opencode, as in 'hooks install claude'")
+    }
+    if w.next() is .Some(more) { return extra("hooks", more) }
+    if edit { .HooksEdit { agent, add: first == "install" } } else { .HooksShow(agent) }
 }
 
 priv fn parse_on_pane(word: str, pane: u64, mut w: Words) -> Command {
@@ -254,38 +268,14 @@ usage: plasmux [-s NAME] [command]
                           done, idle, failed or clear
   theme [NAME]            show the themes, or change to one
   stop                    end the session and everything in it
-  hooks claude            print hooks that make Claude Code report its state
+  hooks                   show which agents have hooks that report their state
+  hooks install AGENT     add them for opencode, or for an older claude
+  hooks remove AGENT      undo that; other settings stay as they are
+  hooks AGENT             print the hooks, to add them by hand
   skill                   print instructions that teach an agent to use plasmux
   --version, --help
 
 Inside a session, press ctrl-b and then ? for the keys.
-"
-}
-
-/// Settings for Claude Code. Every hook only reports, and does nothing outside plasmux.
-pub fn claude_hooks() -> str {
-    "{
-  \"hooks\": {
-    \"UserPromptSubmit\": [
-      { \"hooks\": [{ \"type\": \"command\", \"command\": \"plasmux status working\" }] }
-    ],
-    \"PostToolUse\": [
-      { \"hooks\": [{ \"type\": \"command\", \"command\": \"plasmux status working\" }] }
-    ],
-    \"Notification\": [
-      {
-        \"matcher\": \"permission_prompt|elicitation_dialog\",
-        \"hooks\": [{ \"type\": \"command\", \"command\": \"plasmux status blocked\" }]
-      }
-    ],
-    \"Stop\": [
-      { \"hooks\": [{ \"type\": \"command\", \"command\": \"plasmux status done\" }] }
-    ],
-    \"SessionEnd\": [
-      { \"hooks\": [{ \"type\": \"command\", \"command\": \"plasmux status clear\" }] }
-    ]
-  }
-}
 "
 }
 

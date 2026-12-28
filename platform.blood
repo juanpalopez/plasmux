@@ -132,6 +132,48 @@ pub fn state_dir() -> str needs { std.sys.Env } {
     "${home}/.local/state/plasmux"
 }
 
+/// The file where `agent` reads its hooks, or "" when it needs none.
+pub fn hooks_file(agent: Agent) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    match agent {
+        .Claude => "${place("CLAUDE_CONFIG_DIR", "${home}/.claude")}/settings.json",
+        .Codex => "",
+        .OpenCode => "${place("XDG_CONFIG_HOME", "${home}/.config")}/opencode/plugins/plasmux.js",
+    }
+}
+
+/// The directory a variable names, when it names a whole path.
+priv fn place(name: str, usual: str) -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var(name) ?? ""
+    if set.starts_with("/") { set } else { usual.clone() }
+}
+
+/// The text of a settings file, "" when there is none.
+pub fn read_settings(path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let st = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return "" }
+            fail Refused { why: "cannot read ${path}" }
+        }
+    }
+    if st.len > 8_000_000 { fail Refused { why: "${path} is too large to be settings" } }
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail Refused { why: "cannot read ${path}" },
+        std.Malformed { .. } => fail Refused { why: "${path} is not text" },
+    }
+}
+
+/// Replaces a settings file in one step. A link stays a link, and the file keeps who may read it.
+pub fn write_settings(path: str, settings: str) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
+    let cut = path.len()
+    while cut > 1 && path.byte(cut - 1) != '/' { cut -= 1 }
+    std.sys.Fs.make_dir_all(path[0..cut - 1]) ?? ()
+    let real = std.sys.Fs.resolve(path) ?? path
+    try { std.os.save_atomic(real, std.bytes.of_str(settings).view_of())? } catch {
+        std.os.Errno { .. } => fail Refused { why: "cannot write ${path}" },
+    }
+}
+
 priv fn theme_file() -> str needs { std.sys.Env } {
     if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(d) {
         if d.starts_with("/") { return "${d}/plasmux/theme" }

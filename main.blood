@@ -17,7 +17,9 @@ priv fn run() -> u8 needs { Screen } fails { std.sys.IoError } {
     match line.command {
         .Help => { std.sys.Stdio.write_out(help())?; 0 }
         .Version => { std.sys.Stdio.write_out("plasmux ${VERSION}\n")?; 0 }
-        .Hooks => { std.sys.Stdio.write_out(claude_hooks())?; 0 }
+        .HooksList => run_hooks_list()?,
+        .HooksShow(agent) => { std.sys.Stdio.write_out(hooks_text(agent))?; 0 }
+        .HooksEdit { agent, add } => run_hooks_edit(agent, add)?,
         .Theme(name) => run_theme(line.session, name)?,
         .Skill => { std.sys.Stdio.write_out(skill_text())?; 0 }
         .Wrong(why) => { say(why); 2 }
