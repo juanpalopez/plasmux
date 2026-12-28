@@ -462,6 +462,10 @@ pub struct PaneNote {
     pub message: str = ""
     /// On the system's own clock, which outlives the server.
     pub state_at: u64 = 0
+    /// The program that reported the state, or 0.
+    pub by: u32 = 0
+    /// It has ended, and left a result that nobody has seen yet.
+    pub by_ended: bool = false
     /// The size of the whole session.
     pub all_cols: u64 = 0
     pub all_rows: u64 = 0
@@ -538,7 +542,7 @@ pub fn note_of(p: Pane, all_cols: u64, all_rows: u64) -> PaneNote {
     PaneNote {
         rows: p.rows, cols: p.cols, name: p.name.clone(), program: p.program.clone(), title: p.title.clone(),
         cwd: p.cwd.clone(), reports_cwd: p.reports_cwd, agent: p.agent, state: p.state.name(),
-        message: p.message.clone(), state_at: p.state_at, all_cols, all_rows,
+        message: p.message.clone(), state_at: p.state_at, by: p.by, by_ended: p.over, all_cols, all_rows,
     }
 }
 

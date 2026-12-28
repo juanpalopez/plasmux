@@ -37,6 +37,7 @@ pub extern service Posix {
     // Through `syscall`, because older C libraries have no `pidfd_open`.
     @target(os: "linux")
     priv fn pidfd_open(nr: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
+    priv fn tcgetpgrp(fd: i32) -> i32 fails { std.os.Errno } = "tcgetpgrp";
     @target(os: "macos")
     priv fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut out: VnodePaths, size: i32) -> i32 = "proc_pidinfo";
 }
@@ -66,6 +67,12 @@ pub fn exit_watch(pid: u32) -> i32 needs { Posix, std.os.KqueueSys, std.os.Libc 
         std.os.close_quiet(move std.os.from_raw(kq))
     }
     -1
+}
+
+/// The process that leads what a person sees in a terminal, or 0. `fd` is the terminal's other end.
+pub fn in_front(fd: i32) -> u32 needs { Posix } {
+    let pid = try { Posix.tcgetpgrp(fd)? } catch { std.os.Errno { .. } => 0 }
+    if pid > 1 { pid.to_u32() } else { 0 }
 }
 
 pub fn my_uid() -> u32 { std.os.current_euid() ?? 0 }
@@ -131,6 +138,48 @@ pub fn state_dir() -> str needs { std.sys.Env } {
     }
     let home = std.sys.Env.var("HOME") ?? "/tmp"
     "${home}/.local/state/plasmux"
+}
+
+/// The file where `agent` reads its hooks, or "" when it needs none.
+pub fn hooks_file(agent: Agent) -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    match agent {
+        .Claude => "${place("CLAUDE_CONFIG_DIR", "${home}/.claude")}/settings.json",
+        .Codex => "",
+        .OpenCode => "${place("XDG_CONFIG_HOME", "${home}/.config")}/opencode/plugins/plasmux.js",
+    }
+}
+
+/// The directory a variable names, when it names a whole path.
+priv fn place(name: str, usual: str) -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var(name) ?? ""
+    if set.starts_with("/") { set } else { usual.clone() }
+}
+
+/// The text of a settings file, "" when there is none.
+pub fn read_settings(path: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let st = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind == .NotFound { return "" }
+            fail Refused { why: "cannot read ${path}" }
+        }
+    }
+    if st.len > 8_000_000 { fail Refused { why: "${path} is too large to be settings" } }
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail Refused { why: "cannot read ${path}" },
+        std.Malformed { .. } => fail Refused { why: "${path} is not text" },
+    }
+}
+
+/// Replaces a settings file in one step. A link stays a link, and the file keeps who may read it.
+pub fn write_settings(path: str, settings: str) needs { std.sys.Fs, std.os.Libc } fails { Refused } {
+    let cut = path.len()
+    while cut > 1 && path.byte(cut - 1) != '/' { cut -= 1 }
+    std.sys.Fs.make_dir_all(path[0..cut - 1]) ?? ()
+    let real = std.sys.Fs.resolve(path) ?? path
+    try { std.os.save_atomic(real, std.bytes.of_str(settings).view_of())? } catch {
+        std.os.Errno { .. } => fail Refused { why: "cannot write ${path}" },
+    }
 }
 
 priv fn theme_file() -> str needs { std.sys.Env } {

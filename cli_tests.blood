@@ -80,3 +80,37 @@ test "a pane number does not carry over to another session" {
     let pane = match l.command { .Send(r) => r.pane, _ => 9 }
     assert pane == 0
 }
+
+test "hooks are shown, added and removed by agent" {
+    assert line(["hooks"]) is .HooksList
+    assert line(["hooks", "codex"]) is .HooksShow(.Codex)
+    assert line(["hooks", "install", "claude"]) is .HooksEdit { agent: .Claude, add: true }
+    assert line(["hooks", "remove", "opencode"]) is .HooksEdit { agent: .OpenCode, add: false }
+    assert line(["hooks", "install"]) is .Wrong(_)
+    assert line(["hooks", "install", "claude", "codex"]) is .Wrong(_)
+}
+
+test "every command takes --json, before or after its words" {
+    let all = "list --json|--json list|read 3 --json|send 3 hi --json|kill --json 3|new --json|wait 3 --exit --json|stop --json"
+    let more = "status done --json|theme --json|hooks --json|hooks install claude --json|version --json|rename 3 x --json|nonsense a --json"
+    for l in "${all}|${more}".split("|") {
+        let words: Vec<str> = []
+        for w in l.split(" ") { words.push(w.clone()) }
+        assert parse(words, here()).json
+    }
+}
+
+test "a program's own --json stays its own" {
+    let l = parse(["new", "npm", "test", "--json"], here())
+    assert !l.json
+    assert sent(["new", "npm", "test", "--json"]).args == ["npm", "test", "--json"]
+    assert sent(["send", "3", "--", "ls", "--json"]).text == "ls --json"
+}
+
+test "answers in JSON hold what the command is for" {
+    let ok = Reply { ok: true, pane: 3, text: "a \"b\"\n\n", code: 7 }
+    assert answer_json(Request { cmd: "new" }, ok) == "{\"ok\":true,\"pane\":3}\n"
+    assert answer_json(Request { cmd: "read" }, ok) == "{\"ok\":true,\"pane\":3,\"text\":\"a \\\"b\\\"\"}\n"
+    assert answer_json(Request { cmd: "wait", place: "exit" }, ok) == "{\"ok\":true,\"pane\":3,\"code\":7}\n"
+    assert answer_json(Request { cmd: "kill" }, Reply { ok: false, error: "no" }) == "{\"ok\":false,\"error\":\"no\"}\n"
+}

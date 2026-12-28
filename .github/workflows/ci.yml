@@ -33,7 +33,7 @@ jobs:
       - name: Build and run
         run: |
           mkdir -p out
-          blood build -o out/plasmux --release
+          blood build -o out/plasmux --release --opt z
           ./out/plasmux --version
       - name: Drive the built program in a real terminal
         run: python3 e2e/drive.py out/plasmux

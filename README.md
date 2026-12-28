@@ -34,7 +34,7 @@ You need Blood 0.0.25 and Clang 16 or newer, on Linux (x86-64 or arm64) or macOS
 ```sh
 blood pkg fetch
 mkdir -p out
-blood build -o out/plasmux --release
+blood build -o out/plasmux --release --opt z
 ./out/plasmux
 ```
 
@@ -73,7 +73,7 @@ plasmux list --json
 
 ### Agent states
 
-Agents that report their state with OSC 7501 need no setup. For Claude Code, add what `plasmux hooks claude` prints to `~/.claude/settings.json`; the hooks do nothing outside plasmux. `plasmux skill` prints instructions that teach an agent to use other panes.
+Current versions of Claude Code and Codex report their state by themselves (OSC 7501), so they need no setup. For OpenCode 1, run `plasmux hooks install opencode`. An older Claude Code needs `plasmux hooks install claude`, which adds hooks to its settings and leaves the rest alone; `plasmux hooks remove` takes them out again. `plasmux skill` prints instructions that teach an agent to use other panes.
 
 ## Develop
 

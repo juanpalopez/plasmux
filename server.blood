@@ -9,7 +9,9 @@ pub const TOKEN_HOLD: u64 = 1 << 59
 priv const TOKEN_CONN: u64 = 1 << 58
 priv const TOKEN_PANE: u64 = 1 << 57
 priv const TOKEN_EXIT: u64 = 1 << 56
-priv const TOKEN_NUMBER: u64 = (1 << 56) - 1
+/// The program that reported a pane's state has ended.
+priv const TOKEN_AGENT: u64 = 1 << 55
+priv const TOKEN_NUMBER: u64 = (1 << 55) - 1
 
 /// How much one pane may read in one turn, so that a busy one cannot hold up the others.
 priv const READ_TURN: u64 = 65_536
@@ -65,6 +67,12 @@ pub struct Pane {
     pub reports_cwd: bool
     /// Is, or has been, an agent, so the sidebar keeps it while its state is unknown.
     pub agent: bool
+    /// The program that reported the state, when a shell started it, and a descriptor that is
+    /// readable once it has ended, or -1.
+    pub by: u32
+    pub by_fd: i32
+    /// That program has ended, and left a result that nobody has seen yet.
+    pub over: bool
     /// The git branch at `cwd`, if there is one.
     pub branch: str
     /// Has done something since its directory and branch were last read.
@@ -326,6 +334,8 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         ("TERM_PROGRAM_VERSION", VERSION),
         ("PLASMUX_SESSION", s.session.clone()),
         ("PLASMUX_PANE", "${id}"),
+        // For hooks, which then work when plasmux is not on the PATH.
+        ("PLASMUX_BIN", std.sys.Process.self_path() ?? "plasmux"),
     ]
     // What the outer terminal says about itself is not true inside a pane.
     let unset: Vec<str> = [
@@ -355,7 +365,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         rows: r, cols: c,
         reports_cwd: false, agent: is_agent(leaf(program)),
         name: "", program: plain_label(leaf(program), 40), title: "", cwd: cwd.clone(),
-        state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true,
+        state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true, by: 0, by_fd: -1, over: false,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: std.perf.now_ns(), cold: false, reap: exit_fd < 0, changed_at: std.perf.now_ns(),
@@ -405,7 +415,7 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
         reports_cwd: note.reports_cwd, agent: note.agent,
         name: plain_label(note.name, 80), program: plain_label(note.program, 40), title: plain_label(note.title, 80),
         cwd: note.cwd.clone(), state: agent_state(note.state) ?? .Unknown, message: plain_label(note.message, 200),
-        state_at: std.num.min<u64>(note.state_at, now), branch: "", moved: true,
+        state_at: std.num.min<u64>(note.state_at, now), branch: "", moved: true, by: 0, by_fd: -1, over: note.by_ended,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: now, cold: true, reap: exit_fd < 0, changed_at: 0,
@@ -419,6 +429,11 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
         watch(mut s.poll, exit_fd, TOKEN_EXIT | id, mut ignored, 1)
     }
     s.panes.push(move p)
+    if note.by != 0 {
+        let last = s.panes.len() - 1
+        // It may have ended while there was no server to hear it.
+        if !watch_agent(mut s, last, note.by) { agent_ended(mut s, last) }
+    }
     if id >= s.next_pane { s.next_pane = id + 1 }
     true
 }
@@ -576,10 +591,15 @@ priv fn take_events(mut s: Server, i: u64) needs { System, Native } {
                     .ProgramStatus { status, .. } => {
                         if status is .Report { state, fields } {
                             let message = ""
+                            let part = false
                             for f in fields {
                                 if f.key == "msg" { message = report_text(f.value) }
+                                if f.key == "id" { part = true }
                             }
-                            report_state(mut s, i, state_of_report(state), message)
+                            // A program may also report on parts of its work. The pane shows the whole.
+                            if !part {
+                                report_state(mut s, i, state_after(s.panes[i].state, state_of_report(state)), message, 0)
+                            }
                         }
                     }
                     // Only the pane a person is looking at may set their clipboard, and none may read it.
@@ -623,12 +643,62 @@ pub fn cwd_of_report(report: str) -> str {
 }
 
 /// What a program says of itself. Clearing its state means that the agent has left the pane.
-pub fn report_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
-    if state == .Unknown && s.panes[i].agent {
-        s.panes[i].agent = is_agent(s.panes[i].program)
-        s.chrome_dirty = true
+/// `teller` is the process that brought the news, when that is not the agent.
+pub fn report_state(mut s: Server, i: u64, state: AgentState, message: str, teller: u32) needs { System, Native } {
+    s.panes[i].over = false
+    touch(mut s, i)
+    if state == .Unknown {
+        unfollow_agent(mut s, i)
+        if s.panes[i].agent {
+            s.panes[i].agent = is_agent(s.panes[i].program)
+            s.chrome_dirty = true
+        }
+    } else {
+        follow_agent(mut s, i, teller)
     }
     set_state(mut s, i, state, message)
+}
+
+/// Arranges to hear when the agent that a shell started in this pane ends, because it may not say
+/// so. The pane itself closes with the program it was opened for.
+priv fn follow_agent(mut s: Server, i: u64, teller: u32) needs { System, Native } {
+    let pid = in_front(s.panes[i].fd)
+    if pid == 0 || pid == s.panes[i].pid || pid == teller || pid == s.panes[i].by { return }
+    unfollow_agent(mut s, i)
+    let _ = watch_agent(mut s, i, pid)
+}
+
+/// Returns false when `pid` has ended.
+priv fn watch_agent(mut s: Server, i: u64, pid: u32) -> bool needs { System, Native } {
+    let fd = exit_watch(pid)
+    if fd < 0 { return false }
+    s.panes[i].by = pid
+    s.panes[i].by_fd = fd
+    let watched: u8 = 0
+    watch(mut s.poll, fd, TOKEN_AGENT | s.panes[i].id, mut watched, 1)
+    true
+}
+
+priv fn unfollow_agent(mut s: Server, i: u64) needs { System } {
+    let fd = s.panes[i].by_fd
+    s.panes[i].by = 0
+    s.panes[i].by_fd = -1
+    if fd < 0 { return }
+    let watched: u8 = 1
+    watch(mut s.poll, fd, 0, mut watched, 0)
+    std.sys.Net.close_quiet(std.os.from_raw(fd))
+}
+
+/// The agent in a pane has ended. Its result stays until someone has seen it; nothing else it said
+/// is true any more.
+priv fn agent_ended(mut s: Server, i: u64) needs { System, Native } {
+    unfollow_agent(mut s, i)
+    touch(mut s, i)
+    if s.panes[i].state == .Done || s.panes[i].state == .Failed {
+        s.panes[i].over = true
+    } else {
+        report_state(mut s, i, .Unknown, "", 0)
+    }
 }
 
 pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
@@ -666,6 +736,7 @@ pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
         watch(mut s.poll, exit_fd, 0, mut watched, 0)
         std.sys.Net.close_quiet(std.os.from_raw(exit_fd))
     }
+    unfollow_agent(mut s, i)
     let p = try { s.panes.remove(i)? } catch { NotFound {} => return }
     unkeep(mut s, gone, fd)
     let Pane { pty: child, .. } = move p
@@ -883,10 +954,14 @@ pub fn focus_pane(mut s: Server, pane: u64) needs { System, Native } {
 }
 
 /// An agent that is done has been noticed once its pane is in front of someone.
-pub fn mark_seen(mut s: Server) needs { System } {
+pub fn mark_seen(mut s: Server) needs { System, Native } {
     if !has_viewer(s) { return }
     if pane_index(s, active_pane(s)) is .Some(i) {
-        if s.panes[i].state == .Done { set_state(mut s, i, .Idle, "") }
+        if s.panes[i].over {
+            report_state(mut s, i, .Unknown, "", 0)
+        } else if s.panes[i].state == .Done {
+            set_state(mut s, i, .Idle, "")
+        }
     }
 }
 
@@ -1462,6 +1537,10 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fa
                     if !open { close_pane(mut s, i) }
                 }
             }
+        }
+        for ev in ready {
+            if (ev.token.raw & TOKEN_AGENT) == 0 { continue }
+            if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) { agent_ended(mut s, i) }
         }
         for ev in ready {
             if (ev.token.raw & TOKEN_EXIT) == 0 { continue }

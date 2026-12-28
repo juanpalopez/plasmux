@@ -117,11 +117,11 @@ priv fn to_active(mut s: Server, encode: |Pane| -> std.bytes.Bytes) needs { Syst
 
 /// What a key says about the agent it goes to: an answer means it is no longer waiting, and an
 /// interruption that it may have stopped. What it does next is for the agent to report.
-priv fn answered(mut s: Server, i: u64, k: KeyIn) needs { System } {
+priv fn answered(mut s: Server, i: u64, k: KeyIn) needs { System, Native } {
     let stops = k.code == terminal.KEY_ESCAPE || k.is_ctrl('c')
     let answers = stops || k.code == terminal.KEY_ENTER || char_text(k.code).len() > 0
     match s.panes[i].state {
-        .Done => mark_seen(mut s),
+        .Done | .Failed => mark_seen(mut s),
         .Blocked => if answers { set_state(mut s, i, .Unknown, "") },
         .Working => if stops { set_state(mut s, i, .Unknown, "") },
         _ => (),
@@ -787,11 +787,20 @@ priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
         }
         "status" => {
             let .Some(state) = agent_state(r.state) else { return no(mut s, c, "'${r.state}' is not a state") }
-            report_state(mut s, i, state, r.text)
+            let teller = teller_of(s.conns[c].fd)
+            report_state(mut s, i, state, r.text, teller)
             yes(mut s, c, id)
         }
         _ => no(mut s, c, "'${r.cmd}' is not a command this session knows"),
     }
+}
+
+/// The process at the other end of a connection, or 0.
+priv fn teller_of(fd: i32) -> u32 needs { System } {
+    let f = std.os.from_raw(fd)
+    let pid: i32 = try { std.sys.Unix.peer(f)?.pid() ?? 0 } catch { std.sys.IoError { .. } => 0 }
+    let _ = std.os.into_raw(move f)
+    if pid > 0 { pid.to_u32() } else { 0 }
 }
 
 /// The last `n` lines of `text`, leaving out blank ones at the end.

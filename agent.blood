@@ -48,6 +48,12 @@ pub fn state_of_report(state: vt.ProgramState) -> AgentState {
     }
 }
 
+/// What a pane shows after its program reports `now`. Some agents, Codex among them, only say that
+/// they are at rest again when their work ends, and a person wants to see that it did.
+pub fn state_after(before: AgentState, now: AgentState) -> AgentState {
+    if before == .Working && now == .Idle { .Done } else { now }
+}
+
 /// How soon a person should look: higher first. A tab shows the most urgent of its panes.
 pub fn AgentState.urgency(s: AgentState) -> u64 {
     match s {

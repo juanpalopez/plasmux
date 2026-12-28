@@ -1,0 +1,328 @@
+/// Hooks that make coding agents report their state: what goes into each agent's own settings, and
+/// how to add and remove it without touching the rest. No I/O.
+namespace plasmux
+
+@derive(Copy, Eq, Show)
+pub enum Agent {
+    Claude
+    Codex
+    OpenCode
+}
+
+pub fn agents() -> Vec<Agent> { [.Claude, .Codex, .OpenCode] }
+
+pub fn agent_named(word: str) -> Option<Agent> {
+    for a in agents() {
+        if a.word() == word { return .Some(a) }
+    }
+    .None
+}
+
+/// The word that names it on the command line.
+pub fn Agent.word(a: Agent) -> str {
+    match a {
+        .Claude => "claude",
+        .Codex => "codex",
+        .OpenCode => "opencode",
+    }
+}
+
+pub fn Agent.title(a: Agent) -> str {
+    match a {
+        .Claude => "Claude Code",
+        .Codex => "Codex",
+        .OpenCode => "OpenCode",
+    }
+}
+
+/// Whether the agent reports its state by itself (OSC 7501), in every version that has hooks worth
+/// using. Codex runs hooks in one server shared by every pane, where they would name the wrong one.
+pub fn Agent.needs_no_hooks(a: Agent) -> bool { a == .Codex }
+
+/// One thing an agent tells us about. An empty `matcher` hears every kind of the event.
+struct Hook {
+    event: str
+    matcher: str
+    state: str
+}
+
+priv fn hook(event: str, matcher: str, state: str) -> Hook {
+    Hook { event: event.clone(), matcher: matcher.clone(), state: state.clone() }
+}
+
+/// Recent versions of Claude Code (2.1.358 for one) also report by themselves. Both say the same.
+priv fn claude_hooks() -> Vec<Hook> {
+    [
+        // Not "compact", which happens in the middle of work.
+        hook("SessionStart", "startup|resume|clear", "idle"),
+        hook("UserPromptSubmit", "", "working"),
+        // These two tools wait for an answer.
+        hook("PreToolUse", "AskUserQuestion|ExitPlanMode", "blocked"),
+        hook("PermissionRequest", "", "blocked"),
+        hook("Notification", "permission_prompt|elicitation_dialog", "blocked"),
+        hook("PostToolUse", "", "working"),
+        hook("PostToolUseFailure", "", "working"),
+        hook("Stop", "", "done"),
+        hook("StopFailure", "", "failed"),
+        hook("SessionEnd", "", "clear"),
+    ]
+}
+
+/// What a hook runs. It does nothing outside plasmux, and `sh` reads it whatever shell the person
+/// uses. It never names a place on this machine, so that shared settings work on another.
+priv fn hook_command(state: str) -> str {
+    "sh -c '[ -z \"$$PLASMUX_PANE\" ] || \"$${PLASMUX_BIN:-plasmux}\" status ${state}'"
+}
+
+/// Whether plasmux wrote this command, in this version or an earlier one.
+priv fn is_ours(command: str) -> bool {
+    command.starts_with("plasmux status ") || (command.contains("PLASMUX_BIN") && command.contains(" status "))
+}
+
+priv fn text(s: str) -> std.json.Value { .Str { value: s.clone() } }
+
+priv fn list(items: Vec<std.json.Value>) -> std.json.Value {
+    let b = std.buf.new<std.json.Value>()
+    for i in items { b.push(i.clone()) }
+    .List { items: b }
+}
+
+priv fn group_of(h: Hook) -> std.json.Value {
+    let run = std.json.object()
+    run.push("type", text("command"))
+    run.push("command", text(hook_command(h.state)))
+    run.push("timeout", .Number { value: std.json.Number { text: "3" } })
+    let group = std.json.object()
+    if h.matcher.len() > 0 { group.push("matcher", text(h.matcher)) }
+    group.push("hooks", list([(move run).finish()]))
+    (move group).finish()
+}
+
+/// `group` without our hooks: `.None` when nothing else was in it.
+priv fn without_ours(group: std.json.Value) -> Option<std.json.Value> {
+    let std.json.Value.List { items } = group.get("hooks") ?? .Null else { return .Some(group.clone()) }
+    let kept: Vec<std.json.Value> = []
+    for i in 0..items.len() {
+        let ours = match items.get(i).get("command") ?? .Null {
+            .Str { value } => is_ours(value),
+            _ => false,
+        }
+        if !ours { kept.push(items.get(i).clone()) }
+    }
+    if kept.len() == items.len() { return .Some(group.clone()) }
+    if kept.is_empty() { return .None }
+    .Some(with(group, "hooks", list(kept)))
+}
+
+/// `object` with `key` set, in the place it had, or last when it is new.
+priv fn with(object: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let out = std.json.object()
+    let found = false
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) == key {
+                found = true
+                out.push(key, value)
+            } else {
+                out.push(keys.get(i), values.get(i))
+            }
+        }
+    }
+    if !found { out.push(key, value) }
+    (move out).finish()
+}
+
+priv fn without(object: std.json.Value, key: str) -> std.json.Value {
+    let out = std.json.object()
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != key { out.push(keys.get(i), values.get(i)) }
+        }
+    }
+    (move out).finish()
+}
+
+/// Settings that do not look the way the agent documents them. They are left alone.
+pub struct Odd {
+    pub why: str
+}
+
+/// `settings`, the text of a Claude Code file, with our hooks added or removed. Every
+/// other setting keeps its value and its place. Adding twice is the same as adding once.
+pub fn edit_settings(settings: str, add: bool) -> str fails { Odd } {
+    let blank = settings.trim().len() == 0
+    let root: std.json.Value = if blank { std.json.object().finish() } else {
+        try { std.json.decode_value_bytes(std.bytes.of_str(settings).view_of(), 128)? } catch {
+            std.json.Bad { .. } => fail Odd { why: "it is not plain JSON" },
+        }
+    }
+    if !(root is .Object { .. }) { fail Odd { why: "it does not hold a JSON object" } }
+    let old = root.get("hooks") ?? std.json.object().finish()
+    let .Object { keys, values } = old else { fail Odd { why: "its \"hooks\" is not an object" } }
+    let events = std.json.object()
+    let changed = false
+    for i in 0..keys.len() {
+        let .List { items } = values.get(i) else {
+            // Not something we wrote, so it stays as it is.
+            events.push(keys.get(i), values.get(i).clone())
+            continue
+        }
+        let kept: Vec<std.json.Value> = []
+        let cut = false
+        for g in 0..items.len() {
+            let before = items.get(g).clone()
+            if without_ours(before) is .Some(after) {
+                if after != before { cut = true }
+                kept.push(after)
+            } else {
+                cut = true
+            }
+        }
+        changed = changed || cut
+        if cut && kept.is_empty() { continue }
+        events.push(keys.get(i), list(kept))
+    }
+    let hooks = (move events).finish()
+    if !add {
+        if !changed { return settings.clone() }
+        let empty = match hooks { .Object { keys: left, .. } => left.len() == 0, _ => false }
+        let rest = if empty { without(root, "hooks") } else { with(root, "hooks", hooks) }
+        return write_like(settings, rest)
+    }
+    for h in claude_hooks() {
+        let groups: Vec<std.json.Value> = []
+        match hooks.get(h.event) ?? list([]) {
+            .List { items } => for g in 0..items.len() { groups.push(items.get(g).clone()) },
+            _ => fail Odd { why: "its hooks for ${h.event} are not a list" },
+        }
+        groups.push(group_of(h))
+        hooks = with(hooks, h.event, list(groups))
+    }
+    write_like(settings, with(root, "hooks", hooks))
+}
+
+/// JSON text indented the way `before` is.
+priv fn write_like(before: str, value: std.json.Value) -> str {
+    let width: u64 = 2
+    let tabs = false
+    for i in 0..before.len() {
+        if before.byte(i) != '\n' { continue }
+        let n = i + 1
+        while n < before.len() && before.byte(n) == ' ' { n += 1 }
+        if n < before.len() && before.byte(n) == '\t' { tabs = true }
+        if n > i + 1 && n - i - 1 <= 8 { width = n - i - 1 }
+        break
+    }
+    let out = std.json.encode_pretty_with(value, std.json.PrettyOptions { indent: if tabs { 1 } else { width } })
+    if tabs {
+        let lines = ""
+        for line in out.split("\n") {
+            let n: u64 = 0
+            while n < line.len() && line.byte(n) == ' ' { n += 1 }
+            if lines.len() > 0 { lines.push("\n") }
+            for _ in 0..n { lines.push("\t") }
+            lines.push(line[n..line.len()])
+        }
+        out = lines
+    }
+    "${out}\n"
+}
+
+/// What `plasmux hooks AGENT` prints.
+pub fn hooks_text(agent: Agent) -> str {
+    match agent {
+        .Claude => edit_settings("", true) ?? "",
+        .Codex => "Codex reports its state by itself, so there is nothing to add.\n",
+        .OpenCode => opencode_plugin(),
+    }
+}
+
+const PLUGIN_MARK: str = "// plasmux: tells the pane it runs in what OpenCode is doing."
+
+/// Whether `file` is a plugin that plasmux wrote, and so may replace or delete.
+pub fn is_our_plugin(file: str) -> bool { file.starts_with(PLUGIN_MARK) }
+
+/// A plugin for OpenCode 1. OpenCode 2 runs plugins in one server shared by every pane, where they
+/// cannot tell which pane a session is in, so there it loads and says nothing.
+priv fn opencode_plugin() -> str {
+    "${PLUGIN_MARK}
+// Add it with `plasmux hooks install opencode`, remove it with `plasmux hooks remove opencode`.
+import { execFile } from \"node:child_process\"
+
+const inside = Boolean(process.env.PLASMUX_PANE)
+let last = \"\"
+let queue = Promise.resolve()
+
+// One at a time, so that reports arrive in order.
+function report(state) {
+  if (!inside || state === last) return queue
+  last = state
+  const run = (done) =>
+    execFile(process.env.PLASMUX_BIN || \"plasmux\", [\"status\", state], { timeout: 3000 }, () => done())
+  queue = queue.then(() => new Promise(run))
+  return queue
+}
+
+// A session that asks a helper session to do something stays busy itself, so the pane is done only
+// when nothing in it is busy.
+const busy = new Set()
+const asked = new Map()
+const ends = new Map()
+let outcome = \"idle\"
+
+function hear(type, about) {
+  const id = about.sessionID ?? about.info?.id
+  switch (type) {
+    case \"session.status\":
+      if (about.status?.type === \"idle\") return
+      busy.add(id)
+      ends.delete(id)
+      break
+    case \"session.idle\":
+      // It can come twice, and only the first ends anything.
+      if (busy.delete(id)) outcome = ends.get(id) ?? \"done\"
+      ends.delete(id)
+      for (const [request, session] of asked) if (session === id) asked.delete(request)
+      break
+    case \"session.error\": {
+      const end = about.error?.name === \"MessageAbortedError\" ? \"idle\" : \"failed\"
+      if (busy.has(id)) ends.set(id, end)
+      else outcome = end
+      break
+    }
+    case \"session.deleted\":
+      busy.delete(id)
+      ends.delete(id)
+      break
+    case \"permission.asked\":
+    case \"question.asked\":
+      asked.set(about.id, id)
+      break
+    case \"permission.replied\":
+    case \"question.replied\":
+    case \"question.rejected\":
+      asked.delete(about.requestID)
+      break
+    default:
+      return
+  }
+  return report(asked.size > 0 ? \"blocked\" : busy.size > 0 ? \"working\" : outcome)
+}
+
+export default {
+  id: \"plasmux\",
+  server: async () => {
+    report(\"idle\")
+    return {
+      event: async ({ event }) => {
+        hear(event.type, event.properties ?? {})
+      },
+      dispose: async () => {
+        await report(\"clear\")
+      },
+    }
+  },
+  setup() {},
+}
+"
+}

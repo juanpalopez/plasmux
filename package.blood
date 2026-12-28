@@ -17,7 +17,7 @@ Package {
     // `syscall` opens a Linux pidfd, which says when a program ends without having to ask.
     // `plasmux_*` is handoff.c, which passes an open terminal to another process.
     ffi: Ffi {
-        symbols: ["proc_pidinfo", "syscall", "plasmux_*"]
+        symbols: ["proc_pidinfo", "tcgetpgrp", "syscall", "plasmux_*"]
         macos: Link { c_sources: ["handoff.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"] }
         linux: Link { c_sources: ["handoff.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"] }
     }

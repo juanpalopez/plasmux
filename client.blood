@@ -10,7 +10,10 @@ bundle Screen = {
     std.os.ExitCleanup,
 }
 
-priv const START_TRIES: u64 = 300
+priv const START_TRIES: u64 = 350
+/// A server is usually there within a few milliseconds, so look often at first.
+priv const START_QUICK: u64 = 50
+priv const START_QUICK_MS: i64 = 1
 priv const START_PAUSE_MS: i64 = 10
 /// A session lost this often within this time is left alone.
 priv const LOSSES: u64 = 4
@@ -18,6 +21,18 @@ priv const LOSSES_NS: u64 = 60_000_000_000
 priv const TIMED_OUT: u8 = 124
 
 priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("plasmux: ${text}") }
+
+/// Says what went wrong, and returns the exit code for it.
+pub fn trouble(why: str, code: u8, json: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if json { std.sys.Stdio.write_out(failure_json(why))? } else { say(why) }
+    code
+}
+
+/// `text` for a person, or that all went well for a program.
+priv fn finish(text: str, json: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(if json { "{\"ok\":true}\n" } else { text })?
+    0
+}
 
 pub fn socket_path(session: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Refused } {
     let dir = socket_dir()?
@@ -72,8 +87,8 @@ priv fn dial_or_start(session: str) -> std.os.Fd from {} needs { System } fails 
     let first: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
     if move first is .Some(fd) { return fd }
     start_server(session)?
-    for _ in 0..START_TRIES {
-        std.time.sleep(std.time.millis(START_PAUSE_MS))
+    for n in 0..START_TRIES {
+        std.time.sleep(std.time.millis(if n < START_QUICK { START_QUICK_MS } else { START_PAUSE_MS }))
         let again: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
         if move again is .Some(fd) { return fd }
     }
@@ -341,27 +356,29 @@ priv fn ask(fd: std.os.Fd, r: Request, limit_ns: u64) -> Reply needs { System } 
     }
 }
 
+/// A request that was not answered: why, and the exit code for it.
+struct Unanswered {
+    why: str
+    code: u8
+}
+
 /// Runs one request against a session. Only `new` may start the session.
-priv fn request(session: str, r: Request, limit_ns: u64) -> Result<Reply, u8> needs { System } {
+priv fn request(session: str, r: Request, limit_ns: u64) -> Reply needs { System } fails { Unanswered } {
     let fd = try {
         if r.cmd == "new" { dial_or_start(session)? } else { dial_running(session)? }
     } catch {
-        Refused { why } => { say(why); return .Err(1) }
-        std.sys.IoError { .. } => { say("no session '${session}' is running"); return .Err(1) }
+        Refused { why } => fail Unanswered { why, code: 1 },
+        std.sys.IoError { .. } => fail Unanswered { why: "no session '${session}' is running", code: 1 },
     }
-    let answer: Result<Reply, u8> = try { .Ok(ask(fd, r, limit_ns)?) } catch {
-        std.sys.IoError { kind, .. } => {
-            if kind is .TimedOut {
-                say("timed out")
-                .Err(TIMED_OUT)
-            } else {
-                say("the session ended before it answered")
-                .Err(1)
-            }
-        }
+    let answer: Result<Reply, Unanswered> = try { .Ok(ask(fd, r, limit_ns)?) } catch {
+        std.sys.IoError { kind, .. } => .Err(if kind is .TimedOut {
+            Unanswered { why: "timed out", code: TIMED_OUT }
+        } else {
+            Unanswered { why: "the session ended before it answered", code: 1 }
+        }),
     }
     std.sys.Net.close_quiet(move fd)
-    answer
+    answer?
 }
 
 priv fn pad(text: str, width: u64) -> str {
@@ -387,35 +404,30 @@ pub fn list_text(panes: Vec<PaneInfo>) -> str {
 }
 
 pub fn run_request(session: str, r: Request, limit_ns: u64, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
-    let reply = match request(session, r, limit_ns) {
-        .Err(code) => return code,
-        .Ok(reply) => reply.clone(),
+    let reply = try { request(session, r, limit_ns)? } catch {
+        Unanswered { why, code } => return trouble(why, code, json)?,
     }
-    if !reply.ok {
-        say(reply.error)
-        return 1
+    if !reply.ok { return trouble(reply.error, 1, json)? }
+    let code: u8 = if r.cmd == "wait" && r.place == "exit" { std.num.min<u64>(reply.code, 255).to_u8() } else { 0 }
+    if json {
+        std.sys.Stdio.write_out(answer_json(r, reply))?
+        return code
     }
     match r.cmd {
-        "list" => {
-            let text = if json { "${std.json.encode(reply.panes)}\n" } else { list_text(reply.panes) }
-            std.sys.Stdio.write_out(text)?
-        }
+        "list" => std.sys.Stdio.write_out(list_text(reply.panes))?,
         "new" => std.sys.Stdio.write_out("${reply.pane}\n")?,
         "read" => std.sys.Stdio.write_out("${reply.text.trim_end()}\n")?,
-        "wait" => {
-            if r.place == "exit" { return std.num.min<u64>(reply.code, 255).to_u8() }
-            if r.place == "state" { std.sys.Stdio.write_out("${reply.text}\n")? }
-        }
+        "wait" => if r.place == "state" { std.sys.Stdio.write_out("${reply.text}\n")? },
         _ => (),
     }
-    0
+    code
 }
 
 /// Reports a pane's state, and stays quiet when there is no session to tell: hooks call this
 /// everywhere, inside plasmux or not.
-pub fn run_status(session: str, r: Request) -> u8 needs { System } {
+pub fn run_status(session: str, r: Request, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
     if r.pane != 0 { tell(session, r) }
-    0
+    finish("", json)?
 }
 
 /// Sends a request to a session that may not be there.
@@ -428,21 +440,109 @@ priv fn tell(session: str, r: Request) needs { System } {
     std.sys.Net.close_quiet(move fd)
 }
 
+@derive(std.Json)
+struct ThemeInfo {
+    name: str
+    about: str
+    current: bool
+}
+
+@derive(std.Json)
+struct HooksInfo {
+    agent: str
+    /// "added", "none", "unneeded" when the agent reports by itself, or "unreadable".
+    hooks: str
+    file: str
+}
+
 /// Lists the themes, or keeps `name` for every session from now on and shows it in this one.
-pub fn run_theme(session: str, name: str) -> u8 needs { System } fails { std.sys.IoError } {
+pub fn run_theme(session: str, name: str, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
     if name.len() == 0 {
         let now = read_theme()
+        if json {
+            let all: Vec<ThemeInfo> = []
+            for t in themes() { all.push(ThemeInfo { name: t.name.clone(), about: t.about.clone(), current: t.name == now }) }
+            std.sys.Stdio.write_out("${std.json.encode(all)}\n")?
+            return 0
+        }
         let out = ""
         for t in themes() { out.push("${if t.name == now { "*" } else { " " }} ${pad(t.name, 12)}  ${t.about}\n") }
         std.sys.Stdio.write_out(out)?
         return 0
     }
-    if !save_theme(name) {
-        say("could not write the theme to your configuration directory")
-        return 1
-    }
+    if !save_theme(name) { return trouble("could not write the theme to your configuration directory", 1, json)? }
     tell(session, Request { cmd: "theme", text: name.clone() })
+    finish("", json)?
+}
+
+// Hooks
+
+priv fn has_hooks(agent: Agent) -> bool needs { System } fails { Refused, Odd } {
+    let now = read_settings(hooks_file(agent))?
+    if agent == .OpenCode { is_our_plugin(now) } else { edit_settings(now, false)? != now }
+}
+
+pub fn run_hooks_list(json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    let all: Vec<HooksInfo> = []
+    for agent in agents() {
+        let hooks = if agent.needs_no_hooks() { "unneeded" } else {
+            try { if has_hooks(agent)? { "added" } else { "none" } } catch {
+                Refused { .. } => "unreadable",
+                Odd { .. } => "unreadable",
+            }
+        }
+        all.push(HooksInfo { agent: agent.word(), hooks, file: hooks_file(agent) })
+    }
+    if json {
+        std.sys.Stdio.write_out("${std.json.encode(all)}\n")?
+        return 0
+    }
+    let out = "AGENT     HOOKS       FILE\n"
+    for a in all { out.push("${pad(a.agent, 8)}  ${pad(a.hooks, 10)}  ${plain_label(a.file, 200)}\n") }
+    out.push("\nplasmux hooks install AGENT adds the hooks, and plasmux hooks remove AGENT takes them out.\n")
+    std.sys.Stdio.write_out(out)?
     0
+}
+
+/// Changes one agent's own settings, and nothing in them that plasmux did not write.
+pub fn run_hooks_edit(agent: Agent, add: bool, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    if agent.needs_no_hooks() { return finish(hooks_text(agent), json)? }
+    let path = hooks_file(agent)
+    let why = try { edit_hooks(agent, path, add)?; "" } catch {
+        Refused { why } => why,
+        Odd { why } => "${path} was left as it is, because ${why}",
+    }
+    if why.len() > 0 { return trouble(why, 1, json)? }
+    let done = if add {
+        "Added hooks that report ${agent.title()}'s state to plasmux.\nChanged: ${path}\n${next_step(agent)}\n"
+    } else {
+        "${agent.title()} has no plasmux hooks now.\n"
+    }
+    finish(done, json)?
+}
+
+priv fn next_step(agent: Agent) -> str {
+    match agent {
+        .Codex => "",
+        .Claude => "Sessions that are already open may need a restart.",
+        .OpenCode => "Start OpenCode again to load it. This works with OpenCode 1, not the preview of 2.",
+    }
+}
+
+priv fn edit_hooks(agent: Agent, path: str, add: bool) needs { System } fails { Refused, Odd } {
+    let now = read_settings(path)?
+    if agent == .Claude {
+        let next = edit_settings(now, add)?
+        if next != now { write_settings(path, next)? }
+        return
+    }
+    let theirs = now.len() > 0 && !is_our_plugin(now)
+    if add {
+        if theirs { fail Odd { why: "plasmux did not write it" } }
+        write_settings(path, hooks_text(agent))?
+    } else if now.len() > 0 && !theirs {
+        try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => fail Refused { why: "cannot delete ${path}" } }
+    }
 }
 
 // Server
