@@ -18,6 +18,17 @@ valid() {
   printf '%s\n' "$1" | grep -Eqx "$number\.$number\.$number(-rc\.[1-9][0-9]*)?"
 }
 
+# Whether version $1 comes after $2. A release candidate comes before its final version.
+newer() {
+  printf '%s\n%s\n' "$1" "$2" | awk '
+    { count = split($0, part, /[-.]+(rc\.)?/); if (count == 3) part[4] = 1e9
+      for (i = 1; i <= 4; i++) field[NR, i] = part[i] + 0 }
+    END {
+      for (i = 1; i <= 4; i++) if (field[1, i] != field[2, i]) exit !(field[1, i] > field[2, i])
+      exit 1
+    }'
+}
+
 check() {
   in_package=$(package_version)
   in_program=$(program_version)
@@ -54,6 +65,8 @@ case "${1:-}" in
     new=${2:-}
     valid "$new" || die "'$new' is not X.Y.Z or X.Y.Z-rc.N"
     check
+    current=$(package_version)
+    newer "$new" "$current" || die "$new does not come after $current"
     ! grep -Fq "## [$new]" CHANGELOG.md || die "CHANGELOG.md already has $new"
     [ -n "$(notes Unreleased)" ] || die "nothing is listed under Unreleased in CHANGELOG.md"
     rewrite package.blood sed "s/^    version: \".*\"$/    version: \"$new\"/"

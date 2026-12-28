@@ -33,7 +33,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - id: version
         run: |
           version=$(sh tools/version.sh)
@@ -83,7 +83,7 @@ jobs:
     steps:
       - if: matrix.container != ''
         run: dnf install -y -q clang lld git tar gzip findutils
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: ./.github/actions/setup-blood
       - run: blood check
       - run: blood test
@@ -98,14 +98,14 @@ jobs:
           cp LICENSE "out/$NAME/"
           {
             echo "plasmux contains parts of the Blood runtime and packages, under these terms."
-            for file in LICENSE THIRD-PARTY-NOTICES.md; do
+            for file in LICENSE THIRD-PARTY-NOTICES.md UNICODE-LICENSE.txt; do
               printf '\n======== Blood: %s ========\n\n' "$file"
               cat "$HOME/.blood/default/$file"
             done
           } > "out/$NAME/NOTICES.txt"
           tar -czf "out/$NAME.tar.gz" -C out "$NAME"
           ls -l "out/$NAME" "out/$NAME.tar.gz"
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: ${{ env.NAME }}
           path: out/${{ env.NAME }}.tar.gz
@@ -116,8 +116,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           pattern: plasmux-*
           merge-multiple: true
@@ -126,7 +126,7 @@ jobs:
           cp install.sh release/
           cd release
           sha256sum plasmux-linux-x64.tar.gz plasmux-linux-arm64.tar.gz plasmux-macos-arm64.tar.gz install.sh | tee SHA256SUMS
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release
           path: release/
@@ -153,7 +153,7 @@ jobs:
       PLASMUX_INSTALL_DIR: ${{ github.workspace }}/bin
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release
           path: release
@@ -178,13 +178,13 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           name: release
           path: release
       # Lets anyone check where a file was built: gh attestation verify FILE -R juanpalopez/plasmux
-      - uses: actions/attest@v4
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
           subject-path: release/*
       # gh uploads to a draft and publishes last. Publishing is what creates the tag, so a failed

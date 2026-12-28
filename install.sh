@@ -55,7 +55,7 @@ main() {
   cat "$work/$name/plasmux" > "$staged"
   chmod 755 "$staged"
   # Run it before replacing anything, so an unsupported machine keeps the version it has.
-  installed=$("$staged" --version) || die "the program does not run on this machine; see the requirements in the release notes"
+  installed=$("$staged" --version) || die "the program does not run on this machine; see what it needs at https://github.com/juanpalopez/plasmux/blob/main/docs/RELEASING.md#what-the-programs-need"
   mv -f "$staged" "$dir/plasmux"
   staged=
 
