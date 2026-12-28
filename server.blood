@@ -1283,27 +1283,20 @@ priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
             let due = s.panes[i].last_out + COLD_NS
             if now < due {
                 next = soonest(next, due)
-            } else if s.panes[i].term.compress_cold_scrollback(COLD_PAGES).has_more {
-                next = now
             } else {
-                s.panes[i].cold = false
-                s.trim = true
+                let packed = s.panes[i].term.compress_cold_scrollback(COLD_PAGES)
+                if packed.pages_compressed > 0 { s.trim = true }
+                if packed.has_more { next = now } else { s.panes[i].cold = false }
             }
         }
         i += 1
     }
-    if s.trim && !any_cold(s) {
+    // Not between two steps of the same work.
+    if s.trim && next != now {
         s.trim = false
         let _ = std.mem.trim_heap()
     }
     next
-}
-
-priv fn any_cold(s: Server) -> bool {
-    for p in s.panes {
-        if p.cold { return true }
-    }
-    false
 }
 
 /// Serves until the last pane closes or someone asks it to stop.
