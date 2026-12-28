@@ -59,27 +59,42 @@ h1{font-size:12.3vw;letter-spacing:-.01em;line-height:.86;white-space:nowrap;mar
 
 /* preview: every size is relative to the frame, so it keeps the desktop shape on a phone */
 #preview{container-type:inline-size;min-width:0}
-.pv{background:var(--bg);color:var(--fg);font-size:min(13px,1.5cqw);line-height:1.6;min-width:0;position:relative;border:3px solid var(--clot)}
+.pv{background:var(--bg);color:var(--fg);font-size:min(13px,1.5cqw);--ln:max(1px,0.154em);line-height:1.6;min-width:0;position:relative;border:3px solid var(--clot)}
 .pv :focus-visible,.pv:focus-visible{outline-color:var(--ac)}
 .top{display:flex;justify-content:space-between;gap:0.923em;padding:0.769em 1.077em;color:var(--mu);border-bottom:max(1px,0.154em) solid var(--bd)}
 .top b{color:var(--oa);background:var(--ac);padding:0 0.615em}
 .mid{display:flex;height:33.846em}
-.side{width:15.077em;flex:none;border-right:max(1px,0.154em) solid var(--bd);padding:1.077em 0}
-.side p{padding:0 1.077em 0.462em;color:var(--mu)}
+.side{width:17.5em;flex:none;border-right:var(--ln) solid var(--bd);padding:0.6em 0;overflow:hidden}
+.side p{padding:0 1em 0.5em;color:var(--mu)}
+.side ul+p{padding-top:1em}
 .side ul{list-style:none;margin:0;padding:0}
-.side li{padding:0.538em 1.077em;display:flex;justify-content:space-between}
-.side b{font-weight:700}.mu{color:var(--mu)}.ac{color:var(--ac)}
+.side li{padding:0.25em 1em;margin-bottom:0.6em;display:grid;grid-template-columns:1.9em 1fr auto;align-items:center;line-height:1.5}
+.side li>.mu:last-child{grid-column:2/-1}
+.side .sel{background:color-mix(in srgb,var(--bd) 55%,var(--bg))}
+.side .sel .mu{color:var(--fg)}
+b{font-weight:700}.mu{color:var(--mu)}.ac{color:var(--ac)}
 .al{background:var(--al);color:var(--ol);font-weight:700;padding:0 0.462em}
-#panes{flex:1;min-width:0;display:flex;padding:1.077em 0.769em 0.769em;outline-offset:-0.231em}
-.split{display:flex;flex:1 1 0;min-width:0;min-height:0;gap:0.769em}
-.split.col{flex-direction:column;gap:1.077em}
-.pane{flex:1 1 0;min-width:0;min-height:0;border:max(1px,0.154em) solid var(--bd);position:relative;padding:1.077em 1.077em 0.615em;cursor:pointer}
-.pane>span{position:absolute;top:-0.923em;left:0.769em;background:var(--bg);padding:0 0.538em;color:var(--mu)}
-.pane pre{margin:0;white-space:pre-wrap;height:100%;overflow:hidden}
-.pane.on{border-color:var(--ac)}.pane.on>span{color:var(--ac);font-weight:700}
+/* state marks: a shape as well as a colour */
+.m{display:inline-block;width:0.72em;height:0.72em;flex:none}
+.m.work{background:currentColor;border-radius:50%;color:var(--ac)}
+.m.idle{border:max(1px,0.12em) solid var(--mu);border-radius:50%}
+.m.done{width:0.42em;height:0.8em;border:solid var(--fg);border-width:0 max(1px,0.16em) max(1px,0.16em) 0;transform:translate(0.15em,-0.1em) rotate(40deg)}
+.m.stop{width:1.25em;height:1.5em;margin-left:-0.27em;background:var(--al);color:var(--ol);font-weight:700;line-height:1.5;text-align:center}
+.m.stop::before{content:"!"}
+#panes{flex:1;min-width:0;display:flex;overflow:hidden;outline-offset:-0.231em}
+.split{display:flex;flex:1 1 0;min-width:0;min-height:0;gap:var(--ln);background:var(--bd)}
+.split.col{flex-direction:column;gap:0}
+.pane{flex:1 1 0;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;background:var(--bg);cursor:pointer}
+.pane>span{display:flex;align-items:center;gap:0.6em;flex:none;padding:0 0.8em;white-space:nowrap;overflow:hidden;background:color-mix(in srgb,var(--bd) 55%,var(--bg))}
+.pane>span i:last-child{color:var(--fg)}
+.pane pre{margin:0;padding:1em 1.4em 0.6em;white-space:pre-wrap;flex:1;min-height:0;overflow:hidden}
+.pane.on{z-index:1;box-shadow:var(--ln) 0 var(--ac),calc(-1*var(--ln)) 0 var(--ac)}
+.pane.on>span{background:var(--ac)}.pane.on>span,.pane.on>span i:last-child,.pane.on .work{color:var(--oa)}
+#panes>.pane>span{display:none}
 .pane.on pre::after{content:"";display:inline-block;width:0.692em;height:1.308em;background:var(--ac);vertical-align:-0.231em}
-.foot{display:flex;flex-wrap:wrap;gap:0.308em 1.077em;background:var(--ac);color:var(--oa);padding:0.615em 1.077em;font-weight:700}
-.foot .al{margin-left:auto}
+.foot{display:flex;align-items:center;gap:1.077em;white-space:nowrap;background:var(--ac);color:var(--oa);padding:0.3em 1.077em;font-weight:700}
+.foot .tab{background:var(--bg);color:var(--fg);padding:0 0.7em;display:flex;gap:0.8em}.foot .tab .stop{margin:0 -0.7em 0 0;height:1.6em;line-height:1.6}
+.foot .al:last-child{margin-left:auto}
 .ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
 .ctl button{font:inherit;font-size:13px;color:var(--clot);background:none;border:2px solid var(--clot);padding:9px 14px;min-height:44px;cursor:pointer}
 .ctl button:hover{background:var(--serum)}
@@ -168,12 +183,17 @@ i{font-style:normal}
 <div class="top"><span id="pvt">plasmux</span><b>Design preview, not the app</b></div>
 <div class="mid">
 <div class="side"><p>Agents</p><ul>
-<li><b>claude</b><span class="ac">working</span></li>
-<li><b>codex</b><span class="al">blocked</span></li>
-<li><b>opencode</b><span class="mu">idle</span></li></ul></div>
+<li><i class="m stop"></i><b>codex</b><span class="al">blocked</span><span class="mu">plasmux / build</span></li>
+<li><i class="m done"></i><b>opencode</b><span class="">done</span><span class="mu">docs / site</span></li>
+<li class="sel"><i class="m work"></i><b>claude</b><span class="ac">working</span><span class="mu">plasmux / build</span></li>
+<li><i class="m idle"></i><b>claude</b><span class="mu">idle</span><span class="mu">api / tests</span></li>
+</ul><p>Workspaces</p><ul>
+<li class="sel"><i class="m stop"></i><b>plasmux</b><span></span><span class="mu">fix/split-ratio</span></li>
+<li><i class="m done"></i><b>docs</b><span></span><span class="mu">main</span></li>
+</ul></div>
 <div id="panes" tabindex="0" role="group" aria-label="Preview panes" aria-describedby="keys">
 <div class="split row">
-<div class="pane on"><span>claude</span><pre><i class="mu">&gt; keep the split ratio when the window resizes</i>
+<div class="pane on"><span><i class="m work"></i><b>claude</b> <i>~/plasmux</i></span><pre><i class="mu">&gt; keep the split ratio when the window resizes</i>
 
 The layout stores widths in cells, so each resize rounds and the panes drift. I will store a ratio instead.
 
@@ -181,19 +201,19 @@ The layout stores widths in cells, so each resize rounds and the panes drift. I 
 
 &gt; </pre></div>
 <div class="split col">
-<div class="pane"><span>codex</span><pre>Ready to push <i class="ac">pty-resize</i>.
+<div class="pane"><span><i class="m stop"></i><b>codex</b> <i>~/plasmux</i></span><pre>Ready to push <i class="ac">pty-resize</i>.
 
 <i class="al">Allow git push?</i>
 1. Yes, once
 2. No
 </pre></div>
-<div class="pane"><span>shell</span><pre><i class="ac">~/plasmux $</i> git status
+<div class="pane"><span><b>shell</b> <i>~/plasmux</i></span><pre><i class="ac">~/plasmux $</i> git status
 On branch main
 nothing to commit
 
 <i class="ac">~/plasmux $</i> </pre></div>
 </div></div></div></div>
-<div class="foot"><span>plasmux</span><span>1 build</span><span>2 logs</span><span class="al">1 agent blocked</span></div>
+<div class="foot"><span>plasmux</span><span class="tab">1 build<i class="m stop"></i></span><span>2 logs</span><span>3 notes</span><span class="al">1 needs you</span></div>
 </div>
 <div id="js" hidden>
 <div class="ctl"><button type="button" data-do="right">Split right</button><button type="button" data-do="down">Split down</button><button type="button" data-do="close">Close pane</button><button type="button" data-do="reset">Reset</button></div>
@@ -257,7 +277,7 @@ blood build -o out/plasmux
 
 <footer><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><div><ul>
 <li><a href="https://github.com/juanpalopez/plasmux">GitHub</a></li><li><a href="https://github.com/juanpalopez/plasmux/issues">Report a bug</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/CONTRIBUTING.md">Contribute</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/docs/brand/BRAND.md">Brand files</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/LICENSE">MIT license</a></li></ul>
-<p>This page is about 58 KB, fonts included, with no framework and no tracking. Fonts: Bricolage Grotesque and Martian Mono, under the <a href="site/fonts/OFL-Martian-Mono.txt">Open Font License</a>.</p></div></footer>
+<p>This page is about 52 KB, fonts included, with no framework and no tracking. Fonts: Bricolage Grotesque and Martian Mono, under the <a href="site/fonts/OFL-Martian-Mono.txt">Open Font License</a>.</p></div></footer>
 
 <script>
 (() => {
@@ -273,7 +293,7 @@ blood build -o out/plasmux
   $('#js').hidden = false;
   const on = () => $('.pane.on', root);
   const select = p => { all('.pane.on', root).forEach(x => x.classList.remove('on')); p.classList.add('on') };
-  const name = p => $('span', p).textContent;
+  const name = p => $('span b', p).textContent;
 
   function split(col) {
     const p = on(), r = p.getBoundingClientRect(), em = parseFloat(getComputedStyle(root).fontSize);
@@ -281,7 +301,7 @@ blood build -o out/plasmux
     const box = document.createElement('div'), n = document.createElement('div'), b = bodies[made++ % bodies.length];
     box.className = 'split ' + (col ? 'col' : 'row');
     n.className = 'pane';
-    n.innerHTML = `<span>${b[0]}</span><pre>${b[1]}</pre>`;
+    n.innerHTML = `<span><b>${b[0]}</b> <i>~/plasmux</i></span><pre>${b[1]}</pre>`;
     p.replaceWith(box);
     box.append(p, n);
     select(n);

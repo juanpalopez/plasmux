@@ -20,6 +20,12 @@ Before every push, run all of them. CI runs the same steps on Linux x64, Linux a
 
 Learn the language from the installed toolchain, not from memory, because Blood is pre-alpha and changes often: `blood guide` for the language, `blood guide std` for the standard library, `blood guide list` for all topics.
 
+The homepage is `docs/index.html`. After a change under `docs/`, run its own check, which CI repeats in Chromium, Firefox and WebKit:
+
+```sh
+cd tools/homepage && npm ci && npx playwright install chromium && node check.mjs chromium
+```
+
 ## Workflow
 
 - Never commit to `main`. It is protected: work on a branch, open a pull request, wait for green CI, squash merge.
