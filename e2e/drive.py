@@ -225,9 +225,9 @@ def main():
     check("a wait times out in JSON", answer("wait", "1", "--state", "done", "--timeout", "1") == (124, {"ok": False, "error": "timed out"}))
     code, out, err = run("hooks", "install", "claude")
     added = json.load(open(link))
-    check("adds hooks", code == 0 and "Stop" in added["hooks"] and "PermissionRequest" in added["hooks"], (out, err, added))
+    check("adds hooks", code == 0 and "Stop" in added["hooks"] and "Notification" in added["hooks"], (out, err, added))
     check("keeps a linked file and its mode", os.path.islink(link) and os.stat(link).st_mode & 0o777 == 0o640)
-    command = added["hooks"]["PermissionRequest"][0]["hooks"][0]["command"]
+    command = added["hooks"]["Notification"][0]["hooks"][0]["command"]
     run("send", str(right), command + "; sleep 0.5", "--enter")
     check("a hook reports from a pane", run("wait", str(right), "--state", "blocked", "--timeout", "5")[0] == 0, panes())
     run("send", str(right), "sh -c 'printf \"\\033]7501;state=working\\007\"; sleep 1'", "--enter")

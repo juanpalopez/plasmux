@@ -74,3 +74,15 @@ test "only our own plugin counts as ours" {
     assert is_our_plugin(hooks_text(.OpenCode))
     assert !is_our_plugin("export default {}")
 }
+
+test "hooks name only events that Claude Code has had since 2.0" {
+    // An unknown event makes these versions ignore every setting in the file.
+    let known = ["SessionStart", "SessionEnd", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Notification", "Stop"]
+    let .Object { keys, .. } = parsed(edit_settings("", true) ?? "").get("hooks") ?? .Null else { assert false; return }
+    assert keys.len() > 0
+    for i in 0..keys.len() {
+        let found = false
+        for k in known { found = found || k == keys.get(i) }
+        assert found
+    }
+}
