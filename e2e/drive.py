@@ -218,6 +218,11 @@ def main():
     os.chmod(HOME + "/dotfiles/settings.json", 0o640)
     link = HOME + "/.claude/settings.json"
     os.symlink("../dotfiles/settings.json", link)
+    answer = lambda *words: (lambda r: (r[0], json.loads(r[1])))(run(*words, "--json"))
+    check("answers in JSON", answer("read", "1")[1]["pane"] == 1 and answer("focus", str(right)) == (0, {"ok": True, "pane": right}))
+    check("fails in JSON", answer("read", "999") == (1, {"ok": False, "error": "there is no pane 999"}), answer("read", "999"))
+    check("a wrong command fails in JSON", answer("nonsense")[0] == 2)
+    check("a wait times out in JSON", answer("wait", "1", "--state", "done", "--timeout", "1") == (124, {"ok": False, "error": "timed out"}))
     code, out, err = run("hooks", "install", "claude")
     added = json.load(open(link))
     check("adds hooks", code == 0 and "Stop" in added["hooks"] and "PermissionRequest" in added["hooks"], (out, err, added))

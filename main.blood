@@ -14,20 +14,24 @@ priv fn run() -> u8 needs { Screen } fails { std.sys.IoError } {
         cwd: std.sys.Fs.resolve(".") ?? "/",
     }
     let line = parse(std.os.args(), here)
+    let json = line.json
     match line.command {
         .Help => { std.sys.Stdio.write_out(help())?; 0 }
-        .Version => { std.sys.Stdio.write_out("plasmux ${VERSION}\n")?; 0 }
-        .HooksList => run_hooks_list()?,
+        .Version => {
+            std.sys.Stdio.write_out(if json { "{\"version\":\"${VERSION}\"}\n" } else { "plasmux ${VERSION}\n" })?
+            0
+        }
+        .HooksList => run_hooks_list(json)?,
         .HooksShow(agent) => { std.sys.Stdio.write_out(hooks_text(agent))?; 0 }
-        .HooksEdit { agent, add } => run_hooks_edit(agent, add)?,
-        .Theme(name) => run_theme(line.session, name)?,
+        .HooksEdit { agent, add } => run_hooks_edit(agent, add, json)?,
+        .Theme(name) => run_theme(line.session, name, json)?,
         .Skill => { std.sys.Stdio.write_out(skill_text())?; 0 }
-        .Wrong(why) => { say(why); 2 }
+        .Wrong(why) => trouble(why, 2, json)?
         .Attach => attach_here(line.session, here),
         .Serve => run_server(line.session)?,
-        .List { json } => run_request(line.session, Request { cmd: "list" }, 0, json)?,
-        .Send(r) => run_request(line.session, r, 0, false)?,
-        .Wait { request, limit_ns } => run_request(line.session, request, limit_ns, false)?,
-        .Status(r) => run_status(line.session, r),
+        .List => run_request(line.session, Request { cmd: "list" }, 0, json)?,
+        .Send(r) => run_request(line.session, r, 0, json)?,
+        .Wait { request, limit_ns } => run_request(line.session, request, limit_ns, json)?,
+        .Status(r) => run_status(line.session, r, json)?,
     }
 }
