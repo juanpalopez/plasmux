@@ -15,5 +15,5 @@ Package {
     ]
     // `proc_pidinfo` is how macOS answers which directory a shell is in; Linux has /proc for that.
     // `syscall` opens a Linux pidfd, which says when a program ends without having to ask.
-    ffi: Ffi { symbols: ["proc_pidinfo", "syscall"] }
+    ffi: Ffi { symbols: ["proc_pidinfo", "tcgetpgrp", "syscall"] }
 }

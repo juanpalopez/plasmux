@@ -7,7 +7,9 @@ priv const TOKEN_LISTENER: u64 = 1 << 60
 priv const TOKEN_CONN: u64 = 1 << 58
 priv const TOKEN_PANE: u64 = 1 << 57
 priv const TOKEN_EXIT: u64 = 1 << 56
-priv const TOKEN_NUMBER: u64 = (1 << 56) - 1
+/// The program that reported a pane's state has ended.
+priv const TOKEN_AGENT: u64 = 1 << 55
+priv const TOKEN_NUMBER: u64 = (1 << 55) - 1
 
 /// How much one pane may read in one turn, so that a busy one cannot hold up the others.
 priv const READ_TURN: u64 = 65_536
@@ -61,6 +63,12 @@ pub struct Pane {
     pub reports_cwd: bool
     /// Is, or has been, an agent, so the sidebar keeps it while its state is unknown.
     pub agent: bool
+    /// The program that reported the state, when a shell started it, and a descriptor that is
+    /// readable once it has ended, or -1.
+    pub by: u32
+    pub by_fd: i32
+    /// That program has ended, and left a result that nobody has seen yet.
+    pub over: bool
     /// The git branch at `cwd`, if there is one.
     pub branch: str
     /// Has done something since its directory and branch were last read.
@@ -343,7 +351,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         rows: r, cols: c,
         reports_cwd: false, agent: is_agent(leaf(program)),
         name: "", program: plain_label(leaf(program), 40), title: "", cwd: cwd.clone(),
-        state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true,
+        state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true, by: 0, by_fd: -1, over: false,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: std.perf.now_ns(), cold: false, reap: exit_fd < 0,
@@ -514,7 +522,7 @@ priv fn take_events(mut s: Server, i: u64) needs { System, Native } {
                             }
                             // A program may also report on parts of its work. The pane shows the whole.
                             if !part {
-                                report_state(mut s, i, state_after(s.panes[i].state, state_of_report(state)), message)
+                                report_state(mut s, i, state_after(s.panes[i].state, state_of_report(state)), message, 0)
                             }
                         }
                     }
@@ -559,12 +567,54 @@ pub fn cwd_of_report(report: str) -> str {
 }
 
 /// What a program says of itself. Clearing its state means that the agent has left the pane.
-pub fn report_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
-    if state == .Unknown && s.panes[i].agent {
-        s.panes[i].agent = is_agent(s.panes[i].program)
-        s.chrome_dirty = true
+/// `teller` is the process that brought the news, when that is not the agent.
+pub fn report_state(mut s: Server, i: u64, state: AgentState, message: str, teller: u32) needs { System, Native } {
+    s.panes[i].over = false
+    if state == .Unknown {
+        unfollow_agent(mut s, i)
+        if s.panes[i].agent {
+            s.panes[i].agent = is_agent(s.panes[i].program)
+            s.chrome_dirty = true
+        }
+    } else {
+        follow_agent(mut s, i, teller)
     }
     set_state(mut s, i, state, message)
+}
+
+/// Arranges to hear when the agent that a shell started in this pane ends, because it may not say
+/// so. The pane itself closes with the program it was opened for.
+priv fn follow_agent(mut s: Server, i: u64, teller: u32) needs { System, Native } {
+    let pid = in_front(s.panes[i].fd)
+    if pid == 0 || pid == s.panes[i].pid || pid == teller || pid == s.panes[i].by { return }
+    unfollow_agent(mut s, i)
+    let fd = exit_watch(pid)
+    if fd < 0 { return }
+    s.panes[i].by = pid
+    s.panes[i].by_fd = fd
+    let watched: u8 = 0
+    watch(mut s.poll, fd, TOKEN_AGENT | s.panes[i].id, mut watched, 1)
+}
+
+priv fn unfollow_agent(mut s: Server, i: u64) needs { System } {
+    let fd = s.panes[i].by_fd
+    s.panes[i].by = 0
+    s.panes[i].by_fd = -1
+    if fd < 0 { return }
+    let watched: u8 = 1
+    watch(mut s.poll, fd, 0, mut watched, 0)
+    std.sys.Net.close_quiet(std.os.from_raw(fd))
+}
+
+/// The agent in a pane has ended. Its result stays until someone has seen it; nothing else it said
+/// is true any more.
+priv fn agent_ended(mut s: Server, i: u64) needs { System, Native } {
+    unfollow_agent(mut s, i)
+    if s.panes[i].state == .Done || s.panes[i].state == .Failed {
+        s.panes[i].over = true
+    } else {
+        report_state(mut s, i, .Unknown, "", 0)
+    }
 }
 
 pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
@@ -601,6 +651,7 @@ pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
         watch(mut s.poll, exit_fd, 0, mut watched, 0)
         std.sys.Net.close_quiet(std.os.from_raw(exit_fd))
     }
+    unfollow_agent(mut s, i)
     let p = try { s.panes.remove(i)? } catch { NotFound {} => return }
     let Pane { pty: child, .. } = move p
     if child.try_wait() is .Some(status) {
@@ -814,10 +865,14 @@ pub fn focus_pane(mut s: Server, pane: u64) needs { System, Native } {
 }
 
 /// An agent that is done has been noticed once its pane is in front of someone.
-pub fn mark_seen(mut s: Server) needs { System } {
+pub fn mark_seen(mut s: Server) needs { System, Native } {
     if !has_viewer(s) { return }
     if pane_index(s, active_pane(s)) is .Some(i) {
-        if s.panes[i].state == .Done { set_state(mut s, i, .Idle, "") }
+        if s.panes[i].over {
+            report_state(mut s, i, .Unknown, "", 0)
+        } else if s.panes[i].state == .Done {
+            set_state(mut s, i, .Idle, "")
+        }
     }
 }
 
@@ -1366,6 +1421,10 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fa
                     if !open { close_pane(mut s, i) }
                 }
             }
+        }
+        for ev in ready {
+            if (ev.token.raw & TOKEN_AGENT) == 0 { continue }
+            if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) { agent_ended(mut s, i) }
         }
         for ev in ready {
             if (ev.token.raw & TOKEN_EXIT) == 0 { continue }
