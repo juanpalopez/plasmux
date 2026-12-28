@@ -13,7 +13,7 @@ It needs Linux and Python 3.9 or later, and nothing else. Each program is given 
 python3 bench/run.py plasmux@before=/tmp/old plasmux@after=out/plasmux --only bulk_output --rounds 8
 ```
 
-`--only` runs one test, `--tabs` sets how many tabs the memory test opens, and `--json` writes every round. Leave the machine alone while it runs: a busy core changes every timing.
+`--only` runs one test, `--tabs` sets how many tabs the memory test opens, and `--json` writes every round. `--limit NAME=MOST` fails the run when a median is above a limit. CI uses it on Linux to stop a pull request that makes plasmux larger, hungrier or restless when idle, and does not time anything, because its machines are too noisy. Leave the machine alone while it runs: a busy core changes every timing.
 
 ## How it stays fair
 
