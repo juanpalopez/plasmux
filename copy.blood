@@ -78,6 +78,22 @@ pub fn copy_scroll(mut v: CopyView, lines: i64, history: u64, rows: u64) {
     v.row = std.num.clamp<u64>(v.row, v.top, v.top + rows - 1)
 }
 
+/// Moves the cursor to the screen cell `x`, `y`, for a pane drawn in `r`. Past the pane's edge the
+/// text scrolls under the pointer. A pane squeezed to nothing by a small window has no cell to go to.
+pub fn copy_drag(mut v: CopyView, r: Rect, x: u64, y: u64, history: u64, rows: u64) {
+    if r.is_empty() { return }
+    if y < r.y || y == 0 {
+        copy_scroll(mut v, -1, history, rows)
+        v.row = v.top
+    } else if y >= r.y + r.h {
+        copy_scroll(mut v, 1, history, rows)
+        v.row = v.top + r.h - 1
+    } else {
+        v.row = v.top + (y - r.y)
+    }
+    v.col = std.num.clamp<u64>(x, r.x, r.x + r.w - 1) - r.x
+}
+
 pub fn CopyView.selection(v: CopyView) -> Option<vt.Selection> {
     let .Some(a) = v.anchor else { return .None }
     .Some(vt.Selection { anchor: a, focus: vt.AbsPoint.new(v.row, v.col), kind: v.kind })
