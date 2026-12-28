@@ -25,7 +25,19 @@ The approach follows [Blood Browser](https://github.com/context-dot-dev/blood-br
 - Programs keep running if the background server crashes. A new server takes over, with the last 200 lines of each pane's history.
 - Tabs, splits and folders come back after a restart of the computer. The programs in them do not.
 
-Not there yet: remote sessions and packaged releases. The guide has the [known limits](docs/GUIDE.md#known-limits).
+Not there yet: remote sessions. The guide has the [known limits](docs/GUIDE.md#known-limits).
+
+## Install
+
+On Linux (x86-64 or arm64) or macOS 15+ with Apple silicon:
+
+```sh
+curl -fsSL https://juanpalopez.github.io/plasmux/install.sh | sh
+```
+
+It puts `plasmux` in `~/.local/bin`, after checking the download's SHA-256. Run it again to update. Before it, `export PLASMUX_VERSION=0.1.0` picks a version and `export PLASMUX_INSTALL_DIR=...` another directory. You can also [read the script](docs/install.sh) first, or take a file from the [releases](https://github.com/juanpalopez/plasmux/releases). [What it needs](docs/RELEASING.md#what-the-programs-need).
+
+An open session keeps the version it started with until you run `plasmux stop`, which ends its programs.
 
 ## Build from source
 
