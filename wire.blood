@@ -1,0 +1,226 @@
+/// The socket protocol. Every frame is a little-endian `u32` length, one kind byte, then a body.
+/// Commands and their answers are JSON; keys, mouse and screen updates are small binary bodies.
+namespace plasmux
+
+/// Raised whenever a frame changes meaning. A client and server that disagree stop at once.
+pub const PROTOCOL: u32 = 1
+
+/// Larger frames are refused. A paste is the biggest thing a client sends.
+pub const MAX_FRAME: u64 = 16_777_216
+
+priv const HEAD: u64 = 5
+
+/// Client to server.
+pub const K_ATTACH: u8 = 1
+pub const K_KEY: u8 = 2
+pub const K_MOUSE: u8 = 3
+pub const K_PASTE: u8 = 4
+pub const K_FOCUS: u8 = 5
+pub const K_RESIZE: u8 = 6
+pub const K_COMMAND: u8 = 7
+pub const K_LOOK: u8 = 8
+/// Server to client.
+pub const K_OUTPUT: u8 = 65
+pub const K_REPLY: u8 = 66
+pub const K_BYE: u8 = 67
+
+/// What the client's terminal can draw, so that the server writes only what it understands.
+@derive(Copy, Eq, Show)
+pub struct TermLook {
+    /// 0 none, 1 sixteen colours, 2 two hundred and fifty-six, 3 truecolor.
+    pub depth: u8 = 2
+    pub sync: bool = false
+    pub links: bool = false
+    pub bce: bool = true
+    pub rep: bool = false
+    pub place_wide: bool = false
+}
+
+@derive(Copy, Eq, Show)
+pub struct KeyIn {
+    /// What the key types, or the key's own code when it types nothing.
+    pub code: u32
+    pub mods: u8 = 0
+    /// 1 press, 2 repeat, 3 release.
+    pub kind: u8 = 1
+    /// The key without shift, 0 when the terminal did not say.
+    pub key: u32 = 0
+    /// The key at the same place on a US keyboard, 0 when the terminal did not say.
+    pub us_key: u32 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct MouseIn {
+    pub kind: u8
+    pub button: u8
+    pub mods: u8
+    pub col: u16
+    pub row: u16
+}
+
+/// One whole frame found at the front of a buffer: its kind and where its body lies.
+@derive(Copy, Eq, Show)
+pub struct Frame {
+    pub kind: u8
+    pub from: u64
+    pub to: u64
+}
+
+pub enum Scan {
+    Partial
+    Bad
+    Whole(Frame)
+}
+
+/// Looks for a whole frame at `at`.
+pub fn scan_frame(rx: std.bytes.Bytes, at: u64) -> Scan {
+    if rx.len() < at + HEAD { return .Partial }
+    let len = std.bytes.load_u32_le(rx.view_of(), at).to_u64()
+    if len == 0 || len > MAX_FRAME { return .Bad }
+    let end = at + 4 + len
+    if rx.len() < end { return .Partial }
+    .Whole(Frame { kind: rx.byte(at + 4), from: at + HEAD, to: end })
+}
+
+/// Appends one frame.
+pub fn put_frame(mut out: std.bytes.Bytes, kind: u8, body: [u8]) {
+    out.push_u32_le((body.len() + 1).to_u32())
+    out.push_byte(kind)
+    out.push_bytes(body)
+}
+
+priv fn flag(on: bool) -> u8 { if on { 1 } else { 0 } }
+
+pub fn put_look(mut out: std.bytes.Bytes, look: TermLook) {
+    out.push_byte(look.depth)
+    out.push_byte(flag(look.sync))
+    out.push_byte(flag(look.links))
+    out.push_byte(flag(look.bce))
+    out.push_byte(flag(look.rep))
+    out.push_byte(flag(look.place_wide))
+}
+
+pub fn get_look(b: [u8]) -> Option<TermLook> {
+    if b.len() != 6 { return .None }
+    .Some(TermLook {
+        depth: b[0], sync: b[1] != 0, links: b[2] != 0, bce: b[3] != 0, rep: b[4] != 0, place_wide: b[5] != 0,
+    })
+}
+
+/// The first frame of a client that draws: version, size, look, and the directory it started in.
+@derive(Eq, Show)
+pub struct Attach {
+    pub version: u32
+    pub cols: u16
+    pub rows: u16
+    pub look: TermLook
+    pub cwd: str
+}
+
+pub fn attach_body(a: Attach) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(32 + a.cwd.len())
+    out.push_u32_le(a.version)
+    out.push_u16_le(a.cols)
+    out.push_u16_le(a.rows)
+    put_look(mut out, a.look)
+    out.push_str(a.cwd)
+    out
+}
+
+/// The version is read even when the rest is not understood, so that the answer can name it.
+pub fn get_attach(b: [u8]) -> Option<Attach> {
+    if b.len() < 14 { return .None }
+    let version = std.bytes.load_u32_le(b, 0)
+    let .Some(look) = get_look(b[8..14]) else { return .None }
+    let cwd = std.bytes.to_str(b[14..b.len()]) ?? ""
+    .Some(Attach { version, cols: load_u16(b, 4), rows: load_u16(b, 6), look, cwd })
+}
+
+priv fn load_u16(b: [u8], at: u64) -> u16 { b[at].to_u16() | (b[at + 1].to_u16() << 8) }
+
+pub fn key_body(k: KeyIn) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(14)
+    out.push_u32_le(k.code)
+    out.push_byte(k.mods)
+    out.push_byte(k.kind)
+    out.push_u32_le(k.key)
+    out.push_u32_le(k.us_key)
+    out
+}
+
+pub fn get_key(b: [u8]) -> Option<KeyIn> {
+    if b.len() != 14 { return .None }
+    .Some(KeyIn {
+        code: std.bytes.load_u32_le(b, 0),
+        mods: b[4],
+        kind: b[5],
+        key: std.bytes.load_u32_le(b, 6),
+        us_key: std.bytes.load_u32_le(b, 10),
+    })
+}
+
+pub fn mouse_body(m: MouseIn) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(7)
+    out.push_byte(m.kind)
+    out.push_byte(m.button)
+    out.push_byte(m.mods)
+    out.push_u16_le(m.col)
+    out.push_u16_le(m.row)
+    out
+}
+
+pub fn get_mouse(b: [u8]) -> Option<MouseIn> {
+    if b.len() != 7 { return .None }
+    .Some(MouseIn { kind: b[0], button: b[1], mods: b[2], col: load_u16(b, 3), row: load_u16(b, 5) })
+}
+
+pub fn size_body(cols: u16, rows: u16) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(4)
+    out.push_u16_le(cols)
+    out.push_u16_le(rows)
+    out
+}
+
+pub fn get_size(b: [u8]) -> Option<(u16, u16)> {
+    if b.len() != 4 { return .None }
+    .Some((load_u16(b, 0), load_u16(b, 2)))
+}
+
+/// One command from the command line. Fields that a command does not use keep their defaults.
+@derive(Eq, Show, std.Json)
+pub struct Request {
+    pub version: u32 = PROTOCOL
+    pub cmd: str
+    pub pane: u64 = 0
+    pub text: str = ""
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub state: str = ""
+    pub place: str = ""
+    pub lines: u64 = 0
+    pub enter: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PaneInfo {
+    pub id: u64
+    pub tab: u64
+    pub title: str
+    pub cwd: str
+    pub state: str
+    pub message: str
+    pub pid: u32
+    pub cols: u64
+    pub rows: u64
+    pub active: bool
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Reply {
+    pub ok: bool
+    pub error: str = ""
+    pub pane: u64 = 0
+    pub text: str = ""
+    pub code: u64 = 0
+    pub panes: Vec<PaneInfo> = []
+}

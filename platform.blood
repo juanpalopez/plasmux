@@ -1,0 +1,102 @@
+/// The few things plasmux asks the operating system for directly.
+namespace plasmux
+
+/// Every service the server and the clients run on.
+pub bundle System = {
+    std.sys.SystemFs,
+    std.sys.SystemEnv,
+    std.sys.SystemProcess,
+    std.sys.Clock.Live,
+    std.sys.Poll.Live,
+    std.sys.Net.Live,
+    std.sys.Unix.Live,
+    std.sys.SystemStdio,
+}
+
+/// What `proc_pidinfo` fills for `PROC_PIDVNODEPATHINFO`: two 1176-byte records, the first being
+/// the working directory, each a 152-byte `vnode_info` and then a path.
+@repr(C)
+priv struct VnodePaths {
+    priv b: [u8; 2352]
+}
+
+priv const PROC_PIDVNODEPATHINFO: i32 = 9
+priv const VNODE_PATH_AT: u64 = 152
+priv const VNODE_PATH_MAX: u64 = 1024
+
+pub extern service Posix {
+    @target(os: "macos")
+    priv fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut out: VnodePaths, size: i32) -> i32 = "proc_pidinfo";
+}
+
+pub fn my_uid() -> u32 { std.os.current_euid() ?? 0 }
+
+/// The directory process `pid` works in, or `""` when the system will not say.
+pub fn cwd_of(pid: u32) -> str needs { Posix, std.sys.Fs } {
+    if pid == 0 { return "" }
+    if std.os.target() is .Linux {
+        return std.sys.Fs.read_link("/proc/${pid}/cwd") ?? ""
+    }
+    if std.os.target() is .MacOs {
+        let info = VnodePaths { b: [0; 2352] }
+        let got = Posix.proc_pidinfo(pid.to_i32(), PROC_PIDVNODEPATHINFO, 0, mut info, 2352)
+        if got < 2352 { return "" }
+        let end = VNODE_PATH_AT
+        while end < VNODE_PATH_AT + VNODE_PATH_MAX && info.b[end] != 0 { end += 1 }
+        return std.bytes.to_str(info.b[VNODE_PATH_AT..end]) ?? ""
+    }
+    ""
+}
+
+/// A session's name becomes a file name, so only plain characters are allowed.
+pub fn is_session_name(s: str) -> bool {
+    if s.len() == 0 || s.len() > 40 { return false }
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+        if !plain { return false }
+    }
+    true
+}
+
+pub struct Refused {
+    pub why: str
+}
+
+/// The directory for sockets, made private to this person. Fails when someone else could have
+/// prepared it, because a socket there could then be theirs.
+pub fn socket_dir() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+    let uid = my_uid()
+    let dir = std.sys.Env.var("PLASMUX_SOCKET_DIR") ?? "/tmp/plasmux-${uid}"
+    std.sys.Fs.create_dir_mode(dir, 448) ?? ()
+    let st = try { std.sys.Fs.stat(dir)? } catch {
+        std.sys.IoError { .. } => fail Refused { why: "cannot create ${dir}" },
+    }
+    if !(st.kind is .Dir) { fail Refused { why: "${dir} is not a directory" } }
+    if (st.mode & 63) != 0 { fail Refused { why: "${dir} can be read by other people; run chmod 700 on it" } }
+    // Anyone but its owner (and root) fails to list a directory with mode 700. A client also
+    // checks who is at the other end of the socket.
+    let _ = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { .. } => fail Refused { why: "${dir} belongs to someone else" },
+    }
+    dir
+}
+
+/// Where a session's layout is kept between runs.
+pub fn state_dir() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(d) {
+        if d.starts_with("/") { return "${d}/plasmux" }
+    }
+    let home = std.sys.Env.var("HOME") ?? "/tmp"
+    "${home}/.local/state/plasmux"
+}
+
+/// The last part of a path, for showing.
+pub fn leaf(path: str) -> str {
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    let from = end
+    while from > 0 && path.byte(from - 1) != '/' { from -= 1 }
+    if from == end { return path.clone() }
+    path[from..end].clone()
+}

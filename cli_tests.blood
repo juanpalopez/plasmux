@@ -1,0 +1,76 @@
+namespace plasmux
+
+priv fn here() -> Inside { Inside { session: "", pane: 0, cwd: "/work" } }
+
+priv fn line(words: Vec<str>) -> Command { parse(words, here()).command }
+
+priv fn sent(words: Vec<str>) -> Request {
+    match line(words) {
+        .Send(r) => r.clone(),
+        .Wait { request, .. } => request.clone(),
+        .Status(r) => r.clone(),
+        .Wrong(why) => Request { cmd: "wrong", text: why.clone() },
+        _ => Request { cmd: "other" },
+    }
+}
+
+test "no arguments attaches to the main session" {
+    let l = parse([], here())
+    assert l.command is .Attach
+    assert l.session == "main"
+}
+
+test "version flags" {
+    assert line(["--version"]) is .Version
+    assert line(["-V"]) is .Version
+}
+
+test "an unknown command is named" {
+    assert sent(["bleed"]).text.contains("'bleed'")
+}
+
+test "a session can be named, and must be plain" {
+    assert parse(["-s", "work", "list"], here()).session == "work"
+    assert line(["-s", "../up", "list"]) is .Wrong(_)
+    assert line(["-s"]) is .Wrong(_)
+}
+
+test "inside a pane the session comes from the environment" {
+    let l = parse(["status", "working"], Inside { session: "work", pane: 4, cwd: "/" })
+    assert l.session == "work"
+    let pane = match l.command { .Status(r) => r.pane, _ => 0 }
+    assert pane == 4
+}
+
+test "new keeps the program's own options" {
+    let r = sent(["new", "--right", "--name", "tests", "--", "npm", "test", "--watch"])
+    assert r.place == "right"
+    assert r.text == "tests"
+    assert r.args == ["npm", "test", "--watch"]
+    assert r.cwd == "/work"
+    assert sent(["new", "vim", "--cwd"]).args == ["vim", "--cwd"]
+    assert sent(["new", "--cwd", "sub"]).cwd == "/work/sub"
+}
+
+test "send joins its words" {
+    let r = sent(["send", "3", "run", "it", "--enter"])
+    assert r.pane == 3
+    assert r.text == "run it"
+    assert r.enter
+    assert sent(["send", "3", "--", "--enter"]).text == "--enter"
+    assert line(["send", "3"]) is .Wrong(_)
+    assert line(["send", "x", "hi"]) is .Wrong(_)
+}
+
+test "wait checks its states and its limit" {
+    assert sent(["wait", "2"]).state == "blocked,done,failed"
+    assert sent(["wait", "2", "--exit"]).place == "exit"
+    assert line(["wait", "2", "--state", "sleepy"]) is .Wrong(_)
+    let limit = match line(["wait", "2", "--timeout", "5"]) { .Wait { limit_ns, .. } => limit_ns, _ => 0 }
+    assert limit == 5_000_000_000
+}
+
+test "kill takes no more words" {
+    assert line(["kill", "2", "3"]) is .Wrong(_)
+    assert sent(["kill", "2"]).cmd == "kill"
+}

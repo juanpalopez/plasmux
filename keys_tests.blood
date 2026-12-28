@@ -1,0 +1,39 @@
+namespace plasmux
+
+priv fn typed(k: KeyIn) -> str {
+    let t = vt.Terminal.new(5, 20)
+    t.encode_key(pane_key(k), .Both).to_str() ?? "?"
+}
+
+test "keys reach a plain program as the bytes it expects" {
+    assert typed(KeyIn { code: 'a' }) == "a"
+    assert typed(KeyIn { code: 'A', mods: 1, key: 'a' }) == "A"
+    assert typed(KeyIn { code: '!', mods: 1, key: '1' }) == "!"
+    assert typed(KeyIn { code: 'é' }) == "é"
+    assert typed(KeyIn { code: 'c', mods: 4 }) == "\u{3}"
+    assert typed(KeyIn { code: 'x', mods: 2 }) == "\u{1b}x"
+    assert typed(KeyIn { code: ' ' }) == " "
+    assert typed(KeyIn { code: ' ', mods: 4 }) == "\u{0}"
+    assert typed(KeyIn { code: terminal.KEY_ENTER }) == "\r"
+    assert typed(KeyIn { code: terminal.KEY_BACKSPACE }) == "\u{7f}"
+    assert typed(KeyIn { code: terminal.KEY_UP }) == "\u{1b}[A"
+    assert typed(KeyIn { code: terminal.KEY_F1 }) == "\u{1b}OP"
+    assert typed(KeyIn { code: terminal.KEY_TAB, mods: 1 }) == "\u{1b}[Z"
+    assert typed(KeyIn { code: 'a', kind: 3 }) == ""
+}
+
+test "bindings follow tmux" {
+    assert bound(KeyIn { code: 'c' }) == .NewTab
+    assert bound(KeyIn { code: '%', mods: 1 }) == .Split(.Row)
+    assert bound(KeyIn { code: '"', mods: 1 }) == .Split(.Column)
+    assert bound(KeyIn { code: 'b', mods: 4 }) == .Prefix
+    assert bound(KeyIn { code: '3' }) == .ToTab(2)
+    assert bound(KeyIn { code: terminal.KEY_LEFT }) == .Focus(.Left)
+    assert bound(KeyIn { code: terminal.KEY_LEFT, mods: 4 }) == .Resize(.Left)
+    assert bound(KeyIn { code: 'Q' }) == .Unbound
+}
+
+test "a modifier pressed alone is told apart" {
+    assert KeyIn { code: 57441 }.is_modifier()
+    assert !KeyIn { code: 'a' }.is_modifier()
+}

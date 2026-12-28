@@ -1,0 +1,116 @@
+/// What a session looks like on disk, so that its tabs, splits and directories come back after a
+/// restart. Shells start again; what ran inside them does not.
+namespace plasmux
+
+@derive(Eq, Show, std.Json)
+pub struct SavedPane {
+    pub id: u64
+    pub cwd: str
+    pub name: str = ""
+}
+
+@derive(Eq, Show, std.Json)
+pub struct SavedTab {
+    pub name: str = ""
+    pub layout: Layout
+    pub active: u64
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Saved {
+    pub version: u32 = 1
+    pub current: u64 = 0
+    pub panes: Vec<SavedPane>
+    pub tabs: Vec<SavedTab>
+}
+
+/// Reads a saved session, or nothing when the file is damaged or from another version.
+pub fn read_saved(text: str) -> Option<Saved> {
+    let s = try { std.json.decode<Saved>(text)? } catch { std.json.Bad { .. } => return .None }
+    if s.version != 1 || s.tabs.is_empty() || s.tabs.len() > 500 || s.panes.len() > 2000 { return .None }
+    let seen: Vec<u64> = []
+    for t in s.tabs {
+        if !t.layout.is_sound() { return .None }
+        let here = t.layout.panes()
+        let active = false
+        for p in here {
+            if p == t.active { active = true }
+            for q in seen {
+                if p == q { return .None }
+            }
+            seen.push(p)
+            let known = false
+            for k in s.panes {
+                if k.id == p { known = true }
+            }
+            if !known { return .None }
+        }
+        if !active { return .None }
+    }
+    .Some(s)
+}
+
+pub fn write_saved(s: Server) -> str {
+    let panes: Vec<SavedPane> = []
+    for p in s.panes { panes.push(SavedPane { id: p.id, cwd: p.cwd.clone(), name: p.name.clone() }) }
+    let tabs: Vec<SavedTab> = []
+    for t in s.tabs { tabs.push(SavedTab { name: t.name.clone(), layout: t.layout.clone(), active: t.active }) }
+    std.json.encode(Saved { current: s.current, panes, tabs })
+}
+
+/// Writes the session's layout when it differs from what is on disk.
+pub fn save(mut s: Server) needs { System, Posix } {
+    s.unsaved = false
+    if s.tabs.is_empty() { return }
+    // A shell that does not report its directory is asked for it here.
+    for i in 0..s.panes.len() {
+        let dir = cwd_of(s.panes[i].pid)
+        if dir.len() > 0 { s.panes[i].cwd = dir }
+    }
+    let text = write_saved(s)
+    if text == s.saved { return }
+    try {
+        std.sys.Fs.make_dir_all(state_dir())?
+        std.sys.Fs.write_atomic(s.state_file, text)?
+        s.saved = text
+    } catch {
+        std.sys.IoError { .. } => return,
+    }
+}
+
+/// Starts the shells of a saved session. Returns false when there is nothing to bring back.
+pub fn restore(mut s: Server) -> bool needs { System, pty.PtySys, std.os.Libc } {
+    let text = try { std.sys.Fs.read_text(s.state_file)? } catch {
+        std.sys.IoError { .. } => return false,
+        std.Malformed { .. } => return false,
+    }
+    let .Some(saved) = read_saved(text) else { return false }
+    let area = regions(s.cols, s.rows, sidebar_shown(s), false).panes
+    for t in saved.tabs {
+        let layout = t.layout.clone()
+        let active = t.active
+        for q in t.layout.place(area).panes {
+            let cwd = ""
+            let name = ""
+            for p in saved.panes {
+                if p.id == q.pane {
+                    cwd = p.cwd.clone()
+                    name = p.name.clone()
+                }
+            }
+            let id = try { open_pane(mut s, [], cwd, q.rect.h, q.rect.w)? } catch { std.sys.IoError { .. } => 0 }
+            if id == 0 { return !s.tabs.is_empty() }
+            s.panes[s.panes.len() - 1].name = plain_label(name, 80)
+            layout.rename(q.pane, id + NEW_IDS)
+            if q.pane == t.active { active = id }
+        }
+        layout.settle(NEW_IDS)
+        s.tabs.push(Tab { id: s.next_tab, name: plain_label(t.name, 40), layout, active, zoomed: false })
+        s.next_tab += 1
+    }
+    s.current = std.num.min<u64>(saved.current, s.tabs.len() - 1)
+    true
+}
+
+/// Set on new pane numbers while old ones are still in the tree, so that the two never meet.
+priv const NEW_IDS: u64 = 1 << 40

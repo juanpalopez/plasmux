@@ -1,0 +1,310 @@
+/// How a tab divides its area between panes: a tree of splits, with no I/O.
+namespace plasmux
+
+/// Whether a split puts its halves side by side or one above the other.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Axis {
+    Row
+    Column
+}
+
+@derive(Copy, Eq, Show)
+pub enum Direction {
+    Left
+    Right
+    Up
+    Down
+}
+
+@derive(Copy, Eq, Show)
+pub struct Rect {
+    pub x: u64
+    pub y: u64
+    pub w: u64
+    pub h: u64
+}
+
+pub fn Rect.contains(r: Rect, x: u64, y: u64) -> bool {
+    x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h
+}
+
+pub fn Rect.is_empty(r: Rect) -> bool { r.w == 0 || r.h == 0 }
+
+/// One place in the tree. `share` is how much of the split the first half takes, in thousandths.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Node {
+    Free
+    Leaf { pane: u64 }
+    Split { axis: Axis, share: u64, first: u64, second: u64 }
+}
+
+/// The tree, held as a list so that nodes can name each other by index.
+@derive(Eq, Show, std.Json)
+pub struct Layout {
+    pub nodes: Vec<Node>
+    pub root: u64
+}
+
+@derive(Copy, Eq, Show)
+pub struct Placed {
+    pub pane: u64
+    pub rect: Rect
+}
+
+/// The line between two halves. `span` is the whole area the split divides.
+@derive(Copy, Eq, Show)
+pub struct Divider {
+    pub node: u64
+    pub axis: Axis
+    pub rect: Rect
+    pub span: Rect
+}
+
+pub struct Placement {
+    pub panes: Vec<Placed>
+    pub dividers: Vec<Divider>
+}
+
+priv const MIN_SHARE: u64 = 50
+priv const MAX_SHARE: u64 = 950
+
+pub fn Layout.single(pane: u64) -> Layout {
+    let nodes: Vec<Node> = []
+    nodes.push(.Leaf { pane })
+    Layout { nodes, root: 0 }
+}
+
+priv fn collect_panes(l: Layout, at: u64, mut out: Vec<u64>) {
+    match l.nodes[at] {
+        .Leaf { pane } => { out.push(pane) }
+        .Split { first, second, .. } => {
+            collect_panes(l, first, mut out)
+            collect_panes(l, second, mut out)
+        }
+        .Free => ()
+    }
+}
+
+/// Every pane, first half before second.
+pub fn Layout.panes(l: Layout) -> Vec<u64> {
+    let out: Vec<u64> = []
+    collect_panes(l, l.root, mut out)
+    out
+}
+
+priv fn leaf_of(l: Layout, pane: u64) -> Option<u64> {
+    for i in 0..l.nodes.len() {
+        if l.nodes[i] is .Leaf { pane: held } {
+            if held == pane { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn parent_of(l: Layout, node: u64) -> Option<u64> {
+    for i in 0..l.nodes.len() {
+        if l.nodes[i] is .Split { first, second, .. } {
+            if first == node || second == node { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn add_node(mut l: Layout, node: Node) -> u64 {
+    for i in 0..l.nodes.len() {
+        if l.nodes[i] is .Free {
+            l.nodes[i] = node
+            return i
+        }
+    }
+    l.nodes.push(node)
+    l.nodes.len() - 1
+}
+
+/// Halves `pane` and gives the second half to `added`. Returns false when `pane` is not here.
+pub fn Layout.split(mut l: Layout, pane: u64, axis: Axis, added: u64) -> bool {
+    let .Some(at) = leaf_of(l, pane) else { return false }
+    let first = add_node(mut l, .Leaf { pane })
+    let second = add_node(mut l, .Leaf { pane: added })
+    l.nodes[at] = .Split { axis, share: 500, first, second }
+    true
+}
+
+/// Takes `pane` out and gives its room to its neighbour. Returns false when it is the only pane.
+pub fn Layout.remove(mut l: Layout, pane: u64) -> bool {
+    let .Some(at) = leaf_of(l, pane) else { return false }
+    let .Some(up) = parent_of(l, at) else { return false }
+    let kept: u64 = match l.nodes[up] {
+        .Split { first, second, .. } => if first == at { second } else { first },
+        _ => return false,
+    }
+    l.nodes[up] = l.nodes[kept]
+    l.nodes[kept] = .Free
+    l.nodes[at] = .Free
+    true
+}
+
+/// Swaps the places of two panes.
+pub fn Layout.swap(mut l: Layout, a: u64, b: u64) -> bool {
+    let .Some(at) = leaf_of(l, a) else { return false }
+    let .Some(bt) = leaf_of(l, b) else { return false }
+    l.nodes[at] = .Leaf { pane: b }
+    l.nodes[bt] = .Leaf { pane: a }
+    true
+}
+
+/// How many cells the first half gets out of `len`, leaving one for the line between.
+priv fn first_len(len: u64, share: u64) -> u64 {
+    if len < 3 { return len }
+    let inner = len - 1
+    std.num.clamp<u64>(inner * share / 1000, 1, inner - 1)
+}
+
+priv fn place_node(l: Layout, at: u64, r: Rect, mut out: Placement) {
+    match l.nodes[at] {
+        .Leaf { pane } => { out.panes.push(Placed { pane, rect: r }) }
+        .Split { axis, share, first, second } => {
+            match axis {
+                .Row => {
+                    let a = first_len(r.w, share)
+                    let line = if a < r.w { 1u64 } else { 0u64 }
+                    place_node(l, first, Rect { w: a, ..r }, mut out)
+                    if line == 1 {
+                        out.dividers.push(Divider { node: at, axis, rect: Rect { x: r.x + a, w: 1, ..r }, span: r })
+                    }
+                    place_node(l, second, Rect { x: r.x + a + line, w: r.w - a - line, ..r }, mut out)
+                }
+                .Column => {
+                    let a = first_len(r.h, share)
+                    let line = if a < r.h { 1u64 } else { 0u64 }
+                    place_node(l, first, Rect { h: a, ..r }, mut out)
+                    if line == 1 {
+                        out.dividers.push(Divider { node: at, axis, rect: Rect { y: r.y + a, h: 1, ..r }, span: r })
+                    }
+                    place_node(l, second, Rect { y: r.y + a + line, h: r.h - a - line, ..r }, mut out)
+                }
+            }
+        }
+        .Free => ()
+    }
+}
+
+/// Where every pane and dividing line falls inside `area`.
+pub fn Layout.place(l: Layout, area: Rect) -> Placement {
+    let out = Placement { panes: [], dividers: [] }
+    place_node(l, l.root, area, mut out)
+    out
+}
+
+/// Moves a dividing line so that it sits at cell `x`, `y`.
+pub fn Layout.drag(mut l: Layout, d: Divider, x: u64, y: u64) {
+    if l.nodes[d.node] is .Split { axis, first, second, .. } {
+        let (len, off) = match axis {
+            .Row => (d.span.w, x.saturating_sub(d.span.x)),
+            .Column => (d.span.h, y.saturating_sub(d.span.y)),
+        }
+        if len < 3 { return }
+        let inner = len - 1
+        // Rounded up, so the line lands on the pointer and not a cell short of it.
+        let share = std.num.clamp<u64>((off * 1000 + inner - 1) / inner, MIN_SHARE, MAX_SHARE)
+        l.nodes[d.node] = .Split { axis, share, first, second }
+    }
+}
+
+/// Moves the nearest dividing line that can go `dir` from `pane` by `cells`.
+pub fn Layout.nudge(mut l: Layout, area: Rect, pane: u64, dir: Direction, cells: u64) -> bool {
+    let want: Axis = match dir {
+        .Left | .Right => .Row,
+        .Up | .Down => .Column,
+    }
+    let .Some(at) = leaf_of(l, pane) else { return false }
+    let places = l.place(area)
+    while parent_of(l, at) is .Some(up) {
+        for d in places.dividers {
+            if d.node == up && d.axis == want {
+                let x = match dir {
+                    .Left => d.rect.x.saturating_sub(cells),
+                    .Right => d.rect.x + cells,
+                    _ => d.rect.x,
+                }
+                let y = match dir {
+                    .Up => d.rect.y.saturating_sub(cells),
+                    .Down => d.rect.y + cells,
+                    _ => d.rect.y,
+                }
+                l.drag(d, x, y)
+                return true
+            }
+        }
+        at = up
+    }
+    false
+}
+
+priv fn overlap(a: u64, a_len: u64, b: u64, b_len: u64) -> u64 {
+    let from = std.num.max<u64>(a, b)
+    let to = std.num.min<u64>(a + a_len, b + b_len)
+    to.saturating_sub(from)
+}
+
+/// The pane next to `pane` in direction `dir`: the one sharing the most edge with it.
+pub fn Placement.neighbor(p: Placement, pane: u64, dir: Direction) -> Option<u64> {
+    let from: Option<Rect> = .None
+    for q in p.panes {
+        if q.pane == pane { from = .Some(q.rect) }
+    }
+    let .Some(r) = from else { return .None }
+    let best: Option<u64> = .None
+    let most: u64 = 0
+    for q in p.panes {
+        let c = q.rect
+        let shared: u64 = match dir {
+            .Left => if c.x + c.w + 1 == r.x { overlap(c.y, c.h, r.y, r.h) } else { 0 },
+            .Right => if r.x + r.w + 1 == c.x { overlap(c.y, c.h, r.y, r.h) } else { 0 },
+            .Up => if c.y + c.h + 1 == r.y { overlap(c.x, c.w, r.x, r.w) } else { 0 },
+            .Down => if r.y + r.h + 1 == c.y { overlap(c.x, c.w, r.x, r.w) } else { 0 },
+        }
+        if shared > most {
+            most = shared
+            best = .Some(q.pane)
+        }
+    }
+    best
+}
+
+/// Gives one leaf another pane number.
+pub fn Layout.rename(mut l: Layout, from: u64, to: u64) {
+    if leaf_of(l, from) is .Some(at) { l.nodes[at] = .Leaf { pane: to } }
+}
+
+/// Takes `offset` off every pane number that has it.
+pub fn Layout.settle(mut l: Layout, offset: u64) {
+    for i in 0..l.nodes.len() {
+        if l.nodes[i] is .Leaf { pane } {
+            if pane >= offset { l.nodes[i] = .Leaf { pane: pane - offset } }
+        }
+    }
+}
+
+/// Whether every node is reached exactly once from the root, as in a tree this file built. One
+/// read from disk may not be.
+pub fn Layout.is_sound(l: Layout) -> bool {
+    if l.nodes.len() > 1000 || l.root >= l.nodes.len() { return false }
+    let seen = std.Vec.filled<bool>(l.nodes.len(), false)
+    let todo: Vec<u64> = [l.root]
+    while !todo.is_empty() {
+        let at = todo.pop() ?? 0
+        if at >= l.nodes.len() || seen[at] { return false }
+        seen[at] = true
+        match l.nodes[at] {
+            .Free => return false,
+            .Leaf { .. } => (),
+            .Split { share, first, second, .. } => {
+                if share < MIN_SHARE || share > MAX_SHARE { return false }
+                todo.push(first)
+                todo.push(second)
+            }
+        }
+    }
+    true
+}

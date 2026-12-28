@@ -1,0 +1,181 @@
+/// Turns keys into actions, and into the bytes a program in a pane expects.
+namespace plasmux
+
+@derive(Copy, Eq, Show)
+pub enum Action {
+    Detach
+    NewTab
+    NextTab
+    PrevTab
+    /// Counted from 0.
+    ToTab(u64)
+    Split(Axis)
+    Focus(Direction)
+    NextPane
+    ClosePane
+    CloseTab
+    Zoom
+    Copy
+    Paste
+    Resize(Direction)
+    Sidebar
+    NextBlocked
+    Rename
+    SwapNext
+    Help
+    /// The prefix pressed twice: the pane gets it once.
+    Prefix
+    Unbound
+}
+
+priv const MODS: u8 = 15
+
+pub fn KeyIn.is_press(k: KeyIn) -> bool { k.kind != terminal.KEY_RELEASE }
+
+/// The modifiers that matter to a binding, without the lock keys.
+pub fn KeyIn.held(k: KeyIn) -> u8 { k.mods & MODS }
+
+pub fn KeyIn.is_ctrl(k: KeyIn, letter: u32) -> bool {
+    k.held() == terminal.MOD_CTRL && (k.code == letter || k.key == letter)
+}
+
+/// Shift, Ctrl and the like pressed alone, which must not end a key sequence.
+pub fn KeyIn.is_modifier(k: KeyIn) -> bool {
+    let c = if k.key != 0 { k.key } else { k.code }
+    (c >= 57441 && c <= 57454) || (c >= 57358 && c <= 57360)
+}
+
+priv fn arrow(code: u32) -> Option<Direction> {
+    if code == terminal.KEY_LEFT { return .Some(.Left) }
+    if code == terminal.KEY_RIGHT { return .Some(.Right) }
+    if code == terminal.KEY_UP { return .Some(.Up) }
+    if code == terminal.KEY_DOWN { return .Some(.Down) }
+    .None
+}
+
+/// What a key does after the prefix. The letters are tmux's, so that habits carry over.
+pub fn bound(k: KeyIn) -> Action {
+    if k.is_ctrl('b') { return .Prefix }
+    if arrow(k.code) is .Some(dir) {
+        return if k.held() == terminal.MOD_CTRL || k.held() == terminal.MOD_SHIFT { .Resize(dir) } else { .Focus(dir) }
+    }
+    match k.code {
+        'd' => .Detach,
+        'c' => .NewTab,
+        'n' => .NextTab,
+        'p' => .PrevTab,
+        '%' | '|' => .Split(.Row),
+        '"' | '-' => .Split(.Column),
+        'h' => .Focus(.Left),
+        'j' => .Focus(.Down),
+        'k' => .Focus(.Up),
+        'l' => .Focus(.Right),
+        'o' => .NextPane,
+        'x' => .ClosePane,
+        '&' => .CloseTab,
+        'z' => .Zoom,
+        '[' => .Copy,
+        ']' => .Paste,
+        's' => .Sidebar,
+        'a' => .NextBlocked,
+        ',' => .Rename,
+        '}' | '{' => .SwapNext,
+        '?' => .Help,
+        _ => if k.code >= '1' && k.code <= '9' { .ToTab((k.code - '1').to_u64()) } else { .Unbound },
+    }
+}
+
+/// The lines the help screen shows.
+pub fn help_lines() -> Vec<(str, str)> {
+    [
+        ("c", "new tab"),
+        ("n  p  1-9", "next, previous or numbered tab"),
+        ("%  |", "split side by side"),
+        ("\"  -", "split one above the other"),
+        ("arrows  hjkl", "move between panes"),
+        ("ctrl-arrows", "resize the pane"),
+        ("o  }", "next pane, swap with next pane"),
+        ("z", "zoom the pane, and back"),
+        ("x  &", "close the pane, close the tab"),
+        (",", "rename the tab"),
+        ("s", "show or hide the sidebar"),
+        ("a", "go to the next agent that needs you"),
+        ("[  ]", "copy mode, paste"),
+        ("d", "detach and leave everything running"),
+    ]
+}
+
+/// A single character as text.
+pub fn char_text(code: u32) -> str {
+    if code < 32 || code == 127 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) { return "" }
+    // The private range holds the codes for keys that type nothing.
+    if code >= 57344 && code <= 63743 { return "" }
+    let b = std.bytes.Bytes.with_capacity(4)
+    let _ = b.push_scalar(code)
+    b.to_str() ?? ""
+}
+
+/// `k` as the emulator's encoder wants it.
+pub fn pane_key(k: KeyIn) -> vt.KeyEvent {
+    let mods = vt.KeyMods.from_ui_bits(k.mods)
+    let action: vt.KeyAction = if k.kind == terminal.KEY_RELEASE {
+        .Release
+    } else if k.kind == terminal.KEY_REPEAT {
+        .Repeat
+    } else {
+        .Press
+    }
+    let base: Option<u32> = if k.us_key != 0 { .Some(k.us_key) } else { .None }
+    let c = k.code
+    let special: Option<vt.Key> = if c == terminal.KEY_ENTER {
+        .Some(.Enter)
+    } else if c == terminal.KEY_TAB {
+        .Some(.Tab)
+    } else if c == terminal.KEY_BACKSPACE {
+        .Some(.Backspace)
+    } else if c == terminal.KEY_ESCAPE {
+        .Some(.Escape)
+    } else if c == terminal.KEY_INSERT {
+        .Some(.Insert)
+    } else if c == terminal.KEY_DELETE {
+        .Some(.Delete)
+    } else if c == terminal.KEY_LEFT {
+        .Some(.Left)
+    } else if c == terminal.KEY_RIGHT {
+        .Some(.Right)
+    } else if c == terminal.KEY_UP {
+        .Some(.Up)
+    } else if c == terminal.KEY_DOWN {
+        .Some(.Down)
+    } else if c == terminal.KEY_PAGE_UP {
+        .Some(.PageUp)
+    } else if c == terminal.KEY_PAGE_DOWN {
+        .Some(.PageDown)
+    } else if c == terminal.KEY_HOME {
+        .Some(.Home)
+    } else if c == terminal.KEY_END {
+        .Some(.End)
+    } else if c >= terminal.KEY_F1 && c < terminal.KEY_F1 + 35 {
+        .Some(.F((c - terminal.KEY_F1 + 1).to_u8()))
+    } else {
+        .None
+    }
+    if special is .Some(key) {
+        return vt.KeyEvent { key, mods, action, base_layout_key: base }
+    }
+    // `code` is what was typed; `key`, when known, is the key without shift.
+    let plain = if k.key != 0 && k.key < 57344 { k.key } else { c }
+    let shifted: Option<u32> = if plain != c { .Some(c) } else { .None }
+    let quiet = (k.mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) != 0
+    vt.KeyEvent {
+        key: .Char(plain),
+        mods,
+        action,
+        text: if quiet { "" } else { char_text(c) },
+        shifted_key: shifted,
+        base_layout_key: base,
+    }
+}
+
+/// Whether a key can change what a pane shows, and so should bring its view back to the bottom.
+pub fn KeyIn.types(k: KeyIn) -> bool { k.is_press() && !k.is_modifier() }

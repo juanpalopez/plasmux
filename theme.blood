@@ -1,0 +1,44 @@
+/// Every colour plasmux itself draws with. A new theme is one more `Theme` value here.
+namespace plasmux
+
+@derive(Copy, Eq, Show)
+pub struct Theme {
+    /// The status bar, the active pane's border and a working agent.
+    pub accent: terminal.Color
+    /// Text on the accent colour.
+    pub on_accent: terminal.Color
+    pub ground: terminal.Color
+    pub text: terminal.Color
+    pub quiet: terminal.Color
+    /// The ground of the chosen row in the sidebar.
+    pub chosen: terminal.Color
+    pub border: terminal.Color
+    /// An agent that needs a person.
+    pub alert: terminal.Color
+    pub on_alert: terminal.Color
+    pub good: terminal.Color
+    /// The drop: its body, and its lit pane.
+    pub drop: terminal.Color
+    pub drop_lit: terminal.Color
+}
+
+priv fn hex(rgb: u32) -> terminal.Color { terminal.hex_color(rgb) }
+
+/// The brand's own colours (docs/brand/tokens.json). `quiet`, `chosen` and `good` come from the
+/// brand's terminal mock-up.
+pub fn plasma_theme() -> Theme {
+    Theme {
+        accent: hex(0xf4c54a),
+        on_accent: hex(0x2b0610),
+        ground: hex(0x2b0610),
+        text: hex(0xfff3cc),
+        quiet: hex(0xb08686),
+        chosen: hex(0x4a1620),
+        border: hex(0x7a3340),
+        alert: hex(0xdc1f3a),
+        on_alert: hex(0xfff3cc),
+        good: hex(0x8fc06a),
+        drop: hex(0xdc1f3a),
+        drop_lit: hex(0xf4c54a),
+    }
+}
