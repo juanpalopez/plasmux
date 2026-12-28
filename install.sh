@@ -60,9 +60,9 @@ main() {
   staged=
 
   printf 'Installed %s to %s\n' "$installed" "$dir/plasmux"
+  # shellcheck disable=SC2016  # $PATH is printed for the person to copy.
   case ":$PATH:" in
     *":$dir:"*) ;;
-    # shellcheck disable=SC2016  # $PATH is printed for the person to copy.
     *) printf 'Add it to your PATH:\n  export PATH="%s:$PATH"\n' "$dir" ;;
   esac
 }
