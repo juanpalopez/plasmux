@@ -198,6 +198,7 @@ pub fn Layout.place(l: Layout, area: Rect) -> Placement {
 
 /// Moves a dividing line so that it sits at cell `x`, `y`.
 pub fn Layout.drag(mut l: Layout, d: Divider, x: u64, y: u64) {
+    if d.node >= l.nodes.len() { return }
     if l.nodes[d.node] is .Split { axis, first, second, .. } {
         let (len, off) = match axis {
             .Row => (d.span.w, x.saturating_sub(d.span.x)),

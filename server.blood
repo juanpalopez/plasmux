@@ -6,7 +6,8 @@ namespace plasmux
 priv const TOKEN_LISTENER: u64 = 1 << 60
 priv const TOKEN_CONN: u64 = 1 << 58
 priv const TOKEN_PANE: u64 = 1 << 57
-priv const TOKEN_NUMBER: u64 = (1 << 57) - 1
+priv const TOKEN_EXIT: u64 = 1 << 56
+priv const TOKEN_NUMBER: u64 = (1 << 56) - 1
 
 /// How much one pane may read in one turn, so that a busy one cannot hold up the others.
 priv const READ_TURN: u64 = 262_144
@@ -17,14 +18,16 @@ priv const SYNC_HOLD_NS: u64 = 150_000_000
 /// A pane quiet for this long has its history packed, once.
 priv const COLD_NS: u64 = 5_000_000_000
 priv const COLD_PAGES: u64 = 32
-/// After anything happens in a pane, look once whether its shell has gone while something it
-/// started still holds the terminal open.
+/// Where the system cannot say when a program ends, look once after each thing its pane does.
 priv const REAP_NS: u64 = 300_000_000
 /// A client that has this much unread output waits for a whole new frame.
 priv const CLIENT_BACKLOG: u64 = 1_048_576
 priv const MAX_PENDING_INPUT: u64 = 33_554_432
 /// A server that nobody has given a pane by now was started by a client that went away.
 priv const EMPTY_NS: u64 = 10_000_000_000
+/// How long a program may take to put its things in order when its pane is closed.
+priv const LEAVE_NS: u64 = 1_000_000_000
+priv const LEAVE_STEP_NS: u64 = 10_000_000
 priv const KEPT_EXITS: u64 = 256
 
 pub struct Pane {
@@ -32,6 +35,8 @@ pub struct Pane {
     pub pty: pty.Pty
     pub fd: i32
     pub pid: u32
+    /// Readable once the program has ended, or -1.
+    pub exit_fd: i32
     pub term: vt.Terminal
     pub snap: vt.Snapshot
     pub rows: u64
@@ -87,7 +92,7 @@ pub enum Prompt {
 /// What the mouse is holding.
 pub enum Drag {
     None
-    Line(Divider)
+    Line { tab: u64, line: Divider }
     Select { pane: u64, moved: bool }
     /// The program in the pane asked for the mouse, so it gets the whole drag.
     Program { pane: u64 }
@@ -117,6 +122,13 @@ pub struct Conn {
     pub gone: bool
 }
 
+/// A program that has been asked to end, and has no pane any more.
+pub struct Leaving {
+    pub pane: u64
+    pub pty: pty.Pty
+    pub until: u64
+}
+
 @derive(Copy)
 pub struct Exited {
     pub pane: u64
@@ -142,6 +154,7 @@ pub struct Server {
     pub chrome_dirty: bool
     pub last_frame: u64
     pub exits: Vec<Exited>
+    pub leaving: Vec<Leaving>
     pub clip: str
     pub last_click: u64
     pub click_at: (u64, u64)
@@ -152,6 +165,8 @@ pub struct Server {
     /// What the layout file holds now.
     pub saved: str
     pub stopping: bool
+    /// Ended on purpose, so there is nothing to bring back next time.
+    pub ended: bool
     pub scratch: std.bytes.Bytes
     pub events: Vec<vt.Event>
 }
@@ -164,8 +179,8 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
         sidebar: .None,
         places: Placement { panes: [], dividers: [] },
         areas: regions(120, 40, false, false),
-        chrome_dirty: true, last_frame: 0, exits: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
-        theme: plasma_theme(), unsaved: false, saved: "", stopping: false,
+        chrome_dirty: true, last_frame: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
+        theme: plasma_theme(), unsaved: false, saved: "", stopping: false, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }
 }
@@ -244,7 +259,7 @@ priv fn unblock(fd: i32) needs { System } {
 
 /// Starts a program in a new pane. An empty `args` starts the person's shell.
 pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) -> u64
-    needs { System, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    needs { System, Native } fails { std.sys.IoError } {
     let shell = std.sys.Env.var("SHELL") ?? "/bin/sh"
     if shell.len() == 0 { shell = "/bin/sh" }
     let program = if args.is_empty() { shell } else { args[0].clone() }
@@ -277,9 +292,10 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
     let fd = child.wait_handle().as_raw_fd() ?? -1
     let pid = child.process_id().raw()
     unblock(fd)
+    let exit_fd = exit_watch(pid)
     s.next_pane += 1
     let p = Pane {
-        id, pty: child, fd, pid,
+        id, pty: child, fd, pid, exit_fd,
         term: vt.Terminal.new(r, c),
         snap: vt.Snapshot.empty(),
         rows: r, cols: c,
@@ -287,10 +303,14 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         state: .Unknown, message: "", blocked_at: 0,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
-        last_out: std.perf.now_ns(), cold: false, reap: true,
+        last_out: std.perf.now_ns(), cold: false, reap: exit_fd < 0,
         copy: [],
     }
     watch(mut s.poll, fd, TOKEN_PANE | id, mut p.watched, 1)
+    if exit_fd >= 0 {
+        let ignored: u8 = 0
+        watch(mut s.poll, exit_fd, TOKEN_EXIT | id, mut ignored, 1)
+    }
     s.panes.push(move p)
     s.chrome_dirty = true
     s.unsaved = true
@@ -298,14 +318,14 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
 }
 
 /// Sends bytes to a pane's program, keeping what it is not ready for.
-pub fn write_pane(mut s: Server, i: u64, bytes: [u8]) needs { System, pty.PtySys, std.os.Libc } {
+pub fn write_pane(mut s: Server, i: u64, bytes: [u8]) needs { System, Native } {
     if bytes.len() == 0 { return }
     if s.panes[i].tx.len() + bytes.len() > MAX_PENDING_INPUT { return }
     s.panes[i].tx.push_bytes(bytes)
     flush_pane(mut s, i)
 }
 
-priv fn flush_pane(mut s: Server, i: u64) needs { System, pty.PtySys, std.os.Libc } {
+priv fn flush_pane(mut s: Server, i: u64) needs { System, Native } {
     let at: u64 = 0
     while at < s.panes[i].tx.len() {
         let end = std.num.min<u64>(at + 4096, s.panes[i].tx.len())
@@ -328,7 +348,7 @@ priv fn flush_pane(mut s: Server, i: u64) needs { System, pty.PtySys, std.os.Lib
 }
 
 /// Reads what a pane wrote. Returns false once its program has gone.
-priv fn read_pane(mut s: Server, i: u64) -> bool needs { System, pty.PtySys, std.os.Libc } {
+priv fn read_pane(mut s: Server, i: u64) -> bool needs { System, Native } {
     let total: u64 = 0
     let open = true
     while total < READ_TURN {
@@ -347,8 +367,9 @@ priv fn read_pane(mut s: Server, i: u64) -> bool needs { System, pty.PtySys, std
     if total > 0 {
         s.panes[i].dirty = true
         s.panes[i].cold = true
-        s.panes[i].reap = true
+        s.panes[i].reap = s.panes[i].exit_fd < 0
         s.panes[i].last_out = std.perf.now_ns()
+        if !s.panes[i].term.modes().sync_output { s.panes[i].sync_since = 0 }
         sync_copy(mut s, i)
         take_events(mut s, i)
     }
@@ -357,16 +378,27 @@ priv fn read_pane(mut s: Server, i: u64) -> bool needs { System, pty.PtySys, std
 
 /// Keeps a pane that someone is looking back through where they left it.
 pub fn sync_copy(mut s: Server, i: u64) {
-    if s.panes[i].copy.is_empty() { return }
+    let alt = s.panes[i].term.is_alt_screen()
+    if !s.panes[i].copy.is_empty() && s.panes[i].copy[0].alt != alt {
+        // The program changed screens, so what was being looked at is not there.
+        s.panes[i].copy.clear()
+        s.panes[i].full = true
+        s.chrome_dirty = true
+    }
+    if s.panes[i].copy.is_empty() {
+        if !alt && s.panes[i].term.viewport_offset() > 0 { s.panes[i].term.scroll(.Bottom) }
+        return
+    }
     copy_sync(mut s.panes[i].term, mut s.panes[i].copy[0])
 }
 
-priv fn take_events(mut s: Server, i: u64) needs { System, pty.PtySys, std.os.Libc } {
+priv fn take_events(mut s: Server, i: u64) needs { System, Native } {
     s.events.clear()
     s.panes[i].term.drain_events(mut s.events)
     if s.events.is_empty() { return }
     let events = std.mem.replace(mut s.events, [])
     let visible = false
+    let rang = false
     for q in s.places.panes {
         if q.pane == s.panes[i].id { visible = true }
     }
@@ -388,7 +420,10 @@ priv fn take_events(mut s: Server, i: u64) needs { System, pty.PtySys, std.os.Li
                     s.unsaved = true
                 }
             }
-            .Bell => to_viewers(mut s, b"\x07"),
+            .Bell => {
+                if !rang { to_viewers(mut s, K_OUTPUT, b"\x07") }
+                rang = true
+            }
             .OscExt(ext) => {
                 match ext {
                     .ProgramStatus { status, .. } => {
@@ -446,7 +481,7 @@ pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs {
     // A bell reaches a person who is looking at another window.
     if state == .Blocked && s.panes[i].state != .Blocked {
         s.panes[i].blocked_at = std.perf.now_ns()
-        to_viewers(mut s, b"\x07")
+        to_viewers(mut s, K_OUTPUT, b"\x07")
     }
     s.panes[i].state = state
     s.panes[i].message = text
@@ -458,26 +493,30 @@ pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs {
 pub fn copy_text(mut s: Server, text: str) needs { System } {
     s.clip = text.clone()
     if text.len() > 700_000 { return }
-    for i in 0..s.conns.len() {
-        if !s.conns[i].view.is_empty() { send_frame(mut s.conns[i], K_CLIP, text) }
-    }
+    to_viewers(mut s, K_CLIP, text)
 }
 
-/// Forgets a pane whose program has ended, and its tab when it was the last one there.
-pub fn close_pane(mut s: Server, i: u64) needs { System, pty.PtySys, std.os.Libc } {
+/// Takes a pane away, and its tab when it was the last one there. A program still running is asked
+/// to end, and made to if it takes too long.
+pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
     let gone = s.panes[i].id
     let fd = s.panes[i].fd
+    let exit_fd = s.panes[i].exit_fd
     watch(mut s.poll, fd, 0, mut s.panes[i].watched, 0)
+    if exit_fd >= 0 {
+        let watched: u8 = 1
+        watch(mut s.poll, exit_fd, 0, mut watched, 0)
+        std.sys.Net.close_quiet(std.os.from_raw(exit_fd))
+    }
     let p = try { s.panes.remove(i)? } catch { NotFound {} => return }
     let Pane { pty: child, .. } = move p
-    let status = child.kill_and_close()
-    let code: u64 = match status {
-        .Exited(c) => c.to_u64(),
-        .Signaled(n) => 128 + n.to_u64(),
-        .Unknown => 255,
+    if child.try_wait() is .Some(status) {
+        note_exit(mut s, gone, status)
+        let _ = child.close()
+    } else {
+        child.signal(.Hangup) ?? ()
+        s.leaving.push(Leaving { pane: gone, pty: move child, until: std.perf.now_ns() + LEAVE_NS })
     }
-    s.exits.push(Exited { pane: gone, code })
-    if s.exits.len() > KEPT_EXITS { s.exits.drop_front(s.exits.len() - KEPT_EXITS) }
     if tab_of(s, gone) is .Some(t) {
         let next: Option<u64> = after(s.tabs[t].layout, gone)
         if s.tabs[t].layout.remove(gone) {
@@ -489,9 +528,44 @@ pub fn close_pane(mut s: Server, i: u64) needs { System, pty.PtySys, std.os.Libc
         }
     }
     s.unsaved = true
-    if s.tabs.is_empty() { s.stopping = true }
+    if s.tabs.is_empty() { s.ended = true }
     arrange(mut s)
     check_waits(mut s)
+}
+
+priv fn note_exit(mut s: Server, pane: u64, status: pty.ExitStatus) {
+    let code: u64 = match status {
+        .Exited(c) => c.to_u64(),
+        .Signaled(n) => 128 + n.to_u64(),
+        .Unknown => 255,
+    }
+    s.exits.push(Exited { pane, code })
+    if s.exits.len() > KEPT_EXITS { s.exits.drop_front(s.exits.len() - KEPT_EXITS) }
+    check_waits(mut s)
+}
+
+/// Sees off the programs whose panes have closed. Returns when to look again, or 0.
+priv fn see_off(mut s: Server, now: u64) -> u64 needs { pty.PtySys, std.os.Libc } {
+    let i: u64 = 0
+    while i < s.leaving.len() {
+        let done = s.leaving[i].pty.try_wait()
+        if done is .None && now < s.leaving[i].until {
+            i += 1
+            continue
+        }
+        let l = try { s.leaving.swap_remove(i)? } catch { NotFound {} => return 0 }
+        let Leaving { pane, pty: child, .. } = move l
+        let status = child.kill_and_close()
+        note_exit(mut s, pane, status)
+    }
+    if s.leaving.is_empty() { 0 } else { now + LEAVE_STEP_NS }
+}
+
+pub fn is_leaving(s: Server, pane: u64) -> bool {
+    for l in s.leaving {
+        if l.pane == pane { return true }
+    }
+    false
 }
 
 /// The pane that takes over from `pane`: the one before it, or the one after when it is first.
@@ -511,7 +585,7 @@ priv fn after(l: Layout, pane: u64) -> Option<u64> {
 pub fn sidebar_shown(s: Server) -> bool { s.sidebar ?? (s.cols >= SIDEBAR_FROM) }
 
 /// Works out where everything goes and tells each program its new size.
-pub fn arrange(mut s: Server) needs { System, pty.PtySys, std.os.Libc } {
+pub fn arrange(mut s: Server) needs { System, Native } {
     if s.current >= s.tabs.len() { return }
     let zoomed = s.tabs[s.current].zoomed
     s.areas = regions(s.cols, s.rows, sidebar_shown(s), zoomed)
@@ -563,7 +637,7 @@ pub fn near(s: Server, pane: u64) -> str needs { System, Posix } {
 }
 
 pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
-    needs { System, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    needs { System, Native } fails { std.sys.IoError } {
     let area = regions(s.cols, s.rows, sidebar_shown(s), false).panes
     let id = open_pane(mut s, args, cwd, area.h, area.w)?
     let t = Tab { id: s.next_tab, name: "", layout: Layout.single(id), active: id, zoomed: false }
@@ -575,7 +649,7 @@ pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
 }
 
 pub fn split_pane(mut s: Server, pane: u64, axis: Axis, args: Vec<str>, cwd: str, focus: bool) -> u64
-    needs { System, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    needs { System, Native } fails { std.sys.IoError } {
     let .Some(t) = tab_of(s, pane) else { fail std.sys.io(.NotFound, "pane ${pane}") }
     let r: Rect = if pane_index(s, pane) is .Some(i) {
         Rect { x: 0, y: 0, w: s.panes[i].cols, h: s.panes[i].rows }
@@ -595,7 +669,7 @@ pub fn split_pane(mut s: Server, pane: u64, axis: Axis, args: Vec<str>, cwd: str
 }
 
 /// Brings a pane into view and gives it the keyboard.
-pub fn focus_pane(mut s: Server, pane: u64) needs { System, pty.PtySys, std.os.Libc } {
+pub fn focus_pane(mut s: Server, pane: u64) needs { System, Native } {
     let .Some(t) = tab_of(s, pane) else { return }
     let was = active_pane(s)
     let moved = s.current != t || (s.tabs[t].zoomed && s.tabs[t].active != pane)
@@ -620,7 +694,7 @@ pub fn mark_seen(mut s: Server) needs { System } {
     }
 }
 
-priv fn report_focus(mut s: Server, pane: u64, on: bool) needs { System, pty.PtySys, std.os.Libc } {
+priv fn report_focus(mut s: Server, pane: u64, on: bool) needs { System, Native } {
     if pane_index(s, pane) is .Some(i) {
         let bytes = s.panes[i].term.encode_focus(on)
         write_pane(mut s, i, bytes.view_of())
@@ -634,9 +708,11 @@ pub fn send_frame(mut c: Conn, kind: u8, body: [u8]) {
     put_frame(mut c.tx, kind, body)
 }
 
-priv fn to_viewers(mut s: Server, bytes: [u8]) {
+/// Leaves out a client that has stopped reading, so that nothing piles up for it.
+priv fn to_viewers(mut s: Server, kind: u8, bytes: [u8]) {
     for i in 0..s.conns.len() {
-        if !s.conns[i].view.is_empty() { send_frame(mut s.conns[i], K_OUTPUT, bytes) }
+        let behind = s.conns[i].tx.len() - s.conns[i].sent > CLIENT_BACKLOG
+        if !s.conns[i].view.is_empty() && !behind { send_frame(mut s.conns[i], kind, bytes) }
     }
 }
 
@@ -707,7 +783,7 @@ priv fn accept_all(mut s: Server, listener: i32, uid: u32) needs { System } {
     }
 }
 
-priv fn read_conn(mut s: Server, i: u64) needs { System, Posix, pty.PtySys, std.os.Libc } {
+priv fn read_conn(mut s: Server, i: u64) needs { System, Native } {
     let f = std.os.from_raw(s.conns[i].fd)
     let n: u64 = try { std.sys.Net.recv(f, mut s.conns[i].rx)? } catch {
         std.sys.IoError { kind, .. } => {
@@ -737,7 +813,7 @@ priv fn read_conn(mut s: Server, i: u64) needs { System, Posix, pty.PtySys, std.
     s.conns[i].rx.consume(at)
 }
 
-priv fn drop_gone(mut s: Server) needs { System, pty.PtySys, std.os.Libc } {
+priv fn drop_gone(mut s: Server) needs { System, Native } {
     let left = false
     let i: u64 = 0
     while i < s.conns.len() {
@@ -778,6 +854,7 @@ priv fn wait_answer(s: Server, w: WaitFor) -> Option<Reply> {
         .Exit { pane } => pane,
     }
     let .Some(i) = pane_index(s, pane) else {
+        if w is .Exit { .. } && is_leaving(s, pane) { return .None }
         let code = exit_of(s, pane) ?? 255
         if w is .Exit { .. } { return .Some(Reply { ok: true, pane, code, text: "exited" }) }
         return .Some(Reply { ok: false, pane, code, error: "pane ${pane} has closed" })
@@ -960,6 +1037,7 @@ priv fn render(mut s: Server, now: u64) -> u64 needs { System } {
 priv fn soonest(a: u64, b: u64) -> u64 { if a == 0 || b < a { b } else { a } }
 
 priv fn needs_frame(s: Server) -> bool {
+    if s.tabs.is_empty() { return false }
     if s.chrome_dirty { return true }
     for c in s.conns {
         if c.view.is_empty() || c.gone || c.closing { continue }
@@ -987,8 +1065,8 @@ priv fn held_until(s: Server) -> u64 {
 
 /// Quiet-time work: packing history, and noticing shells that have gone. Returns when there will
 /// be more to do, or 0 when there is nothing left and the server may sleep.
-priv fn tend(mut s: Server, now: u64) -> u64 needs { System, pty.PtySys, std.os.Libc } {
-    let next: u64 = 0
+priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
+    let next = see_off(mut s, now)
     let i: u64 = 0
     while i < s.panes.len() {
         if s.panes[i].reap {
@@ -1020,7 +1098,7 @@ priv fn tend(mut s: Server, now: u64) -> u64 needs { System, pty.PtySys, std.os.
 }
 
 /// Serves until the last pane closes or someone asks it to stop.
-pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Posix, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fails { std.sys.IoError } {
     std.sys.Poll.register(mut s.poll, listener, std.sys.Token { raw: TOKEN_LISTENER }, std.sys.Interest.of(.Readable))?
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let empty_end = std.perf.now_ns() + EMPTY_NS
@@ -1028,7 +1106,8 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Posix, pty.
         let now = std.perf.now_ns()
         let next = tend(mut s, now)
         if s.stopping { break }
-        if s.tabs.is_empty() && s.conns.is_empty() {
+        if s.tabs.is_empty() && s.ended && s.leaving.is_empty() { break }
+        if s.tabs.is_empty() && s.conns.is_empty() && !s.ended {
             if now >= empty_end { break }
             next = soonest(next, empty_end)
         }
@@ -1077,6 +1156,15 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Posix, pty.
                 }
             }
         }
+        for ev in ready {
+            if (ev.token.raw & TOKEN_EXIT) == 0 { continue }
+            if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) {
+                // Its last words may still be waiting to be read.
+                let _ = read_pane(mut s, i)
+                check_text_waits(mut s)
+                close_pane(mut s, i)
+            }
+        }
     }
 }
 
@@ -1090,16 +1178,25 @@ priv fn check_text_waits(mut s: Server) {
 }
 
 /// Tells everyone goodbye and stops every program.
-pub fn shut_down(move s: Server) needs { System, pty.PtySys, std.os.Libc } {
+pub fn shut_down(move s: Server) needs { System, Native } {
     for i in 0..s.conns.len() {
         if !s.conns[i].view.is_empty() { say_bye(mut s.conns[i], "ended") }
         s.conns[i].closing = true
         flush_conn(mut s, i)
         std.sys.Net.close_quiet(std.os.from_raw(s.conns[i].fd))
     }
-    let Server { panes, poll, .. } = move s
+    while !s.panes.is_empty() { close_pane(mut s, 0) }
+    while !s.leaving.is_empty() {
+        let _ = see_off(mut s, std.perf.now_ns())
+        if !s.leaving.is_empty() { std.time.sleep(std.time.nanos(LEAVE_STEP_NS)) }
+    }
+    let Server { poll, panes, leaving, .. } = move s
     for p in move panes {
         let Pane { pty: child, .. } = move p
+        let _ = child.kill_and_close()
+    }
+    for l in move leaving {
+        let Leaving { pty: child, .. } = move l
         let _ = child.kill_and_close()
     }
     let q = move poll

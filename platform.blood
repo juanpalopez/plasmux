@@ -11,6 +11,14 @@ pub bundle System = {
     std.sys.Net.Live,
     std.sys.Unix.Live,
     std.sys.SystemStdio,
+    std.os.Libc,
+}
+
+/// What the server alone also needs, to start programs and to hear when they end.
+pub bundle Native = {
+    Posix,
+    std.os.KqueueSys,
+    pty.PtySys,
 }
 
 /// What `proc_pidinfo` fills for `PROC_PIDVNODEPATHINFO`: two 1176-byte records, the first being
@@ -25,8 +33,38 @@ priv const VNODE_PATH_AT: u64 = 152
 priv const VNODE_PATH_MAX: u64 = 1024
 
 pub extern service Posix {
+    // Through `syscall`, because older C libraries have no `pidfd_open`.
+    @target(os: "linux")
+    priv fn pidfd_open(nr: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
     @target(os: "macos")
     priv fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut out: VnodePaths, size: i32) -> i32 = "proc_pidinfo";
+}
+
+priv const SYS_PIDFD_OPEN: i64 = 434
+priv const EVFILT_PROC: i16 = -5
+priv const NOTE_EXIT: u32 = 0x80000000
+
+priv fn kevent_add(kq: i32, change: std.os.Kevent64) -> bool needs { std.os.KqueueSys } {
+    let unused = change
+    try { std.os.KqueueSys.kevent64_one(kq, change, 1, mut unused, 0, 0, .None)? >= 0 } catch {
+        std.os.Errno { .. } => false,
+    }
+}
+
+/// A descriptor that becomes readable when process `pid` ends, or -1 when the system has none.
+pub fn exit_watch(pid: u32) -> i32 needs { Posix, std.os.KqueueSys, std.os.Libc } {
+    if std.os.target() is .Linux {
+        return try { Posix.pidfd_open(SYS_PIDFD_OPEN, pid.to_i64(), 0)?.to_i32() } catch { std.os.Errno { .. } => -1 }
+    }
+    if std.os.target() is .MacOs {
+        let kq = try { std.os.KqueueSys.kqueue()? } catch { std.os.Errno { .. } => return -1 }
+        let change = std.os.Kevent64 {
+            ident: pid.to_u64(), filter: EVFILT_PROC, flags: std.os.EV_ADD, fflags: NOTE_EXIT, udata: 0,
+        }
+        if kevent_add(kq, change) { return kq }
+        std.os.close_quiet(move std.os.from_raw(kq))
+    }
+    -1
 }
 
 pub fn my_uid() -> u32 { std.os.current_euid() ?? 0 }
@@ -65,21 +103,24 @@ pub struct Refused {
 
 /// The directory for sockets, made private to this person. Fails when someone else could have
 /// prepared it, because a socket there could then be theirs.
-pub fn socket_dir() -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+pub fn socket_dir() -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Refused } {
     let uid = my_uid()
     let dir = std.sys.Env.var("PLASMUX_SOCKET_DIR") ?? "/tmp/plasmux-${uid}"
     std.sys.Fs.create_dir_mode(dir, 448) ?? ()
-    let st = try { std.sys.Fs.stat(dir)? } catch {
+    let st = try { std.sys.Fs.lstat(dir)? } catch {
         std.sys.IoError { .. } => fail Refused { why: "cannot create ${dir}" },
     }
     if !(st.kind is .Dir) { fail Refused { why: "${dir} is not a directory" } }
     if (st.mode & 63) != 0 { fail Refused { why: "${dir} can be read by other people; run chmod 700 on it" } }
-    // Anyone but its owner (and root) fails to list a directory with mode 700. A client also
-    // checks who is at the other end of the socket.
-    let _ = try { std.sys.Fs.list(dir)? } catch {
-        std.sys.IoError { .. } => fail Refused { why: "${dir} belongs to someone else" },
-    }
+    if owner_of(dir) != .Some(uid) { fail Refused { why: "${dir} belongs to someone else" } }
     dir
+}
+
+priv fn owner_of(dir: str) -> Option<u32> needs { std.sys.Fs, std.os.Libc } {
+    let fd = try { std.sys.Fs.open(dir, .Read)? } catch { std.sys.IoError { .. } => return .None }
+    let uid: Option<u32> = try { .Some(std.sys.stat_uid(fd.fstat()?)) } catch { std.os.Errno { .. } => .None }
+    std.sys.Fs.close_quiet(move fd)
+    uid
 }
 
 /// Where a session's layout is kept between runs.

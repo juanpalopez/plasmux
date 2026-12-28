@@ -4,11 +4,9 @@ namespace plasmux
 
 bundle Screen = {
     System,
-    Posix,
-    pty.PtySys,
+    Native,
     terminal.HostSys,
     terminal.TermWakeCtlSys,
-    std.os.Libc,
     std.os.ExitCleanup,
 }
 
@@ -18,7 +16,7 @@ priv const TIMED_OUT: u8 = 124
 
 priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("plasmux: ${text}") }
 
-pub fn socket_path(session: str) -> str needs { std.sys.Fs, std.sys.Env } fails { Refused } {
+pub fn socket_path(session: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Refused } {
     let dir = socket_dir()?
     "${dir}/${session}.sock"
 }
@@ -382,7 +380,7 @@ pub fn run_status(session: str, r: Request) -> u8 needs { System } {
 
 // Server
 
-pub fn run_server(session: str) -> u8 needs { System, Posix, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+pub fn run_server(session: str) -> u8 needs { System, Native } fails { std.sys.IoError } {
     let dir = try { socket_dir()? } catch { Refused { why } => { say(why); return 1 } }
     let path = "${dir}/${session}.sock"
     // Held for as long as this server lives, so that a session never has two.
@@ -399,7 +397,7 @@ pub fn run_server(session: str) -> u8 needs { System, Posix, pty.PtySys, std.os.
     code
 }
 
-priv fn serve_at(session: str, path: str) needs { System, Posix, pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+priv fn serve_at(session: str, path: str) needs { System, Native } fails { std.sys.IoError } {
     std.sys.Fs.remove(path) ?? ()
     let listener = std.os.into_raw(std.sys.Unix.listen_with_mode(path, 64, 384)?)
     unblock(listener)
@@ -407,8 +405,7 @@ priv fn serve_at(session: str, path: str) needs { System, Posix, pty.PtySys, std
     let s = server_new(session, path, "${state_dir()}/${session}.json", move poll)
     let ran: Result<(), std.sys.IoError> = try { serve(mut s, listener, my_uid())?; .Ok(()) } catch { e => .Err(e) }
     std.sys.Fs.remove(path) ?? ()
-    if ran is .Ok(_) {
-        // Ended on purpose, so there is nothing to bring back next time.
+    if s.ended {
         std.sys.Fs.remove(s.state_file) ?? ()
     }
     shut_down(move s)

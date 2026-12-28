@@ -384,16 +384,16 @@ pub fn draw_status(mut g: terminal.Grid, r: Rect, chrome: Chrome, mut hits: Vec<
     }
     let x = r.x + 1
     let head = if chrome.armed { "ctrl-b" } else { chrome.session }
-    x += terminal.put_str_fit(mut g, x, r.y, 20, head, bold(t.on_accent, t.accent), .Right) + 1
+    x = terminal.put_str_fit(mut g, x, r.y, 20, head, bold(t.on_accent, t.accent), .Right) + 1
     for i in 0..chrome.tabs.len() {
         let n = i + 1
         let mark = if chrome.tabs[i].state.urgency() > 1 { " ${chrome.tabs[i].state.mark()}" } else { "" }
         let text = " ${n} ${chrome.tabs[i].name}${mark} "
         if x + 4 >= right { break }
         let style = if chrome.tabs[i].active { bold(t.text, t.ground) } else { bold(t.on_accent, t.accent) }
-        let w = terminal.put_str_fit(mut g, x, r.y, std.num.min<u64>(right - x, 28), text, style, .Right)
-        hits.push(Hit { rect: Rect { x, y: r.y, w, h: 1 }, target: .Tab(i) })
-        x += w
+        let end = terminal.put_str_fit(mut g, x, r.y, std.num.min<u64>(right - x, 28), text, style, .Right)
+        hits.push(Hit { rect: Rect { x, y: r.y, w: end - x, h: 1 }, target: .Tab(i) })
+        x = end
     }
 }
 

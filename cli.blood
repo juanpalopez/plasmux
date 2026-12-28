@@ -73,12 +73,14 @@ pub fn parse(args: Vec<str>, here: Inside) -> Line {
             break
         }
     }
+    // Pane numbers belong to a session, so this one means nothing in another.
+    let there = Inside { session: session.clone(), pane: if session == here.session { here.pane } else { 0 }, cwd: here.cwd.clone() }
     let command = if w.missing.len() > 0 {
         wrong("${w.missing} needs a value")
     } else if !is_session_name(session) {
         wrong("'${session}' cannot name a session: use letters, digits, - and _")
     } else {
-        parse_command(word, mut w, here)
+        parse_command(word, mut w, there)
     }
     if w.missing.len() > 0 { command = wrong("${w.missing} needs a value") }
     Line { session, command }

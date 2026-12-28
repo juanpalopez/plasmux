@@ -74,3 +74,9 @@ test "kill takes no more words" {
     assert line(["kill", "2", "3"]) is .Wrong(_)
     assert sent(["kill", "2"]).cmd == "kill"
 }
+
+test "a pane number does not carry over to another session" {
+    let l = parse(["-s", "other", "new"], Inside { session: "work", pane: 4, cwd: "/" })
+    let pane = match l.command { .Send(r) => r.pane, _ => 9 }
+    assert pane == 0
+}

@@ -79,7 +79,7 @@ pub fn save(mut s: Server) needs { System, Posix } {
 }
 
 /// Starts the shells of a saved session. Returns false when there is nothing to bring back.
-pub fn restore(mut s: Server) -> bool needs { System, pty.PtySys, std.os.Libc } {
+pub fn restore(mut s: Server) -> bool needs { System, Native } {
     let text = try { std.sys.Fs.read_text(s.state_file)? } catch {
         std.sys.IoError { .. } => return false,
         std.Malformed { .. } => return false,
@@ -93,6 +93,7 @@ pub fn restore(mut s: Server) -> bool needs { System, pty.PtySys, std.os.Libc } 
     for t in saved.tabs {
         let layout = t.layout.clone()
         let active = t.active
+        let opened = false
         for q in t.layout.place(area).panes {
             let cwd = ""
             let name = ""
@@ -102,18 +103,39 @@ pub fn restore(mut s: Server) -> bool needs { System, pty.PtySys, std.os.Libc } 
                     name = p.name.clone()
                 }
             }
-            let id = try { open_pane(mut s, [], cwd, q.rect.h, q.rect.w)? } catch { std.sys.IoError { .. } => 0 }
-            if id == 0 { return !s.tabs.is_empty() }
+            let id = reopen(mut s, cwd, q.rect.h, q.rect.w)
+            if id == 0 {
+                let _ = layout.remove(q.pane)
+                continue
+            }
+            opened = true
             s.panes[s.panes.len() - 1].name = plain_label(name, 80)
             layout.rename(q.pane, id + NEW_IDS)
             if q.pane == t.active { active = id }
         }
+        if !opened { continue }
         layout.settle(NEW_IDS)
+        if !holds(layout, active) { active = layout.panes()[0] }
         s.tabs.push(Tab { id: s.next_tab, name: plain_label(t.name, 40), layout, active, zoomed: false })
         s.next_tab += 1
     }
+    if s.tabs.is_empty() { return false }
     s.current = std.num.min<u64>(saved.current, s.tabs.len() - 1)
     true
+}
+
+/// Starts a shell in `cwd`, or at home when that directory cannot be entered any more.
+priv fn reopen(mut s: Server, cwd: str, rows: u64, cols: u64) -> u64 needs { System, Native } {
+    try { open_pane(mut s, [], cwd, rows, cols)? } catch {
+        std.sys.IoError { .. } => open_pane(mut s, [], "", rows, cols) ?? 0,
+    }
+}
+
+priv fn holds(l: Layout, pane: u64) -> bool {
+    for p in l.panes() {
+        if p == pane { return true }
+    }
+    false
 }
 
 /// Set on new pane numbers while old ones are still in the tree, so that the two never meet.

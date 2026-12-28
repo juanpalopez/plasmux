@@ -13,6 +13,7 @@ Package {
         // The colour and key constants the two packages above share.
         Dep { name: "ui.tokens", source: .Blood }
     ]
-    // How macOS answers which directory a shell is in. Linux has /proc for that.
-    ffi: Ffi { symbols: ["proc_pidinfo"] }
+    // `proc_pidinfo` is how macOS answers which directory a shell is in; Linux has /proc for that.
+    // `syscall` opens a Linux pidfd, which says when a program ends without having to ask.
+    ffi: Ffi { symbols: ["proc_pidinfo", "syscall"] }
 }

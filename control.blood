@@ -6,7 +6,7 @@ priv const RESIZE_CELLS: u64 = 3
 priv const MAX_SIDE: u64 = 1000
 priv const DOUBLE_CLICK_NS: u64 = 400_000_000
 
-pub fn on_frame(mut s: Server, c: u64, kind: u8, body: [u8]) needs { System, Posix, pty.PtySys, std.os.Libc } {
+pub fn on_frame(mut s: Server, c: u64, kind: u8, body: [u8]) needs { System, Native } {
     if kind == K_ATTACH { return attach(mut s, c, body) }
     if kind == K_COMMAND { return on_command(mut s, c, body) }
     if s.conns[c].view.is_empty() {
@@ -64,7 +64,7 @@ priv fn apply_look(mut v: View, look: TermLook) {
     v.full = true
 }
 
-priv fn attach(mut s: Server, c: u64, body: [u8]) needs { System, Posix, pty.PtySys, std.os.Libc } {
+priv fn attach(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
     if body.len() >= 4 && std.bytes.load_u32_le(body, 0) != PROTOCOL {
         say_bye(mut s.conns[c], "this session was started by another version of plasmux; stop it with the old one, or use another name with -s")
         return
@@ -97,7 +97,7 @@ priv fn attach(mut s: Server, c: u64, body: [u8]) needs { System, Posix, pty.Pty
 }
 
 /// The screen is laid out for whoever used it last.
-priv fn adopt_size(mut s: Server, c: u64) needs { System, pty.PtySys, std.os.Libc } {
+priv fn adopt_size(mut s: Server, c: u64) needs { System, Native } {
     let cols = s.conns[c].view[0].cols
     let rows = s.conns[c].view[0].rows
     if s.cols == cols && s.rows == rows { return }
@@ -106,7 +106,7 @@ priv fn adopt_size(mut s: Server, c: u64) needs { System, pty.PtySys, std.os.Lib
     arrange(mut s)
 }
 
-priv fn to_active(mut s: Server, encode: |Pane| -> std.bytes.Bytes) needs { System, pty.PtySys, std.os.Libc } {
+priv fn to_active(mut s: Server, encode: |Pane| -> std.bytes.Bytes) needs { System, Native } {
     if pane_index(s, active_pane(s)) is .Some(i) {
         let bytes = encode(s.panes[i])
         write_pane(mut s, i, bytes.view_of())
@@ -115,7 +115,21 @@ priv fn to_active(mut s: Server, encode: |Pane| -> std.bytes.Bytes) needs { Syst
 
 // Keys
 
-priv fn on_key(mut s: Server, c: u64, k: KeyIn) needs { System, Posix, pty.PtySys, std.os.Libc } {
+/// What a key says about the agent it goes to: an answer means it is no longer waiting, and an
+/// interruption that it may have stopped. What it does next is for the agent to report.
+priv fn answered(mut s: Server, i: u64, k: KeyIn) needs { System } {
+    let stops = k.code == terminal.KEY_ESCAPE || k.is_ctrl('c')
+    let answers = stops || k.code == terminal.KEY_ENTER || char_text(k.code).len() > 0
+    match s.panes[i].state {
+        .Done => mark_seen(mut s),
+        .Blocked => if answers { set_state(mut s, i, .Unknown, "") },
+        .Working => if stops { set_state(mut s, i, .Unknown, "") },
+        _ => (),
+    }
+}
+
+priv fn on_key(mut s: Server, c: u64, typed: KeyIn) needs { System, Native } {
+    let k = typed.usual()
     if k.types() && s.note.len() > 0 {
         s.note = ""
         s.chrome_dirty = true
@@ -146,7 +160,7 @@ priv fn on_key(mut s: Server, c: u64, k: KeyIn) needs { System, Posix, pty.PtySy
             s.panes[i].term.scroll(.Bottom)
             s.panes[i].dirty = true
         }
-        if s.panes[i].state == .Done { mark_seen(mut s) }
+        answered(mut s, i, k)
     }
     let bytes = s.panes[i].term.encode_key(pane_key(k), .Both)
     write_pane(mut s, i, bytes.view_of())
@@ -194,7 +208,7 @@ pub fn leave_copy(mut s: Server, i: u64) {
     s.chrome_dirty = true
 }
 
-priv fn on_prompt(mut s: Server, c: u64, k: KeyIn) needs { System, pty.PtySys, std.os.Libc } {
+priv fn on_prompt(mut s: Server, c: u64, k: KeyIn) needs { System, Native } {
     if !k.types() { return }
     s.chrome_dirty = true
     let yes = k.code == 'y' || k.code == 'Y' || k.code == terminal.KEY_ENTER
@@ -221,7 +235,7 @@ priv fn on_prompt(mut s: Server, c: u64, k: KeyIn) needs { System, pty.PtySys, s
     }
 }
 
-pub fn close_tab(mut s: Server, tab: u64) needs { System, pty.PtySys, std.os.Libc } {
+pub fn close_tab(mut s: Server, tab: u64) needs { System, Native } {
     for t in 0..s.tabs.len() {
         if s.tabs[t].id != tab { continue }
         for p in s.tabs[t].layout.panes() {
@@ -231,14 +245,14 @@ pub fn close_tab(mut s: Server, tab: u64) needs { System, pty.PtySys, std.os.Lib
     }
 }
 
-priv fn to_tab(mut s: Server, t: u64) needs { System, pty.PtySys, std.os.Libc } {
+priv fn to_tab(mut s: Server, t: u64) needs { System, Native } {
     if t < s.tabs.len() {
         let pane = s.tabs[t].active
         focus_pane(mut s, pane)
     }
 }
 
-pub fn act(mut s: Server, c: u64, a: Action) needs { System, Posix, pty.PtySys, std.os.Libc } {
+pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
     if s.tabs.is_empty() { return }
     let pane = active_pane(s)
     let .Some(i) = pane_index(s, pane) else { return }
@@ -343,14 +357,14 @@ pub fn next_blocked(s: Server) -> Option<u64> {
     found
 }
 
-priv fn paste_into(mut s: Server, i: u64, text: str) needs { System, pty.PtySys, std.os.Libc } {
+priv fn paste_into(mut s: Server, i: u64, text: str) needs { System, Native } {
     if text.len() == 0 { return }
     leave_copy(mut s, i)
     let bytes = s.panes[i].term.encode_paste(text)
     write_pane(mut s, i, bytes.view_of())
 }
 
-priv fn on_paste(mut s: Server, c: u64, text: str) needs { System, pty.PtySys, std.os.Libc } {
+priv fn on_paste(mut s: Server, c: u64, text: str) needs { System, Native } {
     if s.conns[c].prompt is .RenameTab { text: had } {
         s.conns[c].prompt = .RenameTab { text: "${had}${plain_label(text, 40)}" }
         s.chrome_dirty = true
@@ -371,7 +385,7 @@ priv fn button_of(b: u8) -> vt.MouseButton {
     }
 }
 
-priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Posix, pty.PtySys, std.os.Libc } {
+priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Native } {
     let x = m.col.to_u64()
     let y = m.row.to_u64()
     if s.conns[c].help {
@@ -384,9 +398,11 @@ priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Posix, pty.P
     // A drag that has begun keeps going wherever the pointer is.
     match s.conns[c].drag {
         .None => (),
-        .Line(d) => {
-            if m.kind == terminal.MOUSE_DRAG {
-                s.tabs[s.current].layout.drag(d, x, y)
+        .Line { tab, line } => {
+            if s.current >= s.tabs.len() || s.tabs[s.current].id != tab {
+                s.conns[c].drag = .None
+            } else if m.kind == terminal.MOUSE_DRAG {
+                s.tabs[s.current].layout.drag(line, x, y)
                 s.unsaved = true
                 arrange(mut s)
             } else if m.kind == terminal.MOUSE_RELEASE {
@@ -412,7 +428,7 @@ priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Posix, pty.P
         }
         for d in s.places.dividers {
             if d.rect.contains(x, y) {
-                s.conns[c].drag = .Line(d)
+                s.conns[c].drag = .Line { tab: s.tabs[s.current].id, line: d }
                 return
             }
         }
@@ -452,7 +468,7 @@ priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Posix, pty.P
     }
 }
 
-priv fn mouse_to_program(mut s: Server, i: u64, m: MouseIn) needs { System, pty.PtySys, std.os.Libc } {
+priv fn mouse_to_program(mut s: Server, i: u64, m: MouseIn) needs { System, Native } {
     let r = Rect { x: 0, y: 0, w: 1, h: 1 }
     for q in s.places.panes {
         if q.pane == s.panes[i].id { r = q.rect }
@@ -475,7 +491,7 @@ priv fn mouse_to_program(mut s: Server, i: u64, m: MouseIn) needs { System, pty.
     write_pane(mut s, i, bytes.view_of())
 }
 
-priv fn wheel(mut s: Server, i: u64, up: bool) needs { System, pty.PtySys, std.os.Libc } {
+priv fn wheel(mut s: Server, i: u64, up: bool) needs { System, Native } {
     if s.panes[i].term.is_alt_screen() && s.panes[i].copy.is_empty() {
         // A full-screen program that does not follow the mouse gets arrow keys, as terminals do.
         let key: vt.Key = if up { .Up } else { .Down }
@@ -575,7 +591,7 @@ pub fn pane_info(s: Server, i: u64) -> PaneInfo {
     }
 }
 
-priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Posix, pty.PtySys, std.os.Libc } {
+priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
     let text = std.bytes.to_str(body) ?? ""
     let r = try { std.json.decode<Request>(text)? } catch { std.json.Bad { .. } => return no(mut s, c, "the command was not understood") }
     if r.version != PROTOCOL { return no(mut s, c, "this session was started by another version of plasmux") }
@@ -589,8 +605,8 @@ priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Posix, pty
         return send_reply(mut s.conns[c], Reply { ok: true, panes })
     }
     if r.cmd == "stop" {
-        std.sys.Fs.remove(s.state_file) ?? ()
         s.stopping = true
+        s.ended = true
         return yes(mut s, c, 0)
     }
     if r.cmd == "new" { return new_by_command(mut s, c, r) }
@@ -602,7 +618,7 @@ priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Posix, pty
             "text" => .Text { pane: id, text: r.text.clone() },
             _ => .State { pane: id, wanted: r.state.clone() },
         }
-        if found is .None && exit_of(s, id) is .None { return no(mut s, c, "there is no pane ${id}") }
+        if found is .None && exit_of(s, id) is .None && !is_leaving(s, id) { return no(mut s, c, "there is no pane ${id}") }
         s.conns[c].wait = wait
         return check_waits(mut s)
     }
@@ -615,6 +631,8 @@ priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Posix, pty
         }
         "send" => {
             leave_copy(mut s, i)
+            // A wait that follows must hear about this turn, not the one before it.
+            if !(s.panes[i].state is .Working) { set_state(mut s, i, .Unknown, "") }
             if r.text.len() > 0 {
                 let bytes = s.panes[i].term.encode_paste(r.text)
                 if r.text.contains("\n") {
@@ -668,7 +686,9 @@ pub fn last_lines(text: str, n: u64) -> str {
     body[at..body.len()].clone()
 }
 
-priv fn new_by_command(mut s: Server, c: u64, r: Request) needs { System, Posix, pty.PtySys, std.os.Libc } {
+priv fn new_by_command(mut s: Server, c: u64, r: Request) needs { System, Native } {
+    // A session that was saved comes back first, or saving this pane would replace it.
+    if s.tabs.is_empty() && restore(mut s) { arrange(mut s) }
     let front = if r.pane == 0 { active_pane(s) } else { r.pane }
     let was = active_pane(s)
     let id = try {

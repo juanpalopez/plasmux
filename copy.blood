@@ -16,6 +16,8 @@ pub struct CopyView {
     pub needle: str
     /// Started with the mouse, so scrolling back to the bottom ends it.
     pub by_mouse: bool
+    /// Which of the pane's two screens this looks at.
+    pub alt: bool
 }
 
 /// What a key in copy mode asks the server to do.
@@ -42,7 +44,7 @@ pub fn copy_start(t: vt.Terminal, snap: vt.Snapshot, by_mouse: bool) -> CopyView
     }
     CopyView {
         row, col, top, evicted: evicted(t), anchor: .None, kind: .Char, typing: .None,
-        backward: false, needle: "", by_mouse,
+        backward: false, needle: "", by_mouse, alt: t.is_alt_screen(),
     }
 }
 

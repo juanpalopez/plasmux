@@ -37,3 +37,17 @@ test "a modifier pressed alone is told apart" {
     assert KeyIn { code: 57441 }.is_modifier()
     assert !KeyIn { code: 'a' }.is_modifier()
 }
+
+test "the number pad types digits" {
+    assert KeyIn { code: 57400 }.usual().code == '1'
+    assert KeyIn { code: 57413 }.usual().code == '+'
+    assert KeyIn { code: 57416 }.usual().code == ','
+}
+
+test "ctrl works from a keyboard with another alphabet" {
+    let k = KeyIn { code: 1080, key: 1080, us_key: 'b', mods: terminal.MOD_CTRL }
+    assert k.usual().is_ctrl('b')
+    assert bound(KeyIn { code: 1074, key: 1074, us_key: 'd' }) == .Detach
+    // Dvorak types x where a US keyboard has b, and means x.
+    assert !(KeyIn { code: 'x', key: 'x', us_key: 'b', mods: terminal.MOD_CTRL }.usual().is_ctrl('b'))
+}

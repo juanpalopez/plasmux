@@ -35,6 +35,8 @@ ENV.update(
     TERM="xterm-256color",
     PLASMUX_SOCKET_DIR=HOME + "/run",
     XDG_STATE_HOME=HOME + "/state",
+    # Over SSH plasmux leaves the clipboard of the Mac it runs on alone, and so must a test.
+    SSH_CONNECTION="test",
 )
 PREFIX = b"\x02"
 failures = []
@@ -148,6 +150,12 @@ def main():
     check("new leaves the focus alone", active()["id"] == 1, panes())
     check("waits for text", run("wait", job, "--text", "READY", "--timeout", "10")[0] == 0)
     check("waits for the exit code", run("wait", job, "--exit", "--timeout", "10")[0] == 7)
+    left = run("new", "--tab", "--", "sh", "-c", "sleep 3 & sleep 1; exit 5")[1].strip()
+    check("sees an exit while a child holds the terminal", run("wait", left, "--exit", "--timeout", "2")[0] == 5)
+    trap = run("new", "--tab", "--", "sh", "-c", f"trap 'echo bye >{HOME}/bye; exit 9' HUP; echo UP; while :; do sleep 0.1; done")[1].strip()
+    run("wait", trap, "--text", "UP", "--timeout", "5")
+    run("kill", trap)
+    check("a closed program may tidy up", run("wait", trap, "--exit", "--timeout", "3")[0] == 9 and os.path.exists(HOME + "/bye"))
     check("a wait times out", run("wait", "1", "--state", "done", "--timeout", "1")[0] == 124)
     run("send", "1", "echo se$((1+1))nt", "--enter")
     check("sends and reads", t.until(lambda: "se2nt" in screen(1)), screen(1))
@@ -188,6 +196,9 @@ def main():
     time.sleep(0.3)
     os.kill(server, signal.SIGKILL)
     check("says when the server dies", t.until(lambda: b"unexpectedly" in t.seen), t.seen[-300:])
+    run("new", "--right", "--", "sleep", "60")
+    check("a command brings the layout back too", len(panes()) == len(before) + 1, panes())
+    run("kill", str(max(p["id"] for p in panes())))
     t = Terminal(90, 24)
     back = lambda: [(p["tab"], p["cwd"]) for p in panes()] == before
     check("brings the layout back", t.until(back), panes())

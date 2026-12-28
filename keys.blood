@@ -30,6 +30,29 @@ pub enum Action {
 
 priv const MODS: u8 = 15
 
+/// Undoes two things terminals with the Kitty keyboard protocol do: number pad keys arrive as codes
+/// of their own, and Ctrl with a non-Latin letter arrives as that letter.
+pub fn KeyIn.usual(k: KeyIn) -> KeyIn {
+    let out = k
+    if k.code >= 57399 && k.code <= 57416 && k.code != 57414 {
+        let pad = "0123456789./*-+ =,"
+        out.code = pad.byte(k.code.to_u64() - 57399).to_u32()
+        out.key = out.code
+    }
+    if (k.mods & terminal.MOD_CTRL) != 0 && k.latin() != k.code {
+        out.code = k.latin()
+        out.key = out.code
+    }
+    out
+}
+
+/// The letter to look a key up by: what it types, or for another alphabet what the same key types
+/// on a US keyboard.
+priv fn KeyIn.latin(k: KeyIn) -> u32 {
+    let typed = k.code < 128 || (k.code >= 57344 && k.code <= 63743)
+    if !typed && k.us_key >= 32 && k.us_key < 127 { k.us_key } else { k.code }
+}
+
 pub fn KeyIn.is_press(k: KeyIn) -> bool { k.kind != terminal.KEY_RELEASE }
 
 /// The modifiers that matter to a binding, without the lock keys.
@@ -59,7 +82,8 @@ pub fn bound(k: KeyIn) -> Action {
     if arrow(k.code) is .Some(dir) {
         return if k.held() == terminal.MOD_CTRL || k.held() == terminal.MOD_SHIFT { .Resize(dir) } else { .Focus(dir) }
     }
-    match k.code {
+    let c = k.latin()
+    match c {
         'd' => .Detach,
         'c' => .NewTab,
         'n' => .NextTab,
@@ -81,7 +105,7 @@ pub fn bound(k: KeyIn) -> Action {
         ',' => .Rename,
         '}' | '{' => .SwapNext,
         '?' => .Help,
-        _ => if k.code >= '1' && k.code <= '9' { .ToTab((k.code - '1').to_u64()) } else { .Unbound },
+        _ => if c >= '1' && c <= '9' { .ToTab((c - '1').to_u64()) } else { .Unbound },
     }
 }
 

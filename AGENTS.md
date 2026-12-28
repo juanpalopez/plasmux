@@ -28,6 +28,7 @@ Learn the language from the installed toolchain, not from memory, because Blood 
 - Pull request titles and commit subjects: `<type>(<optional scope>): <subject>`, lower-case subject, no final period, `!` after the type for a breaking change. The squash merge makes the title the commit on `main`.
 - Keep a pull request to one change. Say what you verified and what you did not.
 - Planned work lives in [issues](https://github.com/juanpalopez/plasmux/issues), grouped by [milestone](https://github.com/juanpalopez/plasmux/milestones). A pull request that completes one says `Closes #N`. Each issue has a "Done when" list: meet it or say what is missing.
+- Versions follow semver. A change that users will notice adds a line under "Unreleased" in `CHANGELOG.md`. Only a release changes the version, as [docs/RELEASING.md](docs/RELEASING.md) describes.
 - Do not merge, tag or publish a release unless the maintainer asks for it in the current session.
 - Do not weaken a check to get green: no skipped test, silenced lint or dropped CI step without saying why in the pull request.
 - Several agents may share a machine. Add files by name, never `git add -A`. Stop only processes you started, never by name pattern.
