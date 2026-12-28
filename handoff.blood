@@ -1,0 +1,51 @@
+/// Passing an open terminal to another process, which then holds it as if it had opened it. The
+/// program inside notices nothing, and keeps running while either process still holds the terminal.
+namespace plasmux
+
+pub extern service Handoff {
+    priv fn send_fd(sock: i32, fd: i32, data: [u8]) -> i64 fails { std.os.Errno } = "plasmux_send_fd";
+    priv fn recv_fd(sock: i32, mut data: [u8], mut out_fd: i32) -> i64 fails { std.os.Errno } = "plasmux_recv_fd";
+}
+
+/// How many bytes travel with a descriptor: two numbers that say what it is.
+priv const HANDOFF_LEN: u64 = 16
+
+/// A descriptor that arrived, now owned by this process, and the numbers sent with it.
+@derive(Copy)
+pub struct Handed {
+    pub fd: i32
+    pub pane: u64
+    pub pid: u64
+}
+
+/// Sends a copy of `fd` over the Unix socket `sock`. This process keeps its own.
+pub fn hand_over(sock: i32, fd: i32, pane: u64, pid: u64) needs { Handoff } fails { std.sys.IoError } {
+    let note = std.bytes.Bytes.with_capacity(HANDOFF_LEN)
+    note.push_u64_le(pane)
+    note.push_u64_le(pid)
+    let sent = try { Handoff.send_fd(sock, fd, note.view_of())? } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "hand over a terminal"),
+    }
+    if sent != HANDOFF_LEN.to_i64() { fail std.sys.io(.Invalid, "hand over a terminal") }
+}
+
+/// Takes the next descriptor from `sock`, or nothing once the other side has gone.
+pub fn take_over(sock: i32) -> Option<Handed> needs { Handoff, std.os.Libc } fails { std.sys.IoError } {
+    let note: [u8; 16] = [0; 16]
+    let fd: i32 = -1
+    let got = try { Handoff.recv_fd(sock, mut note, mut fd)? } catch {
+        std.os.Errno { code } => fail std.sys.io_of(code, "take over a terminal"),
+    }
+    if got == 0 { return .None }
+    if got != HANDOFF_LEN.to_i64() || fd < 0 {
+        if fd >= 0 { std.os.close_quiet(move std.os.from_raw(fd)) }
+        fail std.sys.io(.Invalid, "take over a terminal")
+    }
+    .Some(Handed { fd, pane: le64(note, 0), pid: le64(note, 8) })
+}
+
+priv fn le64(b: [u8; 16], at: u64) -> u64 {
+    let n: u64 = 0
+    for i in 0..8u64 { n |= b[at + i].to_u64() << (8 * i) }
+    n
+}
