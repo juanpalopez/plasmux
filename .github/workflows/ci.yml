@@ -37,6 +37,14 @@ jobs:
           ./out/plasmux --version
       - name: Drive the built program in a real terminal
         run: python3 e2e/drive.py out/plasmux
+      # Sizes, not speeds: shared runners are too noisy to time anything. The limits leave some room
+      # above bench/RESULTS.md. Raise one only with the reason in the pull request.
+      - name: Check size, memory and idle wakeups
+        if: runner.os == 'Linux'
+        run: >
+          python3 bench/run.py plasmux=out/plasmux --rounds 1 --only idle --only history --only diff_history
+          --limit size_mb=2.2 --limit server_mb=3 --limit client_mb=1.5 --limit many_mb=6 --limit per_tab_mb=0.05
+          --limit history_later_mb=5 --limit diff_later_mb=5 --limit idle_wakes_s=0 --limit many_wakes_s=0
       # A new seed each run. A crash prints it, with the last steps.
       - name: Throw nonsense at it
         run: python3 e2e/fuzz.py out/plasmux --seconds 40

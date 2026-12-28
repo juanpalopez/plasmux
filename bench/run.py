@@ -614,6 +614,23 @@ def save(report, path):
             f.write("\n")
 
 
+def within(report, limits):
+    """Says how each number compares with its limit, and whether all of them hold."""
+    fine = True
+    print()
+    for name, p in report["programs"].items():
+        if name == "direct":
+            continue
+        for key, most in limits.items():
+            # A number that was not measured must not pass as a good one.
+            value = p["median"].get(key)
+            ok = value is not None and value <= most
+            fine = fine and ok
+            shown = "not measured" if value is None else f"{value:.3g}"
+            print(f"{'ok   ' if ok else 'ABOVE'} {name} {key}: {shown}, limit {most:g}")
+    return fine
+
+
 def cpu_name():
     with open("/proc/cpuinfo") as f:
         found = re.search(r"^model name\s*:\s*(.*)$", f.read(), re.M)
@@ -627,7 +644,20 @@ def main():
     ap.add_argument("--tabs", type=int, default=100)
     ap.add_argument("--only", metavar="TEST", action="append", choices=TESTS, help=f"run only these: {', '.join(TESTS)}")
     ap.add_argument("--json", metavar="FILE", help="also write every round here")
+    ap.add_argument(
+        "--limit", metavar="NAME=MOST", action="append", default=[],
+        help="fail when a median is above this, as in server_mb=8; the names are those in the JSON",
+    )
     args = ap.parse_args()
+    limits = {}
+    for item in args.limit:
+        name, _, most = item.partition("=")
+        try:
+            limits[name] = float(most)
+        except ValueError:
+            ap.error(f"{item}: use NAME=MOST, as in server_mb=8")
+        if name not in [key for key, _, _ in ROWS_SHOWN]:
+            ap.error(f"{name}: no such number")
     if args.tabs < 2 or args.rounds < 1:
         ap.error("it takes at least 2 tabs and 1 round")
     if sys.platform != "linux":
@@ -691,6 +721,8 @@ def main():
         print(f"{name}: {p['version']}")
     print("\n" + table(report))
     save(report, args.json)
+    if limits and not within(report, limits):
+        sys.exit(1)
 
 
 if __name__ == "__main__":
