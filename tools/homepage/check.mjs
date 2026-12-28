@@ -47,7 +47,7 @@ const results = readFileSync(join(repo, 'bench/RESULTS.md'), 'utf8').split('\n')
 const charts = [...html.matchAll(/<table data-row="([^"]+)">(.*?)<\/table>/gs)];
 expect(charts.length > 0, 'no benchmark charts found');
 for (const [, row, body] of charts) {
-  const measured = results.find(cells => cells[1] === row)?.slice(2, 6).map(cell => cell.split(' ')[0]);
+  const measured = results.find(cells => cells[1] === row)?.slice(2, 7).map(cell => cell.split(' ')[0]);
   const shown = [...body.matchAll(/width:([\d.]+)%"><\/i><\/td><td>([^<]+)</g)];
   expect(measured?.join() === shown.map(m => m[2]).join(), `chart "${row}" shows ${shown.map(m => m[2])}, RESULTS.md says ${measured}`);
   const most = Math.max(...shown.map(m => +m[2]));

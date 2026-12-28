@@ -37,10 +37,20 @@ KEYS = 200
 BULK_MB = 64
 # How often the 1.8 MB recording of an agent is played in one go.
 AGENT_TIMES = 20
-SAMPLES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "samples")
+# Agents that work at the same time, the frames each draws per second, and how long to watch them. The
+# recording has 678 frames, so they play all of it once.
+AGENTS = 8
+AGENT_PACE = 20
+AGENT_SECONDS = 34
+COMMANDS = 40
+HERE = os.path.dirname(os.path.abspath(__file__))
+SAMPLES = os.path.join(HERE, "samples")
+PYTHON = os.path.realpath(sys.executable)
 # In no escape sequence that a multiplexer sends and nowhere else on the screen, so that seeing one
 # means that it was just drawn.
 MARKS = b"W&%!"
+# The recorded agent uses all of those, but never this one.
+AGENT_MARKS = b"^"
 # Longer than any program here takes to draw that the line was rubbed out.
 RUB_OUT = 0.15
 
@@ -71,6 +81,9 @@ class Program:
     def version(self):
         return self.run("--version").split("\n")[0].strip()
 
+    def deepen(self):
+        """Makes room for HISTORY lines in the first pane, where that is not done by a setting."""
+
 
 class Plasmux(Program):
     def attach(self):
@@ -81,6 +94,16 @@ class Plasmux(Program):
 
     def beside(self, script):
         self.run("new", "--right", "--", "sh", "-c", script)
+
+    def behind(self, script):
+        self.run("new", "--tab", "--", "sh", "-c", script)
+        self.run("focus", "1")
+
+    def look(self):
+        return self.run("read", "1")
+
+    def write(self, text):
+        self.run("send", "1", text)
 
     def lines(self):
         return count(self.run("read", "1", "--lines", str(2 * HISTORY)))
@@ -108,11 +131,88 @@ class Tmux(Program):
     def beside(self, script):
         self.run("split-window", "-h", "-d", script)
 
+    def behind(self, script):
+        self.run("new-window", "-d", script)
+
+    def look(self):
+        return self.run("capture-pane", "-p", "-t", "0.0")
+
+    def write(self, text):
+        self.run("send-keys", "-t", "0.0", text)
+
     def lines(self):
         return count(self.run("capture-pane", "-p", "-S", "-"))
 
     def stop(self):
         self.run("kill-server")
+
+
+class GnuScreen(Program):
+    def __init__(self, path, env):
+        super().__init__(path, env)
+        self.file = env["HOME"] + "/copy.txt"
+        env["SCREENDIR"] = env["HOME"] + "/screens"
+        os.makedirs(env["SCREENDIR"], mode=0o700, exist_ok=True)
+        with open(env["HOME"] + "/.screenrc", "w") as f:
+            # No page about its license over the prompt.
+            f.write("startup_message off\n")
+
+    def tell(self, *args):
+        self.run("-S", "bench", *args)
+
+    def attach(self):
+        return [self.path, "-S", "bench"]
+
+    def tab(self):
+        self.tell("-X", "screen")
+        self.tell("-X", "select", "0")
+
+    def beside(self, script):
+        self.tell("-X", "split", "-v")
+        self.tell("-X", "focus")
+        self.tell("-X", "screen", "sh", "-c", script)
+        self.tell("-X", "focus")
+
+    def behind(self, script):
+        self.tell("-X", "screen", "sh", "-c", script)
+        self.tell("-X", "select", "0")
+
+    def deepen(self):
+        # It keeps 100 lines unless told otherwise, and sets the memory for all of them aside at once. As a
+        # setting for every window, this would count against it in the tests that need no history.
+        self.tell("-p", "0", "-X", "scrollback", str(HISTORY + 1000))
+
+    def copy(self, *how):
+        """It copies a screen only to a file, and may still be writing when the command returns."""
+        if os.path.exists(self.file):
+            os.unlink(self.file)
+        self.tell("-p", "0", "-X", "hardcopy", *how, self.file)
+        end = now() + 5
+        while now() < end:
+            if os.path.exists(self.file):
+                with open(self.file, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+                if text.count("\n") >= ROWS - 2:
+                    return text
+            time.sleep(0.0001)
+        raise TimeoutError("no copy of the screen came")
+
+    def look(self):
+        return self.copy()
+
+    def write(self, text):
+        # It reads ^X as a control key.
+        self.tell("-p", "0", "-X", "stuff", text.replace("^", "\\^"))
+
+    def lines(self):
+        self.copy("-h")
+        # A long copy takes longer than the first look at it.
+        time.sleep(1)
+        with open(self.file, encoding="utf-8", errors="replace") as f:
+            return count(f.read())
+
+    def stop(self):
+        self.tell("-X", "quit")
 
 
 class Herdr(Program):
@@ -134,6 +234,22 @@ class Herdr(Program):
     def beside(self, script):
         made = json.loads(self.run("pane", "split", "--direction", "right", "--no-focus"))
         self.run("pane", "run", made["result"]["pane"]["pane_id"], script)
+
+    def behind(self, script):
+        made = json.loads(self.run("tab", "create", "--no-focus"))["result"]
+        self.run("pane", "run", made["root_pane"]["pane_id"], script)
+
+    def first(self):
+        """The name of the first pane, looked up once."""
+        if not hasattr(self, "pane"):
+            self.pane = json.loads(self.run("pane", "list"))["result"]["panes"][0]["pane_id"]
+        return self.pane
+
+    def look(self):
+        return self.run("pane", "read", self.first(), "--source", "visible")
+
+    def write(self, text):
+        self.run("pane", "send-text", self.first(), text)
 
     def lines(self):
         # It prints at most 1,000 lines at once, but says how far back one can scroll.
@@ -163,6 +279,15 @@ class Zellij(Program):
             "--session", "bench", "action", "new-pane", "--direction", "right", "--no-focus", "--", "sh", "-c", script
         )
 
+    def behind(self, script):
+        self.run("--session", "bench", "action", "new-tab", "--no-focus", "--", "sh", "-c", script)
+
+    def look(self):
+        return self.run("--session", "bench", "action", "dump-screen", "-p", "terminal_0")
+
+    def write(self, text):
+        self.run("--session", "bench", "action", "write-chars", "-p", "terminal_0", text)
+
     def lines(self):
         return count(self.run("--session", "bench", "action", "dump-screen", "--full"))
 
@@ -183,7 +308,7 @@ class Direct(Program):
         pass
 
 
-KINDS = {"plasmux": Plasmux, "tmux": Tmux, "herdr": Herdr, "zellij": Zellij, "direct": Direct}
+KINDS = {"plasmux": Plasmux, "tmux": Tmux, "screen": GnuScreen, "herdr": Herdr, "zellij": Zellij, "direct": Direct}
 MULTIPLEXERS = [k for k in KINDS if k != "direct"]
 
 
@@ -250,7 +375,7 @@ class Screen:
 # Processes
 
 # What runs in the panes. On some systems one file, such as busybox, stands behind all of these names.
-PANE_PROGRAMS = {"sh", "dash", "bash", "cat", "head"} | {
+PANE_PROGRAMS = {"sh", "dash", "bash", "cat", "head", os.path.basename(PYTHON)} | {
     os.path.basename(os.path.realpath(path)) for path in ("/bin/sh", shutil.which("cat"), shutil.which("head")) if path
 }
 
@@ -360,16 +485,18 @@ def recorded(name, path, times=1):
 
 # Measurements
 
-def typing(screen, count):
+def typing(screen, count, marks=MARKS):
     """Milliseconds from sending a key to its echo being drawn, for `count` keys."""
     screen.send(b"exec cat\r")
-    screen.settle()
-    if any(bytes([m]) in b"".join(screen.seen) for m in MARKS):
+    screen.settle(limit=3)
+    # GNU screen resets the terminal with this when it starts. It draws nothing.
+    shown = b"".join(screen.seen).replace(b"\x1b[!p", b"")
+    if any(bytes([m]) in shown for m in marks):
         raise RuntimeError("the screen already shows one of the marks")
     r = random.Random(3)
     delays = []
     for n in range(count):
-        key = MARKS[n % len(MARKS):][:1]
+        key = marks[n % len(marks):][:1]
         started = now()
         screen.send(key)
         while key not in screen.read(2):
@@ -380,7 +507,7 @@ def typing(screen, count):
         end = now() + r.uniform(0.01, 0.03)
         while now() < end:
             screen.read(end - now())
-        if n % len(MARKS) == len(MARKS) - 1:
+        if n % len(marks) == len(marks) - 1:
             # Rubs the line out, so that a mark is never on the screen before its key is pressed.
             screen.send(b"\x15")
             end = now() + RUB_OUT
@@ -517,6 +644,67 @@ class Round:
             busy_p95_ms=percentile(delays, 0.95), busy_p99_ms=percentile(delays, 0.99),
         )
 
+    def playing(self):
+        """Makes sure that every agent is still at work."""
+        found = sum(1 for _, name in started_from(self.home) if name == os.path.basename(PYTHON))
+        if found != AGENTS:
+            raise RuntimeError(f"{self.kind}: {found} of {AGENTS} agents are running")
+
+    def agents(self):
+        """Several agents at work at the pace of a real one: one beside the first pane, the others in tabs."""
+        play = f"exec {PYTHON} {HERE}/player.py {self.scratch}/one-agent.txt {AGENT_PACE} "
+        self.program.beside(play + "0")
+        for n in range(1, AGENTS):
+            self.program.behind(play + str(n))
+        self.screen.settle(limit=CALM_SECONDS)
+        self.playing()
+        everyone = self.servers() + self.client()
+        watch, started, drawn = Watch(everyone), now(), 0
+        while now() - started < AGENT_SECONDS:
+            drawn += len(self.screen.read(0.1))
+            watch.look()
+        seconds = now() - started
+        cpu, wakes = watch.total()
+        self.result.update(
+            agents_cpu=cpu / seconds * 100, agents_wakes_s=wakes / seconds,
+            agents_mb=memory_mb(everyone), agents_drawn_kb_s=drawn / seconds / 1000,
+        )
+        # One screen may be drawn at a slower pace, but it must be drawn.
+        if not drawn:
+            raise RuntimeError(f"{self.kind} drew nothing while the agents worked")
+        delays = typing(self.screen, KEYS, AGENT_MARKS)
+        self.result.update(
+            agents_type_ms=statistics.median(delays),
+            agents_type_p95_ms=percentile(delays, 0.95), agents_type_p99_ms=percentile(delays, 0.99),
+        )
+        self.commands()
+        self.playing()
+
+    def commands(self):
+        """What another program waits for when it reads a pane or types into it."""
+        reads, writes = [], []
+        self.program.look()  # Herdr's pane is looked up once, outside the clock.
+        self.program.write("reading")
+        self.screen.settle(limit=1)
+        for _ in range(COMMANDS):
+            started = now()
+            text = self.program.look()
+            reads.append((now() - started) * 1000)
+            if "reading" not in text:
+                raise RuntimeError(f"{self.kind} did not give the text of the pane")
+            self.screen.settle(quiet=0.01, limit=0.03)
+        self.screen.send(b"\x15")
+        self.screen.settle(limit=RUB_OUT)
+        for _ in range(COMMANDS):
+            started = now()
+            self.program.write(AGENT_MARKS.decode())
+            # The answer may be on the screen before the command returns; it counts when both are done.
+            self.screen.until(AGENT_MARKS, 5)
+            writes.append((now() - started) * 1000)
+            self.screen.send(b"\x15")
+            self.screen.settle(limit=RUB_OUT)
+        self.result.update(read_ms=statistics.median(reads), write_ms=statistics.median(writes))
+
     def idle(self):
         """Memory and wakeups with one pane, then with many tabs."""
         r = self.result
@@ -540,6 +728,7 @@ class Round:
 
     def filled(self, script, name):
         """Memory once a script has filled the history, at once and after a quiet spell."""
+        self.program.deepen()
         self.print_file("lines.sh", script)
         self.screen.settle()
         self.result[f"{name}_mb"] = memory_mb(self.servers())
@@ -559,10 +748,19 @@ class Round:
         self.filled(f"cat {self.scratch}/diff.txt", "diff")
 
 
-TESTS = ["typing", "bulk_output", "agent_output", "busy", "idle", "history", "diff_history"]
+TESTS = ["typing", "bulk_output", "agent_output", "busy", "agents", "idle", "history", "diff_history"]
 
 
 ROWS_SHOWN = [
+    ("agents_cpu", "Eight agents at work, CPU % of one core", 1),
+    ("agents_mb", "Eight agents at work, server and client memory, MB", 1),
+    ("agents_wakes_s", "Eight agents at work, wakeups per second", 0),
+    ("agents_drawn_kb_s", "Eight agents at work, KB per second sent to the terminal", 0),
+    ("agents_type_ms", "Key to screen beside them, median ms", 2),
+    ("agents_type_p95_ms", "Key to screen beside them, 95th percentile ms", 2),
+    ("agents_type_p99_ms", "Key to screen beside them, 99th percentile ms", 2),
+    ("read_ms", "Command that reads a pane, ms", 1),
+    ("write_ms", "Command that types into a pane, until drawn, ms", 1),
     ("size_mb", "Program file, MB", 1),
     ("start_ms", "Start to first prompt, ms", 0),
     ("type_ms", "Key to screen, median ms", 2),
@@ -682,6 +880,7 @@ def main():
     try:
         bulk_text(scratch + "/bulk.txt", BULK_MB)
         recorded("agent", scratch + "/agent.txt", AGENT_TIMES)
+        recorded("agent", scratch + "/one-agent.txt")
         recorded("diff", scratch + "/diff.txt")
         report = {
             "date": time.strftime("%Y-%m-%d"), "tabs": args.tabs, "rounds": args.rounds,
