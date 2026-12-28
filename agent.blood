@@ -54,6 +54,11 @@ pub fn state_after(before: AgentState, now: AgentState) -> AgentState {
     if before == .Working && now == .Idle { .Done } else { now }
 }
 
+/// Whether an agent that goes from one state to another makes a sound.
+pub fn is_news(before: AgentState, now: AgentState) -> bool {
+    now != before && (now == .Blocked || now == .Failed || now == .Done)
+}
+
 /// How soon a person should look: higher first. A tab shows the most urgent of its panes.
 pub fn AgentState.urgency(s: AgentState) -> u64 {
     match s {

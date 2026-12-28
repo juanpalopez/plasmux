@@ -41,6 +41,8 @@ priv const LEAVE_NS: u64 = 1_000_000_000
 priv const LEAVE_STEP_NS: u64 = 10_000_000
 /// How long a returned program has the wrong size, so that it notices.
 priv const SETTLE_NS: u64 = 100_000_000
+/// Agents that finish together make one sound.
+priv const ALERT_NS: u64 = 1_000_000_000
 priv const KEPT_EXITS: u64 = 256
 
 pub struct Pane {
@@ -108,6 +110,8 @@ pub struct View {
     pub look: TermLook
     pub cols: u64
     pub rows: u64
+    /// Whether its window is in front, once the terminal has said so.
+    pub focus: Option<bool>
     pub full: bool
     pub shape: terminal.CursorShape
     pub hits: Vec<Hit>
@@ -220,6 +224,8 @@ pub struct Server {
     pub click_at: (u64, u64)
     pub press_at: (u64, u64)
     pub note: str
+    /// When people last heard a sound.
+    pub alert_at: u64
     pub theme: Theme
     pub keys: Keymap
     pub theme_name: str
@@ -244,7 +250,7 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
         places: Placement { panes: [], dividers: [] },
         areas: regions(120, 40, 0),
         chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, echoed: false, trim: false,
-        hold: no_link(), hold_call: 0, hold_starts: [], settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
+        hold: no_link(), hold_call: 0, hold_starts: [], settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "", alert_at: 0,
         theme: plasma_theme(), keys: usual_keymap(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }
@@ -711,10 +717,7 @@ priv fn agent_ended(mut s: Server, i: u64) needs { System, Native } {
 pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
     let text = plain_label(message, 200)
     if s.panes[i].state == state && s.panes[i].message == text { return }
-    // A bell reaches a person who is looking at another window.
-    if state == .Blocked && s.panes[i].state != .Blocked {
-        to_viewers(mut s, K_OUTPUT, b"\x07")
-    }
+    if is_news(s.panes[i].state, state) { alert(mut s, i, state != .Done) }
     if s.panes[i].state != state { s.panes[i].state_at = std.perf.now_ns() }
     if state != .Unknown { s.panes[i].agent = true }
     s.panes[i].state = state
@@ -1002,6 +1005,20 @@ priv fn to_viewers(mut s: Server, kind: u8, bytes: [u8]) {
     for i in 0..s.conns.len() {
         let behind = s.conns[i].tx.len() - s.conns[i].sent > CLIENT_BACKLOG
         if !s.conns[i].view.is_empty() && !behind { send_frame(mut s.conns[i], kind, bytes) }
+    }
+}
+
+/// Calls everyone who is not already looking at this pane.
+priv fn alert(mut s: Server, i: u64, urgent: bool) needs { System } {
+    let now = std.perf.now_ns()
+    if s.alert_at != 0 && now - s.alert_at < ALERT_NS { return }
+    let front = s.panes[i].id == active_pane(s)
+    let kind: u8 = if urgent { 1 } else { 0 }
+    for c in 0..s.conns.len() {
+        if s.conns[c].view.is_empty() || s.conns[c].tx.len() - s.conns[c].sent > CLIENT_BACKLOG { continue }
+        if front && s.conns[c].view[0].focus == .Some(true) { continue }
+        send_frame(mut s.conns[c], K_ALERT, [kind])
+        s.alert_at = now
     }
 }
 

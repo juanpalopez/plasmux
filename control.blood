@@ -25,6 +25,7 @@ pub fn on_frame(mut s: Server, c: u64, kind: u8, body: [u8]) needs { System, Nat
         K_PASTE => on_paste(mut s, c, std.bytes.to_str(body) ?? ""),
         K_FOCUS => {
             let on = body.len() == 1 && body[0] != 0
+            s.conns[c].view[0].focus = .Some(on)
             if on { adopt_size(mut s, c) }
             to_active(mut s, |p| p.term.encode_focus(on))
             if on { mark_seen(mut s) }
@@ -78,7 +79,7 @@ priv fn attach(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
     let v = View {
         grid: terminal.new_grid(cols, rows),
         enc: terminal.new_encoder(a.look.sync),
-        look: a.look, cols, rows, full: true, shape: .Default, hits: [],
+        look: a.look, cols, rows, focus: .None, full: true, shape: .Default, hits: [],
     }
     apply_look(mut v, a.look)
     s.conns[c].view = [move v]
