@@ -678,8 +678,6 @@ priv fn drag_select(mut s: Server, c: u64, m: MouseIn, pane: u64, moved: bool) n
         return
     }
     if m.kind != terminal.MOUSE_DRAG { return }
-    let x = std.num.clamp<u64>(m.col.to_u64(), r.x, r.x + r.w - 1) - r.x
-    let y = m.row.to_u64()
     if !moved {
         enter_copy(mut s, i, true)
         let (px, py) = s.press_at
@@ -689,17 +687,9 @@ priv fn drag_select(mut s: Server, c: u64, m: MouseIn, pane: u64, moved: bool) n
         s.conns[c].drag = .Select { pane, moved: true }
     }
     if s.panes[i].copy.is_empty() { return }
-    // Past the edge of the pane, the text scrolls under the pointer.
-    if y < r.y || y == 0 {
-        scroll_copy(mut s, i, -1)
-        s.panes[i].copy[0].row = s.panes[i].copy[0].top
-    } else if y >= r.y + r.h {
-        scroll_copy(mut s, i, 1)
-        s.panes[i].copy[0].row = s.panes[i].copy[0].top + r.h - 1
-    } else {
-        s.panes[i].copy[0].row = s.panes[i].copy[0].top + (y - r.y)
-    }
-    s.panes[i].copy[0].col = x
+    let history = s.panes[i].term.scrollback_len()
+    let rows = s.panes[i].rows
+    copy_drag(mut s.panes[i].copy[0], r, m.col.to_u64(), m.row.to_u64(), history, rows)
     sync_copy(mut s, i)
     s.panes[i].full = true
 }

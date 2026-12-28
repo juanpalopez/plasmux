@@ -91,3 +91,24 @@ test "dropping the last character keeps text whole" {
     assert drop_last("aé") == "a"
     assert drop_last("") == ""
 }
+
+test "dragging follows the pointer and scrolls past the edges" {
+    let t = filled(4, 30)
+    let v = start(t)
+    let r = Rect { x: 10, y: 5, w: 20, h: 4 }
+    copy_drag(mut v, r, 13, 6, 26, 4)
+    assert (v.row, v.col, v.top) == (27, 3, 26)
+    copy_drag(mut v, r, 90, 4, 26, 4)
+    assert (v.row, v.col, v.top) == (25, 19, 25)
+    copy_drag(mut v, r, 0, 9, 26, 4)
+    assert (v.row, v.col, v.top) == (29, 0, 26)
+}
+
+test "dragging in a pane with no room does nothing" {
+    let t = filled(4, 2)
+    let v = start(t)
+    let (row, col) = (v.row, v.col)
+    copy_drag(mut v, Rect { x: 0, y: 2, w: 20, h: 0 }, 3, 2, 0, 4)
+    copy_drag(mut v, Rect { x: 2, y: 0, w: 0, h: 4 }, 1, 1, 0, 4)
+    assert (v.row, v.col, v.top) == (row, col, 0)
+}
