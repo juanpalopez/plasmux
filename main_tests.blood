@@ -1,0 +1,15 @@
+namespace plasmux
+
+test "no arguments shows help" {
+    assert parse([]) is .Help
+}
+
+test "version flags" {
+    assert parse(["--version"]) is .Version
+    assert parse(["-V"]) is .Version
+}
+
+test "an unknown command keeps its name" {
+    let found = match parse(["bleed"]) { .Unknown(word) => word.clone(), _ => "" }
+    assert found == "bleed"
+}

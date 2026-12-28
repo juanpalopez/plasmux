@@ -1,0 +1,33 @@
+namespace plasmux
+
+pub const VERSION: str = "0.0.1"
+
+/// What a command line asks for.
+pub enum Command {
+    Help
+    Version
+    Unknown(str)
+}
+
+pub fn parse(args: Vec<str>) -> Command {
+    if args.is_empty() { return .Help }
+    let first = args[0].clone()
+    if first == "help" || first == "--help" || first == "-h" { return .Help }
+    if first == "version" || first == "--version" || first == "-V" { return .Version }
+    .Unknown(first)
+}
+
+pub fn help() -> str {
+    "plasmux ${VERSION}: a terminal multiplexer written in Blood\n\nusage: plasmux [--help | --version]\n\nThis is an early skeleton. Sessions and panes are not implemented yet.\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    match parse(std.os.args()) {
+        .Help => { std.sys.Stdio.write_out(help())?; 0 }
+        .Version => { std.sys.Stdio.write_out("plasmux ${VERSION}\n")?; 0 }
+        .Unknown(word) => {
+            std.sys.Stdio.eprintln("plasmux: unknown command '${word}' (try --help)")
+            2
+        }
+    }
+}
