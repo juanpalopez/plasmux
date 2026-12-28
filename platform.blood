@@ -21,6 +21,12 @@ pub bundle Native = {
     pty.PtySys,
 }
 
+/// The setting of Linux's C library for how large a block must be to get memory of its own, and the
+/// size a server is started with, below the 256 KB that a page of cells takes. It is one more than
+/// glibc's default so that the server can tell it from a value the person chose.
+pub const HEAP_KEY: str = "MALLOC_MMAP_THRESHOLD_"
+pub const HEAP_APART: str = "131073"
+
 /// What `proc_pidinfo` fills for `PROC_PIDVNODEPATHINFO`: two 1176-byte records, the first being
 /// the working directory, each a 152-byte `vnode_info` and then a path.
 @repr(C)

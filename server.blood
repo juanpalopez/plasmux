@@ -320,6 +320,8 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         "TMUX", "TMUX_PANE", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID", "KITTY_WINDOW_ID",
         "WEZTERM_PANE", "ITERM_SESSION_ID", "TERM_SESSION_ID", "VTE_VERSION", "WT_SESSION", "LINES", "COLUMNS",
     ]
+    // Meant for the server alone. A value the person chose stays.
+    if (std.sys.Env.var(HEAP_KEY) ?? "") == HEAP_APART { unset.push(HEAP_KEY.clone()) }
     let r = std.num.clamp<u64>(rows, 1, 1000)
     let c = std.num.clamp<u64>(cols, 1, 1000)
     let there = cwd.len() > 0 && (std.sys.Fs.exists(cwd) ?? false)
