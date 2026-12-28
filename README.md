@@ -13,7 +13,7 @@ plasmux aims to compete with Rex, Orca and Herdr on:
 - **Footprint:** less CPU, less memory and a smaller install.
 - **Features:** everything people expect from a modern multiplexer.
 
-The approach follows [Blood Browser](https://github.com/context-dot-dev/blood-browser): write it from scratch in Blood, ship one small file, and publish benchmarks that anyone can run again. The [benchmark](bench/README.md) compares it with tmux, Herdr and Zellij, and the [results](bench/RESULTS.md) include what plasmux loses.
+The approach follows [Blood Browser](https://github.com/context-dot-dev/blood-browser): write it from scratch in Blood, ship one small file, and publish benchmarks that anyone can run again. The [benchmark](bench/README.md) compares it with tmux, GNU screen, Herdr and Zellij, and the [results](bench/RESULTS.md) include what plasmux loses.
 
 ## What works
 

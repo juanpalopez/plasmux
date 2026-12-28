@@ -7,7 +7,7 @@ mkdir -p out && blood build -o out/plasmux --release --opt z
 python3 bench/run.py plasmux=out/plasmux tmux=tmux --rounds 5 --json results.json
 ```
 
-It needs Linux and Python 3.9 or later, and nothing else. Each program is given as `KIND=PATH`, where the kind is `plasmux`, `tmux`, `herdr` or `zellij`. Leave out what you do not have. `KIND@LABEL=PATH` compares two builds of the same program:
+It needs Linux and Python 3.9 or later, and nothing else. Each program is given as `KIND=PATH`, where the kind is `plasmux`, `tmux`, `screen` (GNU screen), `herdr` or `zellij`. Leave out what you do not have. `KIND@LABEL=PATH` compares two builds of the same program:
 
 ```sh
 python3 bench/run.py plasmux@before=/tmp/old plasmux@after=out/plasmux --only bulk_output --rounds 8
@@ -20,9 +20,15 @@ python3 bench/run.py plasmux@before=/tmp/old plasmux@after=out/plasmux --only bu
 - Every test starts the program afresh in a new, empty home folder, so no setting or plugin of yours counts, and no session of yours is touched.
 - Every program gets the same terminal of 160 by 45 cells, the same shell (`/bin/sh` with a plain prompt) and the same text.
 - The rounds take turns, one of each program at a time, so that a slow spell of the machine does not land on one program. The table shows medians.
-- Programs run with their defaults, with these exceptions. The history test needs 10,000 lines. tmux keeps 2,000 by default and drops a tenth when it is full, so its limit is set to 11,000. Herdr limits history by bytes, so its limit is raised to 100 MB. The runner checks that every program still has the lines, and the table shows how many. Welcome screens, tips, release notes and update checks are off in Herdr and Zellij, because they cover the shell or use the network.
+- Programs run with their defaults, with these exceptions. The history test needs 10,000 lines. tmux keeps 2,000 by default and drops a tenth when it is full, so its limit is set to 11,000. Herdr limits history by bytes, so its limit is raised to 100 MB. GNU screen keeps 100 lines by default and sets the memory for all of them aside at once, so its limit is raised to 11,000 only in the history tests, and only for the pane they fill. The runner checks that every program still has the lines, and the table shows how many. Welcome screens, tips, release notes and update checks are off in GNU screen, Herdr and Zellij, because they cover the shell or use the network.
 
 ## What each number means
+
+**Eight agents at work** is the test closest to real use, and the one on the homepage. Eight copies of `player.py` play the recorded agent session `agent.gz` at 20 frames per second, each from another place in it. One is in the pane beside the shell and seven are in tabs that nobody sees. "CPU" is the processor time of the server and the client over 34 seconds, in which every copy plays the whole recording once, as a share of one core. "Memory" is that of the server and the client together at the end of it, without the agents. Real agents use memory of their own, which is the same in every multiplexer. The pace of 20 frames per second is an assumption: a real agent draws faster while it answers and hardly at all while it waits.
+
+**Key to screen beside them** is the typing test below, with those agents still running. The other pane shows an agent at its normal pace there, and prints without pause in the "busy pane" test. The second is a stress test: no agent keeps that up.
+
+**Commands** are what an agent or a script waits for when it drives the multiplexer, with the eight agents running. The first asks for the text of the shell's pane: `plasmux read`, `tmux capture-pane`, `herdr pane read`, `zellij action dump-screen`, and for GNU screen `hardcopy` to a file in memory, which is then read. The second types one character into that pane, and ends when the command has returned and the character is drawn. Each is the median of 40. Starting the command is included, because a script pays for that too.
 
 **Program file** is the size of the main executable. tmux also needs shared libraries from the system, which are not counted.
 
@@ -30,7 +36,7 @@ python3 bench/run.py plasmux@before=/tmp/old plasmux@after=out/plasmux --only bu
 
 **Key to screen** presses 200 keys, one at a time with a short random pause, and measures the time from writing the key to reading it back from the program's own output, through a real pseudo-terminal. It is measured on a quiet screen, and again while the pane next to it prints the large file without pause. The column "direct" is the shell with no multiplexer. The keys are characters that are nowhere else on the screen, and the line is rubbed out before one is used again, so old text cannot pass for a new key. In the busy test the runner also checks that the other pane really prints. Your terminal's own drawing time comes on top.
 
-**Large output** prints 64 MB of made-up coloured log lines with some Unicode, and stops when a mark after the last line is drawn. The runner reads as fast as it can and does nothing with the bytes. A multiplexer may skip frames that nobody could have seen. One that does so sends the runner far less than the bare shell, which is how it can come out ahead of it. "CPU" is the processor time of the server and the client together per megabyte.
+**Large output** is a stress test too. It prints 64 MB of made-up coloured log lines with some Unicode, and stops when a mark after the last line is drawn. The runner reads as fast as it can and does nothing with the bytes. A multiplexer may skip frames that nobody could have seen. One that does so sends the runner far less than the bare shell, which is how it can come out ahead of it. "CPU" is the processor time of the server and the client together per megabyte.
 
 **Recorded agent session** does the same with a real recording, `agent.gz` in [samples/](samples/README.md), played 20 times. The terminal's echo is off, as it is for a full-screen program. The session was recorded at 160 by 50 cells and has less room in the 45 rows here, which is the same for all.
 
@@ -40,6 +46,7 @@ python3 bench/run.py plasmux@before=/tmp/old plasmux@after=out/plasmux --only bu
 
 ## What is not compared
 
+- **RMUX** and other multiplexers. These four are the ones measured so far.
 - **Rex** is left out. Its [terms](https://www.superlogical.com/terms) restrict using it for work on a competing product. It also has no Linux client, so typing and output could not be measured on Linux.
 - **Orca** is a desktop app for coding agents, not a terminal program, so it cannot be driven through a pseudo-terminal. RESULTS.md gives its size on disk and its memory at the first screen only.
 - **Features.** Zellij and Herdr, for example, do things that plasmux does not. The numbers say nothing about that.

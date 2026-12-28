@@ -1,6 +1,48 @@
 # Results
 
-2026-12-28, on a virtual machine with 4 cores of an Intel Xeon at 2.10 GHz and 16 GB of memory, Linux 6.18.44 x86-64, glibc 2.39. [README.md](README.md) says how each number is measured.
+[README.md](README.md) says how each number is measured, and every round is in [results/](results/).
+
+## Eight agents at work
+
+The test closest to real use, and the one on the homepage. Measured on 2026-12-28, on a virtual machine with 4 cores of an Intel Xeon at 2.30 GHz and 16 GB of memory, Linux 6.18.44 x86-64, glibc 2.39.
+
+| Program | Version |
+| --- | --- |
+| plasmux | 0.1.0, the released Linux x64 build |
+| tmux | 3.4, from Ubuntu 24.04 |
+| GNU screen | 4.9.1, from Ubuntu 24.04 |
+| Herdr | 0.9.5, the official Linux build |
+| Zellij | 0.46.2, the official Linux build |
+
+```sh
+python3 bench/run.py plasmux=out/plasmux tmux=tmux screen=screen herdr=PATH zellij=PATH --only agents --rounds 5
+```
+
+Each cell is the median of 5 rounds, with the lowest and highest round in brackets where they differ.
+
+| | plasmux | tmux | screen | herdr | zellij |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Eight agents at work, CPU % of one core | 1.5 (1.4 to 1.6) | 3.6 (3.2 to 3.7) | 2.0 (1.6 to 2.1) | 6.3 (5.9 to 7.0) | 11.1 (11.0 to 12.8) |
+| Eight agents at work, server and client memory, MB | 5.3 | 6.0 (6.0 to 6.1) | 3.4 | 27.8 (27.5 to 27.8) | 52.9 (52.1 to 52.9) |
+| Eight agents at work, wakeups per second | 196 (195 to 197) | 317 (279 to 360) | 161 (153 to 162) | 648 (633 to 654) | 2,392 (2,237 to 2,519) |
+| Eight agents at work, KB per second sent to the terminal | 12 | 27 | 104 | 46 | 68 |
+| Key to screen beside them, median ms | 0.58 (0.43 to 0.62) | 0.43 (0.34 to 0.45) | 0.37 (0.27 to 0.44) | 1.13 (0.97 to 1.14) | 1.30 (1.18 to 1.43) |
+| Key to screen beside them, 95th percentile ms | 0.87 (0.62 to 0.96) | 0.69 (0.59 to 0.84) | 0.56 (0.45 to 0.70) | 1.71 (1.36 to 1.75) | 2.12 (1.74 to 2.13) |
+| Key to screen beside them, 99th percentile ms | 1.71 (0.80 to 2.33) | 1.13 (0.71 to 2.19) | 0.77 (0.58 to 1.03) | 5.25 (5.02 to 7.04) | 2.70 (2.15 to 2.75) |
+| Command that reads a pane, ms | 1.7 (1.6 to 1.9) | 2.5 (2.4 to 2.9) | 2.1 (1.9 to 2.7) | 2.3 (2.2 to 2.6) | 16.5 (16.1 to 17.3) |
+| Command that types into a pane, until drawn, ms | 8.0 (8.0 to 8.1) | 3.1 (2.9 to 3.3) | 2.5 (2.1 to 2.8) | 16.8 (16.6 to 17.0) | 23.2 (20.1 to 25.3) |
+
+plasmux uses the least processor time and is the quickest to read a pane. It loses these:
+
+- **Memory:** GNU screen uses 3.4 MB and plasmux 5.3. GNU screen keeps 100 lines of history per window here, its default.
+- **Typing beside the agents:** GNU screen and tmux are ahead at the median and at the 95th and 99th percentiles. All medians are under 1.5 ms.
+- **A command that types into a pane:** plasmux takes 8.0 ms until the character is drawn, tmux 3.1 and GNU screen 2.5.
+
+This is one recording at an assumed pace, on one virtual machine. The memory of the agents themselves is not counted.
+
+## Single tests
+
+Measured earlier on 2026-12-28, on a similar machine with an Intel Xeon at 2.10 GHz, so do not compare a time here with one above. GNU screen has not been through these yet. No plasmux code changed between the commit measured here and 0.1.0, apart from the version number.
 
 | Program | Version |
 | --- | --- |
@@ -13,7 +55,7 @@
 python3 bench/run.py plasmux=out/plasmux tmux=tmux herdr=PATH zellij=PATH --rounds 5
 ```
 
-This ran twice, one after the other. Each cell is the median of all 10 rounds, with the lowest and highest round in brackets where they differ. "direct" is the shell with no multiplexer. Every round is in [results/](results/).
+This ran twice, one after the other. Each cell is the median of all 10 rounds, with the lowest and highest round in brackets where they differ. "direct" is the shell with no multiplexer.
 
 | | plasmux | tmux | herdr | zellij | direct |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -53,11 +95,12 @@ With 10 tabs in place of 100 (`--tabs 10 --only idle --rounds 3`):
 | Idle with 10 tabs, wakeups per second | 0.0 | 0.0 | 90.4 | 23.2 |
 | Idle with 10 tabs, CPU ms per second | 0.00 | 0.00 | 5.49 | 2.50 |
 
-## Where plasmux loses
+### Where plasmux loses
 
 - **A key on a quiet screen:** tmux takes 0.64 ms and plasmux 0.89. plasmux sends each frame from its server through its client, and tmux's server writes to the terminal itself.
 - **The slowest 1% of keys beside a busy pane:** 4.6 ms against tmux's 3.3. plasmux is ahead at the median and at the 95th percentile.
 - **Memory with 100 tabs:** 4.4 MB against tmux's 3.0.
+- **Typing beside a busy pane** is a lead over tmux only while the other pane prints without pause. Beside agents at a normal pace, tmux is ahead, as shown above.
 - **Program file:** 1.8 MB against tmux's 1.1, though tmux needs libraries from the system as well.
 - **Processes:** plasmux runs three, the others two. The third keeps programs alive when the server crashes, and is counted in every memory figure.
 
@@ -69,6 +112,6 @@ Orca 1.4.324 is a desktop app, so none of the tests above apply to it. Its Linux
 
 ## How far to trust it
 
-The two runs of 5 rounds give 106 pairs of medians that are not zero. All but 4 agree within 8%. The exceptions are start-up times (up to 24%) and 99th percentiles of single keys (up to 19%). Treat a smaller difference than that as no difference.
+For the single tests, the two runs of 5 rounds give 106 pairs of medians that are not zero. All but 4 agree within 8%. The exceptions are start-up times (up to 24%) and 99th percentiles of single keys (up to 19%). Treat a smaller difference than that as no difference.
 
 This is one virtual machine. Times will differ on yours, and laptops and arm64 have not been measured.
