@@ -1,0 +1,190 @@
+# Using plasmux
+
+[Quick start](#quick-start) · [Keys](#keys) · [Mouse](#mouse) · [Copy mode](#copy-mode) · [Agents](#agents) · [Commands](#commands) · [Settings](#settings) · [Known limits](#known-limits)
+
+## Quick start
+
+There is no release yet, so [build plasmux from source](../README.md#build-from-source) and put `out/plasmux` in a directory on your `PATH`. Then:
+
+1. Run `plasmux`. Your shell opens in a session.
+2. Press `ctrl-b`, let go, then press `%` to split the screen. `ctrl-b` and an arrow moves between the two panes.
+3. Start an agent in one of them, for example `claude`. The sidebar shows what it is doing.
+4. Press `ctrl-b` and then `d` to leave. Everything keeps running.
+5. Run `plasmux` again, from any terminal on the same machine, to come back.
+
+`ctrl-b` and then `?` shows every key. A session ends when its last pane closes, or with `plasmux stop`.
+
+`plasmux -s work` opens a second session called `work`, separate from the first. The first is called `main`.
+
+## Keys
+
+Press the prefix, `ctrl-b`, and then one of these. They are tmux's keys where tmux has one, except `l`, which moves right.
+
+| Key | Does |
+| --- | --- |
+| `c` | new tab |
+| `n`, `p`, `1` to `9` | next tab, previous tab, tab by number |
+| `,` | rename the tab |
+| `&` | close the tab |
+| `%` or `\|` | split side by side |
+| `"` or `-` | split one above the other |
+| arrows, or `h` `j` `k` `l` | move between panes |
+| `o`, `;` | next pane, the pane you were in before |
+| `ctrl` or `shift` with an arrow | resize the pane |
+| `{`, `}` | swap with the previous or the next pane |
+| `!` | move the pane to its own tab |
+| `z` | zoom the pane, and back |
+| `x` | close the pane |
+| `[` or page up, `]` | copy mode, paste |
+| `w` | find a pane or an agent in a list |
+| `a` | go to the agent that has waited for you the longest |
+| `b` | sidebar on or off |
+| `T` | next theme |
+| `d` | leave, with everything still running |
+| `?` | show the keys |
+| `ctrl-b` | send `ctrl-b` to the program |
+
+In the list that `w` opens, move with the arrows or `j` and `k`, and press enter to go there. `/` searches. `b`, `w`, `d` and `i` show only blocked, working, done or idle agents, and `a` shows all again. `q` or escape closes it.
+
+To change keys, see [Settings](#settings).
+
+## Mouse
+
+- Click a pane, a tab, or an agent in the sidebar to go there.
+- Drag the line between two panes to resize them.
+- Drag over text, or double-click a word, to copy it.
+- The wheel scrolls back through history.
+
+A program that uses the mouse itself, such as an editor, gets it. Hold shift to select text there instead. Some terminals keep shift for a selection of their own.
+
+## Copy mode
+
+`ctrl-b` and then `[`, or the wheel, scrolls back through up to 10,000 lines.
+
+| Key | Does |
+| --- | --- |
+| arrows, or `h` `j` `k` `l`, `w`, `b` | move, by word with `w` and `b` |
+| `0`, `$`, `g`, `G`, `H`, `M`, `L` | ends of the line, of the history and of the screen |
+| page up, page down, `ctrl-u`, `ctrl-d` | a page, half a page |
+| `/`, `?`, `n`, `N` | search down, search up, next match, the match before |
+| `v`, `V`, `ctrl-v` | select text, whole lines, a block |
+| `y` or enter | copy and leave |
+| `q` or escape | leave |
+
+Copied text goes to your computer's clipboard. Over SSH that needs a terminal that supports OSC 52, which most do and Apple's Terminal does not.
+
+## Agents
+
+The sidebar lists every agent, the most urgent first:
+
+| Mark | State | Means |
+| --- | --- | --- |
+| `!` | blocked | it waits for you: a permission or a question |
+| `✗` | failed | it stopped on an error |
+| `✓` | done | it finished, and you have not looked yet |
+| `●` | working | |
+| `○` | idle | nothing to do |
+| `?` | unknown | it has not said |
+
+plasmux shows what agents report and never guesses from their screen.
+
+| Agent | What it needs |
+| --- | --- |
+| Claude Code, Codex | nothing, when up to date |
+| OpenCode 1 | `plasmux hooks install opencode` once |
+| An older Claude Code | `plasmux hooks install claude` once |
+| Your own script or tool | `plasmux status working`, or [OSC 7501](https://mitchellh.com/writing/program-status-osc7501) |
+
+`plasmux hooks` shows what is installed, and `plasmux hooks remove AGENT` undoes it. Your other settings stay as they are.
+
+An agent can use plasmux too. `plasmux skill` prints instructions that teach it to open panes, read them and wait for them. For Claude Code:
+
+```sh
+mkdir -p ~/.claude/skills/plasmux
+plasmux skill > ~/.claude/skills/plasmux/SKILL.md
+```
+
+## Commands
+
+Commands work from any terminal. Inside a session they are about that session, elsewhere about `main` or the one named with `-s`. `plasmux list` shows the number of each pane, and `.` means the pane the command runs in.
+
+| Command | Does |
+| --- | --- |
+| `list` | shows every pane, its state and its folder |
+| `new [-- COMMAND ...]` | opens a tab and prints the pane's number. `--right` or `--down` splits instead, `--cwd DIR` and `--name NAME` set the folder and the name |
+| `read PANE` | prints its screen; `--lines N` prints the last N lines, history included |
+| `send PANE TEXT` | types text; `--enter` presses enter after it |
+| `wait PANE` | returns when the agent is blocked, done or failed. `--state idle,done` waits for other states, `--text TEXT` for text on the screen, `--exit` for the program to end. `--timeout SECONDS` sets a limit |
+| `status STATE` | says what this pane is doing: `working`, `blocked`, `done`, `idle`, `failed` or `clear`. `-m TEXT` adds a message |
+| `focus PANE`, `rename PANE NAME`, `kill PANE` | goes to a pane, names it, closes it |
+| `theme [NAME]`, `keys [load]`, `hooks`, `skill` | see [Settings](#settings) and [Agents](#agents) |
+| `stop` | ends the session and everything in it |
+
+This runs tests in a pane beside you and waits for the result:
+
+```sh
+pane=$(plasmux new --right --name tests -- npm test)
+plasmux wait "$pane" --exit --timeout 600
+echo "the tests ended with code $?"
+```
+
+`new` starts a session if there is none. The pane closes when its program ends, so read it before that, or start a shell and `send` the command to it.
+
+**JSON.** Every command takes `--json`. `list`, `theme` and `hooks` answer with a list, and the others with an object such as `{"ok":true,"pane":3}`. A failure is `{"ok":false,"error":"there is no pane 9"}`. After `--`, words belong to the text or the program: `plasmux send 3 -- --json`.
+
+**Exit codes**
+
+| Code | Means |
+| --- | --- |
+| 0 | done |
+| 1 | it could not be done, for example because there is no such pane |
+| 2 | the command was not understood |
+| 124 | `--timeout` ran out |
+
+`wait PANE --exit` exits with the program's own code.
+
+## Settings
+
+Settings are in `~/.config/plasmux`, or `$XDG_CONFIG_HOME/plasmux` if that is set. Without any, plasmux uses its defaults.
+
+**Keys.** Start from the keys as they are:
+
+```sh
+mkdir -p ~/.config/plasmux
+plasmux keys > ~/.config/plasmux/keys
+```
+
+Each line is a key and an action. Only the lines you change have to stay:
+
+```
+prefix ctrl-a
+v split-right
+s split-down
+x none
+```
+
+`plasmux keys load` checks the file, names any line that is wrong, and uses the rest in the open session. New sessions read it by themselves. Keys can start with `ctrl-`, `alt-` or `shift-`. The keys of copy mode and of the list cannot be changed yet.
+
+**Theme.** `plasmux theme` lists them: `plasma`, `artery`, `horseshoe`, `skink`, `peanut-worm`, `icefish` and `terminal`, which keeps your terminal's own colours. `plasmux theme icefish` changes to one, now and for later sessions.
+
+**Files plasmux writes itself**
+
+| Where | What |
+| --- | --- |
+| `~/.local/state/plasmux` | the tabs, splits and folders of each session, and a log. `$XDG_STATE_HOME` moves it |
+| `/tmp/plasmux-<your user id>` | the sockets of open sessions, for your user only. `$PLASMUX_SOCKET_DIR` moves it |
+
+## Known limits
+
+- plasmux is young and has had little use outside its own tests. Blood, the language it is written in, is pre-alpha.
+- Programs survive a crash of the background server, but not a restart of the computer. After that, tabs, splits and folders come back with new shells.
+- After a crash each pane keeps only its last 200 lines of history, and a program that ends later reports exit code 255.
+- There are no packaged releases yet. A binary downloaded with a browser is not signed for macOS, which may refuse to open it.
+- It runs on Linux (x86-64 and arm64) and on macOS 15 or later with Apple silicon. Not on Windows or on Intel Macs.
+- There are no remote sessions. Run plasmux on the other machine, inside `ssh`.
+- If two terminals show one session, both show the same tab, at the size of the one used last.
+- Images in the terminal are not shown.
+- In OpenCode 2, a preview, states do not work, because its plugins cannot tell which pane they are in.
+- History is 10,000 lines a pane, and cannot be changed.
+
+Something else wrong? [Report it](https://github.com/juanpalopez/plasmux/issues), with the output of `plasmux --version` and what `~/.local/state/plasmux/main.log` says.

@@ -1,0 +1,128 @@
+namespace plasmux
+
+bundle Holding = { Handoff, std.os.Libc, std.sys.Unix.Live, std.sys.Net.Live }
+
+priv fn two_ends() -> (Link, Link) needs { Holding } fails { std.sys.IoError } {
+    let (a, b) = std.sys.Unix.pair_nonblocking()?
+    (link_new(std.os.into_raw(move a)), link_new(std.os.into_raw(move b)))
+}
+
+/// A descriptor of its own, to stand in for a terminal.
+priv fn some_fd() -> i32 needs { Holding } fails { std.sys.IoError } {
+    let (a, b) = std.sys.Unix.pair()?
+    std.os.close_quiet(move b)
+    std.os.into_raw(move a)
+}
+
+test "the holder keeps what it is given and gives it back" {
+    provide { Holding } {
+        let (server, end) = two_ends()?
+        let h = Holder { held: [], ended: false }
+        let one = some_fd()?
+        let two = some_fd()?
+        link_put_term(mut server, 5, 100, one)
+        link_put(mut server, H_NOTE, 5, b"first")
+        link_put(mut server, H_SCREEN, 5, b"text")
+        link_put_term(mut server, 9, 200, two)
+        link_put(mut server, H_NOTE, 5, b"second")
+        link_put(mut server, H_OVER, 5, b"menu")
+        link_flush(mut server)
+        link_read(mut end)
+        hear_server(mut h, mut end)
+        assert !end.gone && h.held.len() == 2 && end.came.is_empty()
+        assert h.held[0].pane == 5 && h.held[0].pid == 100 && h.held[0].note.view_of() == b"second"
+        assert h.held[1].pane == 9 && h.held[1].pid == 200
+
+        give_back(h, mut end, false)
+        link_flush(mut end)
+        link_read(mut server)
+        assert server.came.len() == 2
+        let kinds: Vec<u8> = []
+        let at: u64 = 0
+        while link_next(mut server, at) is .Some(t) {
+            kinds.push(t.kind)
+            at = t.to
+        }
+        assert kinds == [H_TERM, H_NOTE, H_SCREEN, H_OVER, H_TERM, H_NOTE, H_DONE]
+
+        link_put(mut server, H_FREE, 5, [])
+        link_put(mut server, H_FREE, 77, [])
+        link_flush(mut server)
+        link_read(mut end)
+        hear_server(mut h, mut end)
+        assert h.held.len() == 1 && h.held[0].pane == 9 && !h.ended
+        link_put(mut server, H_END, 0, [])
+        link_flush(mut server)
+        link_read(mut end)
+        hear_server(mut h, mut end)
+        assert h.ended
+        link_close(mut server)
+        link_close(mut end)
+        std.os.close_quiet(move std.os.from_raw(one))
+        std.os.close_quiet(move std.os.from_raw(two))
+    }
+}
+
+test "a screen bigger than the socket's room goes through in parts, terminals in their place" {
+    provide { Holding } {
+        let (server, end) = two_ends()?
+        let h = Holder { held: [], ended: false }
+        let fd = some_fd()?
+        let big = std.Vec.filled<u8>(3_000_000, 'x')
+        for id in 1..4u64 {
+            link_put_term(mut server, id, 100, fd)
+            link_put(mut server, H_SCREEN, id, big)
+        }
+        for _ in 0..10000u64 {
+            link_flush(mut server)
+            link_read(mut end)
+            hear_server(mut h, mut end)
+            if !link_behind(server) && end.rx.is_empty() { break }
+        }
+        assert h.held.len() == 3 && h.held[2].pane == 3
+        for t in h.held { assert t.screen.len() == 3_000_000 }
+        link_close(mut server)
+        link_close(mut end)
+        std.os.close_quiet(move std.os.from_raw(fd))
+    }
+}
+
+test "nonsense ends the connection and nothing else" {
+    provide { Holding } {
+        let junk: Vec<Vec<u8>> = [
+            [0xff, 0xff, 0xff, 0xff, 1],
+            [0, 0, 0, 0, 2],
+            // A frame too short to name a pane.
+            [3, 0, 0, 0, H_NOTE, 1, 2],
+            // A terminal that did not come.
+            [13, 0, 0, 0, H_TERM, 1, 0, 0, 0, 0, 0, 0, 0, 9, 9, 0, 0],
+        ]
+        for bytes in junk {
+            let (server, end) = two_ends()?
+            let h = Holder { held: [Held { pane: 1, pid: 2, fd: -1, note: std.bytes.Bytes.new(), screen: std.bytes.Bytes.new(), over: std.bytes.Bytes.new() }], ended: false }
+            end.rx.push_bytes(bytes)
+            hear_server(mut h, mut end)
+            assert end.gone && h.held.len() == 1 && !h.ended
+            link_close(mut server)
+            link_close(mut end)
+        }
+    }
+}
+
+test "a screen comes back as it was, with what the program had switched on" {
+    let t = vt.Terminal.new(6, 40)
+    t.feed_str("one\r\ntwo\r\n\x1b[31mred\x1b[0m \x1b[?1h\x1b=\x1b[?2004h\x1b[?1002h\x1b[?1006h\x1b[?1004h\x1b[?1007l\x1b[>5u")
+    let back = vt.Terminal.new(6, 40)
+    back.feed(screen_text(t, 200).view_of())
+    assert back.modes() == t.modes() && back.kitty_flags() == t.kitty_flags()
+    assert back.format_vt(200) == t.format_vt(200)
+    t.feed_str("\x1b[?1049h\x1b[Hmenu\x1b[?25l\x1b[?1002l\x1b[?1003h\x1b[>4;2m")
+    let other = vt.Terminal.new(6, 40)
+    let under = back.format_vt(200)
+    other.feed_str(under)
+    other.feed(screen_text(t, 200).view_of())
+    assert other.is_alt_screen() && other.modes() == t.modes()
+    assert other.row_text(0) == "menu" && other.cursor() == t.cursor()
+    other.feed_str("\x1b[?1049l")
+    assert other.row_text(1) == "two"
+}

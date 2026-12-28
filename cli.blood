@@ -6,7 +6,9 @@ pub enum Command {
     Version
     Attach
     /// The background server itself. People do not type this one.
-    Serve
+    /// `again` when it takes over from a server that has just ended.
+    Serve { again: bool }
+    Hold
     Send(Request)
     /// A request whose answer may take a while. `limit_ns` is 0 for no limit.
     Wait { request: Request, limit_ns: u64 }
@@ -125,7 +127,8 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
         "help" | "--help" | "-h" => .Help,
         "version" | "--version" | "-V" => .Version,
         "attach" | "a" => if w.word() is .Some(more) { extra(word, more) } else { .Attach },
-        "server" => .Serve,
+        "server" => .Serve { again: (w.word() ?? "") == "--again" },
+        "holder" => .Hold,
         "list" | "ls" => if w.word() is .Some(more) { extra(word, more) } else { .List },
         "stop" => if w.word() is .Some(more) { extra(word, more) } else { .Send(Request { cmd: "stop" }) },
         "new" => parse_new(mut w, here),

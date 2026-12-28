@@ -22,6 +22,8 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 - `--json` on every command, and documented exit codes.
 - Every key and the prefix can be changed in `~/.config/plasmux/keys`; `plasmux keys` prints the file to start from.
 - `plasmux skill` to teach an agent the commands.
+- Programs, tabs and splits survive a crash of the background server, and an open window comes back by itself. A second small process keeps the terminals open meanwhile. A program that ends after a crash reports exit code 255.
 - Tabs, splits and folders come back after a restart.
 - Typing stays quick beside a pane that prints without pause, and memory goes back to the system once long output has settled.
 - The program is about a third smaller, and a new session opens sooner.
+- On Linux, a tab that sits at its prompt takes about 0.03 MB instead of 0.27 MB.

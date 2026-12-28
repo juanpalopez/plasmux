@@ -1,0 +1,133 @@
+namespace plasmux
+
+bundle Handing = { Handoff, pty.PtySys, std.os.Libc, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.ProcSys, std.sys.Clock.Live, std.test.TrapChild }
+
+/// Types `line` into the terminal behind `fd` and reads until `want` shows, for five seconds. It
+/// waits on the system's readiness queue, as the server does.
+priv fn talk(fd: i32, line: str, want: str) -> bool needs { std.os.Libc, std.sys.Poll } fails { std.sys.IoError, std.os.Errno } {
+    let poll = std.sys.Poll.open()?
+    std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let _ = std.os.Libc.write(fd, line)?
+    let seen = std.bytes.Bytes.new()
+    let end = std.perf.now_ns() + 5_000_000_000
+    let found = false
+    while !found && std.perf.now_ns() < end {
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(end.saturating_sub(std.perf.now_ns())))?
+        if ready.is_empty() { break }
+        let term = std.os.from_raw(fd)
+        let n = try { seen.read_from_fd(term, 512)? } catch { std.os.Errno { .. } => 0 }
+        let _ = std.os.into_raw(move term)
+        if n == 0 { break }
+        found = std.text.from_utf8_lossy(seen.view_of()).contains(want)
+    }
+    std.sys.Poll.close(mut poll) ?? ()
+    found
+}
+
+/// Runs in a separate process: opens a terminal, hands it over `times` times, and then either
+/// ends at once or holds on until the shell ends. Answers 0 when all went as it should.
+priv fn hold(sock: i32, times: u64, stay: bool) -> i32 needs { Handing } {
+    try {
+        let p = pty.Pty.spawn("/bin/sh", [], pty.SpawnOptions.new(pty.WinSize.new(24, 80)))?
+        let fd = p.wait_handle().as_raw_fd() ?? -1
+        let l = link_new(sock)
+        for i in 0..times { link_put_term(mut l, 7 + i, p.process_id().raw(), fd) }
+        link_flush(mut l)
+        if l.gone || link_behind(l) { std.sys.ProcSys._exit(4) }
+        // Not closed: this process ends as a crash would end it.
+        if !stay { std.sys.ProcSys._exit(0) }
+        let status = p.try_wait()
+        while status is .None {
+            std.time.sleep(std.time.millis(5))
+            status = p.try_wait()
+        }
+        let _ = p.close()
+        if status is .Some(.Exited(5)) { 0 } else { 2 }
+    } catch {
+        std.sys.IoError { .. } => 3,
+    }
+}
+
+/// A terminal that came over the socket.
+@derive(Copy)
+priv struct Came {
+    fd: i32
+    pane: u64
+    pid: u32
+}
+
+/// The next terminal from the other process, or nothing once that has gone or five seconds are over.
+priv fn next_term(mut l: Link) -> Option<Came> needs { Handing } {
+    for _ in 0..1000u64 {
+        if link_next(mut l, 0) is .Some(t) {
+            assert t.kind == H_TERM && !l.came.is_empty()
+            let c = Came { fd: l.came[0], pane: t.pane, pid: std.bytes.load_u32_le(l.rx.view_of(), t.from) }
+            l.came.drop_front(1)
+            link_done(mut l, t.to)
+            return .Some(c)
+        }
+        if l.gone { return .None }
+        link_read(mut l)
+        std.time.sleep(std.time.millis(5))
+    }
+    .None
+}
+
+/// Starts `hold` in its own process. Answers its number and this side of the socket.
+priv fn start_holder(times: u64, stay: bool) -> (i32, Link) needs { Handing } fails { std.sys.IoError, std.os.Errno } {
+    let (a, b) = std.sys.Unix.pair_nonblocking()?
+    let ours = std.os.into_raw(move a)
+    let theirs = std.os.into_raw(move b)
+    let pid = std.test.TrapChild.fork()?
+    if pid == 0 {
+        let _ = std.test.TrapChild.alarm(20)
+        std.os.close_quiet(move std.os.from_raw(ours))
+        std.sys.ProcSys._exit(hold(theirs, times, stay))
+    }
+    std.os.close_quiet(move std.os.from_raw(theirs))
+    (pid, link_new(ours))
+}
+
+@timeout(ms: 30000)
+test "a shell outlives the process that was using its terminal, and the next one carries on" {
+    provide { Handing } {
+        let (holder, link) = start_holder(2, true)?
+        // The terminal was opened after the fork, so it can only have come over the socket.
+        let first = next_term(mut link)
+        assert first is .Some(a) && a.pane == 7
+        if first is .Some(a) {
+            assert talk(a.fd, "x=kept; echo ready$((1+1))\n", "ready2")?
+            std.os.close_quiet(move std.os.from_raw(a.fd))
+        }
+        let second = next_term(mut link)
+        assert second is .Some(b) && b.pane == 8
+        if second is .Some(b) {
+            assert still_there(b.fd, b.pid) && !still_there(b.fd, std.os.current_pid())
+            assert talk(b.fd, "echo $$x$((2+3))\n", "kept5")?
+            // A program ending is for the process that started it to hear, with its exit code.
+            assert !talk(b.fd, "exit 5\n", "never printed")?
+            assert !still_there(b.fd, b.pid)
+            std.os.close_quiet(move std.os.from_raw(b.fd))
+        }
+        assert std.test.wait_status(holder)? == 0
+        assert next_term(mut link) is .None
+        link_close(mut link)
+    }
+}
+
+@timeout(ms: 30000)
+test "a terminal still works when the process that opened it has gone" {
+    provide { Handing } {
+        let (holder, link) = start_holder(1, false)?
+        // Gone before the terminal is even taken from the socket.
+        assert std.test.wait_status(holder)? == 0
+        let got = next_term(mut link)
+        assert got is .Some(h) && h.pane == 7 && h.pid > 1
+        if got is .Some(h) {
+            assert talk(h.fd, "echo still$((3+4))\n", "still7")?
+            std.os.close_quiet(move std.os.from_raw(h.fd))
+        }
+        link_close(mut link)
+    }
+}

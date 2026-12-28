@@ -24,8 +24,10 @@ import tempfile
 import termios
 import time
 
-BINARY = os.path.abspath(sys.argv[1])
 HOME = tempfile.mkdtemp(prefix="plasmux-e2e-", dir="/tmp")
+# A copy of its own, so that the processes this test kills can only be the ones it started.
+# Resolved, because /tmp is a link on a Mac and plasmux starts its server by the real path.
+BINARY = shutil.copy(sys.argv[1], os.path.realpath(HOME) + "/plasmux")
 os.chmod(HOME, 0o700)
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("PLASMUX")}
 ENV.update(
@@ -110,6 +112,64 @@ def screen(pane, lines=None):
     return run("read", str(pane), *(["--lines", str(lines)] if lines else []))[1]
 
 
+# Draws on the other screen, again whenever it finds another size, and answers two keys.
+FULL = r"""
+import os, signal, sys, time, tty
+print("before", flush=True)
+time.sleep(0.6)
+tty.setraw(0)
+size, drawn = None, 0
+def draw(*_):
+    global size, drawn
+    if os.get_terminal_size() != size:
+        size, drawn = os.get_terminal_size(), drawn + 1
+        os.write(1, b"\033[2J\033[Hdrawn%d" % drawn)
+os.write(1, b"\033[?1049h")
+signal.signal(signal.SIGWINCH, draw)
+draw()
+while key := os.read(0, 1):
+    os.write(1, {b"q": b" heard", b"m": b"\033[?1049l"}.get(key, b""))
+"""
+
+
+def role_pids(role):
+    """The processes of this test's own binary that play `role`."""
+    out = subprocess.run(["ps", "-axo", "pid=,stat=,args="], capture_output=True, text=True).stdout
+    found = []
+    for line in out.splitlines():
+        pid, stat, args = line.split(None, 2)
+        if args.startswith(f"{BINARY} -s main {role}") and not stat.startswith("Z"):
+            found.append(int(pid))
+    return found
+
+
+def role_pid(role):
+    """The one process that plays `role`, or None. After a crash both the holder and a window may
+    start a server, and the one that came second is gone only after a second."""
+    end = time.time() + 5
+    while len(found := role_pids(role)) > 1 and time.time() < end:
+        time.sleep(0.05)
+    return found[0] if found else None
+
+
+def alive(pid):
+    stat = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return stat != "" and not stat.startswith("Z")
+
+
+def log():
+    with open(HOME + "/state/plasmux/main.log") as f:
+        return f.read()
+
+
+def server_pid():
+    return role_pid("server")
+
+
+def holder_pid():
+    return role_pid("holder")
+
+
 def copied(raw):
     found = re.findall(rb"\x1b\]52;c;([^\x07\x1b]*)", raw)
     return base64.b64decode(found[-1]).decode() if found else None
@@ -120,6 +180,11 @@ def main():
     check("starts and shows one pane", t.until(lambda: len(panes()) == 1), t.seen[-500:])
     t.send(b"echo m$((40+2))k\r")
     check("a typed command runs", t.until(lambda: "m42k" in screen(1)), screen(1))
+
+    t.send(b"echo heap[$MALLOC_MMAP_THRESHOLD_]\r")
+    expected = "heap[%s]" % ENV.get("MALLOC_MMAP_THRESHOLD_", "")
+    check("the server's own memory setting stays out of the shell",
+          t.until(lambda: expected in screen(1)), screen(1))
 
     t.send(b"sleep 1; echo la$((1))ter\r", 0.2)
     t.send(PREFIX + b"d", 0.5)
@@ -228,7 +293,10 @@ def main():
     check("adds hooks", code == 0 and "Stop" in added["hooks"] and "Notification" in added["hooks"], (out, err, added))
     check("keeps a linked file and its mode", os.path.islink(link) and os.stat(link).st_mode & 0o777 == 0o640)
     command = added["hooks"]["Notification"][0]["hooks"][0]["command"]
-    run("send", str(right), command + "; sleep 0.5", "--enter")
+    # From a program that goes on for a moment, as an agent does, or the state would clear at once.
+    with open(HOME + "/hook.sh", "w") as f:
+        f.write(command + "\nsleep 1\n")
+    run("send", str(right), f"sh {HOME}/hook.sh", "--enter")
     check("a hook reports from a pane", run("wait", str(right), "--state", "blocked", "--timeout", "5")[0] == 0, panes())
     run("send", str(right), "sh -c 'printf \"\\033]7501;state=working\\007\"; sleep 1'", "--enter")
     check("a program reports", run("wait", str(right), "--state", "working", "--timeout", "5")[0] == 0, panes())
@@ -290,12 +358,82 @@ def main():
     # Resolved, because /tmp is a link on a Mac and a program may report it by either name.
     places = lambda: [(p["tab"], os.path.realpath(p["cwd"])) for p in panes()]
     before = places()
-    server = int(subprocess.run(
-        ["ps", "-o", "ppid=", "-p", str(panes()[0]["pid"])], capture_output=True, text=True
-    ).stdout)
-    time.sleep(0.3)
+    alive_now = lambda: [(p["id"], p["pid"]) for p in panes()]
+    ids = alive_now()
+    # The highest number there has been belongs to a pane that is gone.
+    used = int(run("new", "--tab", "--", "sleep", "60")[1])
+    job = run("new", "--tab", "--", "sh", "-mc", "sleep 1234 & echo $! >" + HOME + "/job; exec sleep 60")[1].strip()
+    run("send", "1", "kept=safe", "--enter")
+    full = run("new", "--tab", "--", sys.executable, "-c", FULL)[1].strip()
+    run("wait", full, "--text", "drawn1", "--timeout", "5")
+    agent = run("new", "--tab", "--", "sh")[1].strip()
+    run("send", agent, "sh -c 'printf \"\\033]7501;state=working\\007\"; read x'", "--enter")
+    check("an agent works in a shell", run("wait", agent, "--state", "working", "--timeout", "5")[0] == 0, panes())
+    last = int(run("new", "--tab", "--", "sleep", "60")[1])
+    run("kill", str(last))
+    run("status", "blocked", "-m", "need a key", env=inside)
+    run("focus", full)
+    time.sleep(1)
+    run("rename", str(right), "renamed")
+    time.sleep(0.5)
+    before_all = places()
+    t.seen = b""
+    os.kill(server_pid(), signal.SIGKILL)
+    check("programs outlive the server", t.until(lambda: set(ids) <= set(alive_now())), (ids, panes()))
+    check("the layout is as it was", places() == before_all and active()["id"] == int(full), (before_all, panes()))
+    state = next(p for p in panes() if p["id"] == right)
+    check("agents keep their state", (state["state"], state["message"]) == ("blocked", "need a key"), state)
+    check("and panes their names", state["title"] == "renamed", state)
+    check("an agent goes on working", next(p for p in panes() if p["id"] == int(agent))["state"] == "working", panes())
+    run("send", agent, "", "--enter")
+    check("and its state still clears when it exits", run("wait", agent, "--state", "clear", "--timeout", "5")[0] == 0, panes())
+    check("the screen comes back", "en1d" in screen(1, 200) or "pasted" in screen(1), screen(1, 200))
+    check("the window comes back by itself", t.until(lambda: b"\x1b[2J" in t.seen and len(t.seen) > 500), t.seen[-300:])
+    run("send", "1", "echo $kept$((40+2))", "--enter")
+    check("a shell keeps its variables", t.until(lambda: "safe42" in screen(1)), screen(1))
+    check("a full-screen program draws itself again", t.until(lambda: "drawn3" in screen(int(full))), screen(int(full)))
+    run("send", full, "q")
+    check("and hears its keys", t.until(lambda: "heard" in screen(int(full))), screen(int(full)))
+    run("send", full, "m")
+    check("the screen under it comes back too", t.until(lambda: "before" in screen(int(full))), screen(int(full)))
+    new = int(run("new", "--tab", "--", "sleep", "60")[1])
+    check("a pane number is not used twice", new > last, (new, last))
+    with open(HOME + "/job") as f:
+        child = int(f.read())
+    run("focus", "1")
+    for pane in (full, job, agent, str(new), str(used)):
+        run("kill", pane)
+    check("a program that came back can be closed", run("wait", full, "--exit", "--timeout", "5")[0] == 255 and len(panes()) == len(before), panes())
+    check("with the jobs it started", t.until(lambda: not alive(child)), child)
+
+    os.kill(holder_pid(), signal.SIGKILL)
+    check("the server replaces a lost holder", t.until(lambda: holder_pid() is not None), "")
+    time.sleep(0.8)
+    os.kill(server_pid(), signal.SIGKILL)
+    check("and programs are safe with the new one", t.until(lambda: alive_now() == ids), (ids, panes()))
+    # Nobody is attached or asking, so only the holder can have started the next server.
+    time.sleep(1.5)
+    t.send(PREFIX + b"d")
+    t.until(lambda: b"detached from" in t.seen)
+    os.kill(server_pid(), signal.SIGKILL)
+    time.sleep(1.5)
+    check("a server comes back without being asked", server_pid() is not None, log())
+    os.kill(server_pid(), signal.SIGKILL)
+    time.sleep(1.5)
+    check("a server that keeps failing is left alone", server_pid() is None, log())
+    run("status", "done", env=inside)
+    check("an agent can still say what it did", next(p for p in panes() if p["id"] == right)["state"] == "done", panes())
+    t = Terminal(90, 24)
+    check("until a person comes back", t.until(lambda: alive_now() == ids), (ids, panes()))
+
+    t.until(lambda: b"for keys" in t.seen)
+    # The server is held still, or it would replace the holder.
+    server = server_pid()
+    os.kill(server, signal.SIGSTOP)
+    os.kill(holder_pid(), signal.SIGKILL)
+    t.until(lambda: holder_pid() is None)
     os.kill(server, signal.SIGKILL)
-    check("says when the server dies", t.until(lambda: b"unexpectedly" in t.seen), t.seen[-300:])
+    check("says when all of it dies", t.until(lambda: b"unexpectedly" in t.seen), t.seen[-300:])
     run("new", "--right", "--", "sleep", "60")
     check("a command brings the layout back too", len(panes()) == len(before) + 1, panes())
     run("kill", str(max(p["id"] for p in panes())))
@@ -316,13 +454,18 @@ def main():
 
     run("stop")
     check("stop ends the session", t.until(lambda: b"session main ended" in t.seen), t.seen[-300:])
-    check("nothing is left running", run("list")[0] == 1)
+    check("nothing is left running", run("list")[0] == 1 and t.until(lambda: role_pid("holder") is None and role_pid("server") is None))
 
 
 try:
     main()
 finally:
     run("stop")
+    # After a failure something may be left, and the two would go on replacing each other.
+    left = role_pids("holder") + role_pids("server")
+    for sig in (signal.SIGSTOP, signal.SIGKILL):
+        for pid in left:
+            os.kill(pid, sig)
     shutil.rmtree(HOME, ignore_errors=True)
 print("failed: " + ", ".join(failures) if failures else "all passed")
 sys.exit(1 if failures else 0)

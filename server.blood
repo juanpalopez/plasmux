@@ -4,6 +4,8 @@ namespace plasmux
 
 /// Poll tokens: the kind of thing in the high bits, its number in the low ones.
 priv const TOKEN_LISTENER: u64 = 1 << 60
+/// The process that keeps the terminals should this one end.
+pub const TOKEN_HOLD: u64 = 1 << 59
 priv const TOKEN_CONN: u64 = 1 << 58
 priv const TOKEN_PANE: u64 = 1 << 57
 priv const TOKEN_EXIT: u64 = 1 << 56
@@ -37,11 +39,13 @@ priv const EMPTY_NS: u64 = 10_000_000_000
 /// How long a program may take to put its things in order when its pane is closed.
 priv const LEAVE_NS: u64 = 1_000_000_000
 priv const LEAVE_STEP_NS: u64 = 10_000_000
+/// How long a returned program has the wrong size, so that it notices.
+priv const SETTLE_NS: u64 = 100_000_000
 priv const KEPT_EXITS: u64 = 256
 
 pub struct Pane {
     pub id: u64
-    pub pty: pty.Pty
+    pub pty: Program
     pub fd: i32
     pub pid: u32
     /// Readable once the program has ended, or -1.
@@ -81,6 +85,8 @@ pub struct Pane {
     pub last_out: u64
     pub cold: bool
     pub reap: bool
+    /// When it first changed since the holder was given a copy, or 0.
+    pub changed_at: u64
     /// Copy mode, when there is one.
     pub copy: Vec<CopyView>
 }
@@ -161,7 +167,7 @@ pub struct Conn {
 /// A program that has been asked to end, and has no pane any more.
 pub struct Leaving {
     pub pane: u64
-    pub pty: pty.Pty
+    pub pty: Program
     pub until: u64
 }
 
@@ -196,6 +202,13 @@ pub struct Server {
     pub echoed: bool
     /// Packed history has left memory to give back.
     pub trim: bool
+    /// The holder, when it is there.
+    pub hold: Link
+    /// Since when a new holder is being called, or 0.
+    pub hold_call: u64
+    pub hold_starts: Vec<u64>
+    /// When to give returned programs their right size again, or 0.
+    pub settle_at: u64
     pub exits: Vec<Exited>
     pub leaving: Vec<Leaving>
     pub clip: str
@@ -226,7 +239,8 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
         sidebar: .None,
         places: Placement { panes: [], dividers: [] },
         areas: regions(120, 40, false),
-        chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, echoed: false, trim: false, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
+        chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, echoed: false, trim: false,
+        hold: no_link(), hold_call: 0, hold_starts: [], settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
         theme: plasma_theme(), keys: usual_keymap(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }
@@ -275,7 +289,7 @@ pub fn has_viewer(s: Server) -> bool {
 }
 
 /// Watch states: 1 read, 2 write, both added together.
-priv fn watch(mut poll: std.sys.Poller, fd: i32, token: u64, mut now: u8, want: u8) needs { System } {
+pub fn watch(mut poll: std.sys.Poller, fd: i32, token: u64, mut now: u8, want: u8) needs { System } {
     if now == want { return }
     let interest = std.sys.Interest.empty()
     if (want & 1) != 0 { interest = interest.with(.Readable) }
@@ -296,7 +310,7 @@ priv fn watch(mut poll: std.sys.Poller, fd: i32, token: u64, mut now: u8, want: 
 }
 
 /// Makes any descriptor return at once when it has nothing ready.
-priv fn unblock(fd: i32) needs { System } {
+pub fn unblock(fd: i32) needs { System } {
     let f = std.os.from_raw(fd)
     std.sys.Net.set_nonblocking(f, true) ?? ()
     let _ = std.os.into_raw(move f)
@@ -329,6 +343,8 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         "TMUX", "TMUX_PANE", "STY", "ZELLIJ", "ZELLIJ_SESSION_NAME", "ZELLIJ_PANE_ID", "KITTY_WINDOW_ID",
         "WEZTERM_PANE", "ITERM_SESSION_ID", "TERM_SESSION_ID", "VTE_VERSION", "WT_SESSION", "LINES", "COLUMNS",
     ]
+    // Meant for the server alone. A value the person chose stays.
+    if (std.sys.Env.var(HEAP_KEY) ?? "") == HEAP_APART { unset.push(HEAP_KEY.clone()) }
     let r = std.num.clamp<u64>(rows, 1, 1000)
     let c = std.num.clamp<u64>(cols, 1, 1000)
     let there = cwd.len() > 0 && (std.sys.Fs.exists(cwd) ?? false)
@@ -346,7 +362,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
     dress(mut term, s.theme)
     s.next_pane += 1
     let p = Pane {
-        id, pty: child, fd, pid, exit_fd,
+        id, pty: Program.started(move child), fd, pid, exit_fd,
         term,
         snap: vt.Snapshot.empty(),
         rows: r, cols: c,
@@ -355,7 +371,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true, by: 0, by_fd: -1, over: false,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
-        last_out: std.perf.now_ns(), cold: false, reap: exit_fd < 0,
+        last_out: std.perf.now_ns(), cold: false, reap: exit_fd < 0, changed_at: std.perf.now_ns(),
         copy: [],
     }
     watch(mut s.poll, fd, TOKEN_PANE | id, mut p.watched, 1)
@@ -364,9 +380,65 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         watch(mut s.poll, exit_fd, TOKEN_EXIT | id, mut ignored, 1)
     }
     s.panes.push(move p)
+    keep_term(mut s, s.panes.len() - 1)
     s.chrome_dirty = true
     s.unsaved = true
     id
+}
+
+/// Takes in a pane that an earlier server had. Returns false when its program has ended.
+pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Native } {
+    let Returned { pane: id, pid, fd, note, screen, over } = move r
+    if pane_index(s, id) is .Some(_) || !still_there(fd, pid) {
+        std.sys.Net.close_quiet(std.os.from_raw(fd))
+        return false
+    }
+    let rows = std.num.clamp<u64>(note.rows, 1, 1000)
+    let cols = std.num.clamp<u64>(note.cols, 1, 1000)
+    unblock(fd)
+    let exit_fd = exit_watch(pid)
+    let term = vt.Terminal.new(rows, cols)
+    dress(mut term, s.theme)
+    term.feed(screen.view_of())
+    term.feed(over.view_of())
+    // A program that draws the whole screen does so again when its size changes. The right size
+    // comes a moment later, or it might not notice.
+    let nudge = (screen.is_empty() && over.is_empty()) || term.is_alt_screen()
+    let shown = if nudge && rows > 1 { rows - 1 } else { rows }
+    if shown != rows { term.resize(shown, cols) }
+    // Answers to what the old screen said have been given before.
+    let old: Vec<vt.Event> = []
+    term.drain_events(mut old)
+    let now = std.perf.now_ns()
+    let p = Pane {
+        id, pty: Program.returned(fd, pid), fd, pid, exit_fd,
+        term,
+        snap: vt.Snapshot.empty(),
+        rows: shown, cols,
+        reports_cwd: note.reports_cwd, agent: note.agent,
+        name: plain_label(note.name, 80), program: plain_label(note.program, 40), title: plain_label(note.title, 80),
+        cwd: note.cwd.clone(), state: agent_state(note.state) ?? .Unknown, message: plain_label(note.message, 200),
+        state_at: std.num.min<u64>(note.state_at, now), branch: "", moved: true, by: 0, by_fd: -1, over: note.by_ended,
+        tx: std.bytes.Bytes.new(),
+        watched: 0, dirty: true, full: true, sync_since: 0,
+        last_out: now, cold: true, reap: exit_fd < 0, changed_at: 0,
+        copy: [],
+    }
+    p.pty.resize(shown, cols)
+    if nudge { s.settle_at = now + SETTLE_NS }
+    watch(mut s.poll, fd, TOKEN_PANE | id, mut p.watched, 1)
+    if exit_fd >= 0 {
+        let ignored: u8 = 0
+        watch(mut s.poll, exit_fd, TOKEN_EXIT | id, mut ignored, 1)
+    }
+    s.panes.push(move p)
+    if note.by != 0 {
+        let last = s.panes.len() - 1
+        // It may have ended while there was no server to hear it.
+        if !watch_agent(mut s, last, note.by) { agent_ended(mut s, last) }
+    }
+    if id >= s.next_pane { s.next_pane = id + 1 }
+    true
 }
 
 /// Tells a pane's emulator the theme, for programs that ask.
@@ -453,6 +525,7 @@ priv fn read_pane(mut s: Server, i: u64) -> bool needs { System, Native } {
             s.echoed = true
         }
         s.panes[i].moved = true
+        touch(mut s, i)
         s.panes[i].reap = s.panes[i].exit_fd < 0
         s.panes[i].last_out = std.perf.now_ns()
         if !s.panes[i].term.modes().sync_output { s.panes[i].sync_since = 0 }
@@ -460,6 +533,11 @@ priv fn read_pane(mut s: Server, i: u64) -> bool needs { System, Native } {
         take_events(mut s, i)
     }
     open
+}
+
+/// Remembers that the holder's copy of a pane is out of date.
+pub fn touch(mut s: Server, i: u64) {
+    if s.panes[i].changed_at == 0 { s.panes[i].changed_at = std.perf.now_ns() }
 }
 
 /// Keeps a pane that someone is looking back through where they left it.
@@ -571,6 +649,7 @@ pub fn cwd_of_report(report: str) -> str {
 /// `teller` is the process that brought the news, when that is not the agent.
 pub fn report_state(mut s: Server, i: u64, state: AgentState, message: str, teller: u32) needs { System, Native } {
     s.panes[i].over = false
+    touch(mut s, i)
     if state == .Unknown {
         unfollow_agent(mut s, i)
         if s.panes[i].agent {
@@ -589,12 +668,18 @@ priv fn follow_agent(mut s: Server, i: u64, teller: u32) needs { System, Native 
     let pid = in_front(s.panes[i].fd)
     if pid == 0 || pid == s.panes[i].pid || pid == teller || pid == s.panes[i].by { return }
     unfollow_agent(mut s, i)
+    let _ = watch_agent(mut s, i, pid)
+}
+
+/// Returns false when `pid` has ended.
+priv fn watch_agent(mut s: Server, i: u64, pid: u32) -> bool needs { System, Native } {
     let fd = exit_watch(pid)
-    if fd < 0 { return }
+    if fd < 0 { return false }
     s.panes[i].by = pid
     s.panes[i].by_fd = fd
     let watched: u8 = 0
     watch(mut s.poll, fd, TOKEN_AGENT | s.panes[i].id, mut watched, 1)
+    true
 }
 
 priv fn unfollow_agent(mut s: Server, i: u64) needs { System } {
@@ -611,6 +696,7 @@ priv fn unfollow_agent(mut s: Server, i: u64) needs { System } {
 /// is true any more.
 priv fn agent_ended(mut s: Server, i: u64) needs { System, Native } {
     unfollow_agent(mut s, i)
+    touch(mut s, i)
     if s.panes[i].state == .Done || s.panes[i].state == .Failed {
         s.panes[i].over = true
     } else {
@@ -629,6 +715,7 @@ pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs {
     if state != .Unknown { s.panes[i].agent = true }
     s.panes[i].state = state
     s.panes[i].message = text
+    touch(mut s, i)
     s.chrome_dirty = true
     check_waits(mut s)
 }
@@ -654,12 +741,13 @@ pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
     }
     unfollow_agent(mut s, i)
     let p = try { s.panes.remove(i)? } catch { NotFound {} => return }
+    unkeep(mut s, gone, fd)
     let Pane { pty: child, .. } = move p
     if child.try_wait() is .Some(status) {
         note_exit(mut s, gone, status)
-        let _ = child.close()
+        let _ = child.finish()
     } else {
-        child.signal(.Hangup) ?? ()
+        child.hang_up()
         s.leaving.push(Leaving { pane: gone, pty: move child, until: std.perf.now_ns() + LEAVE_NS })
     }
     if tab_of(s, gone) is .Some(t) {
@@ -690,7 +778,7 @@ priv fn note_exit(mut s: Server, pane: u64, status: pty.ExitStatus) {
 }
 
 /// Sees off the programs whose panes have closed. Returns when to look again, or 0.
-priv fn see_off(mut s: Server, now: u64) -> u64 needs { pty.PtySys, std.os.Libc } {
+priv fn see_off(mut s: Server, now: u64) -> u64 needs { pty.PtySys, Handoff, std.os.Libc } {
     let i: u64 = 0
     while i < s.leaving.len() {
         let done = s.leaving[i].pty.try_wait()
@@ -700,7 +788,7 @@ priv fn see_off(mut s: Server, now: u64) -> u64 needs { pty.PtySys, std.os.Libc 
         }
         let l = try { s.leaving.swap_remove(i)? } catch { NotFound {} => return 0 }
         let Leaving { pane, pty: child, .. } = move l
-        let status = child.kill_and_close()
+        let status = child.finish()
         note_exit(mut s, pane, status)
     }
     if s.leaving.is_empty() { 0 } else { now + LEAVE_STEP_NS }
@@ -749,6 +837,8 @@ pub fn arrange(mut s: Server) needs { System, Native } {
         let .Some(i) = pane_index(s, q.pane) else { continue }
         s.panes[i].full = true
         if s.panes[i].rows == q.rect.h && s.panes[i].cols == q.rect.w { continue }
+        // It has the wrong size on purpose, for a moment longer.
+        if s.settle_at != 0 && s.panes[i].pty.is_returned() { continue }
         s.panes[i].rows = q.rect.h
         s.panes[i].cols = q.rect.w
         s.panes[i].term.resize(q.rect.h, q.rect.w)
@@ -757,7 +847,8 @@ pub fn arrange(mut s: Server) needs { System, Native } {
             s.panes[i].copy.clear()
             s.panes[i].term.scroll(.Bottom)
         }
-        s.panes[i].pty.resize(pty.WinSize.new(q.rect.h.to_u16(), q.rect.w.to_u16())) ?? ()
+        s.panes[i].pty.resize(q.rect.h, q.rect.w)
+        touch(mut s, i)
         take_events(mut s, i)
     }
     // A hidden pane needs no drawn copy of itself.
@@ -1274,7 +1365,7 @@ priv fn render(mut s: Server, now: u64) -> u64 needs { System } {
     later
 }
 
-priv fn soonest(a: u64, b: u64) -> u64 { if a == 0 || b < a { b } else { a } }
+pub fn soonest(a: u64, b: u64) -> u64 { if a == 0 || b < a { b } else { a } }
 
 priv fn needs_frame(s: Server) -> bool {
     if s.tabs.is_empty() { return false }
@@ -1312,13 +1403,36 @@ priv fn look_around(mut s: Server, i: u64) needs { System, Native } {
     if dir != s.panes[i].cwd { s.unsaved = true }
     s.panes[i].cwd = dir
     s.panes[i].branch = branch
+    touch(mut s, i)
     s.chrome_dirty = true
+}
+
+/// Gives programs that came back their right size, in tabs that nobody looks at too.
+priv fn settle(mut s: Server) needs { System, Native } {
+    s.settle_at = 0
+    let area = regions(s.cols, s.rows, sidebar_shown(s)).panes
+    for t in 0..s.tabs.len() {
+        for q in s.tabs[t].layout.place(area).panes {
+            let .Some(i) = pane_index(s, q.pane) else { continue }
+            if q.rect.is_empty() || (s.panes[i].rows == q.rect.h && s.panes[i].cols == q.rect.w) { continue }
+            s.panes[i].rows = q.rect.h
+            s.panes[i].cols = q.rect.w
+            s.panes[i].term.resize(q.rect.h, q.rect.w)
+            s.panes[i].pty.resize(q.rect.h, q.rect.w)
+            s.panes[i].full = true
+            take_events(mut s, i)
+        }
+    }
+    arrange(mut s)
 }
 
 /// Quiet-time work: packing history, and noticing shells that have gone. Returns when there will
 /// be more to do, or 0 when there is nothing left and the server may sleep.
 priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
     let next = see_off(mut s, now)
+    if s.settle_at != 0 {
+        if now >= s.settle_at { settle(mut s) } else { next = soonest(next, s.settle_at) }
+    }
     let i: u64 = 0
     while i < s.panes.len() {
         if s.panes[i].reap {
@@ -1354,6 +1468,9 @@ priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
         }
         i += 1
     }
+    // Last, so that it has what the rest of this turn found out.
+    let kept = tend_holder(mut s, now)
+    if kept != 0 { next = soonest(next, kept) }
     // Not between two steps of the same work.
     if s.trim && next != now {
         s.trim = false
@@ -1402,6 +1519,7 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fa
         let _ = std.sys.Poll.wait(mut s.poll, mut ready, wait)?
         // Input goes first: a key never waits behind another pane's output.
         for ev in ready {
+            if ev.token.raw == TOKEN_HOLD { read_holder(mut s) }
             if ev.token.raw == TOKEN_LISTENER { accept_all(mut s, listener, uid) }
             if (ev.token.raw & TOKEN_CONN) == 0 { continue }
             let fd = (ev.token.raw & TOKEN_NUMBER).to_i32()
@@ -1430,6 +1548,7 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fa
         for ev in ready {
             if (ev.token.raw & TOKEN_EXIT) == 0 { continue }
             if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) {
+                s.panes[i].pty.has_ended()
                 // Its last words may still be waiting to be read.
                 let _ = read_pane(mut s, i)
                 check_text_waits(mut s)
@@ -1450,6 +1569,8 @@ priv fn check_text_waits(mut s: Server) {
 
 /// Tells everyone goodbye and stops every program.
 pub fn shut_down(move s: Server) needs { System, Native } {
+    // Before anything else, or the holder would take this for a crash.
+    end_holder(mut s)
     for i in 0..s.conns.len() {
         if !s.conns[i].view.is_empty() { say_bye(mut s.conns[i], "ended") }
         s.conns[i].closing = true
@@ -1464,11 +1585,11 @@ pub fn shut_down(move s: Server) needs { System, Native } {
     let Server { poll, panes, leaving, .. } = move s
     for p in move panes {
         let Pane { pty: child, .. } = move p
-        let _ = child.kill_and_close()
+        let _ = child.finish()
     }
     for l in move leaving {
         let Leaving { pty: child, .. } = move l
-        let _ = child.kill_and_close()
+        let _ = child.finish()
     }
     let q = move poll
     std.sys.Poll.close(mut q) ?? ()
