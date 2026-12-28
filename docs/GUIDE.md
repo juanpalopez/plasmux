@@ -177,7 +177,8 @@ x none
 ## Known limits
 
 - plasmux is young and has had little use outside its own tests. Blood, the language it is written in, is pre-alpha.
-- After a restart or a crash, tabs, splits and folders come back with new shells. The programs that ran in them do not.
+- Programs survive a crash of the background server, but not a restart of the computer. After that, tabs, splits and folders come back with new shells.
+- After a crash each pane keeps only its last 200 lines of history, and a program that ends later reports exit code 255.
 - There are no packaged releases yet. A binary downloaded with a browser is not signed for macOS, which may refuse to open it.
 - It runs on Linux (x86-64 and arm64) and on macOS 15 or later with Apple silicon. Not on Windows or on Intel Macs.
 - There are no remote sessions. Run plasmux on the other machine, inside `ssh`.
