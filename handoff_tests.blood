@@ -1,6 +1,10 @@
 namespace plasmux
 
-bundle Handing = { Handoff, pty.PtySys, std.os.Libc, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.ProcSys, std.sys.Clock.Live, std.test.TrapChild }
+bundle Handing = { Handoff, Terminals, std.sys.SystemFs, std.os.Libc, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.ProcSys, std.sys.Clock.Live, std.test.TrapChild }
+
+priv fn shell_in(cwd: str) -> Starting {
+    Starting { program: "/bin/sh", args: [], cwd: cwd.clone(), set: [], unset: [], rows: 24, cols: 80, me: "" }
+}
 
 /// Types `line` into the terminal behind `fd` and reads until `want` shows, for five seconds. It
 /// waits on the system's readiness queue, as the server does.
@@ -29,10 +33,10 @@ priv fn talk(fd: i32, line: str, want: str) -> bool needs { std.os.Libc, std.sys
 /// ends at once or holds on until the shell ends. Answers 0 when all went as it should.
 priv fn hold(sock: i32, times: u64, stay: bool) -> i32 needs { Handing } {
     try {
-        let p = pty.Pty.spawn("/bin/sh", [], pty.SpawnOptions.new(pty.WinSize.new(24, 80)))?
-        let fd = p.wait_handle().as_raw_fd() ?? -1
+        let p = Program.start(shell_in(""))?
+        let fd = p.fd()
         let l = link_new(sock)
-        for i in 0..times { link_put_term(mut l, 7 + i, p.process_id().raw(), fd) }
+        for i in 0..times { link_put_term(mut l, 7 + i, p.pid(), fd) }
         link_flush(mut l)
         if l.gone || link_behind(l) { std.sys.ProcSys._exit(4) }
         // Not closed: this process ends as a crash would end it.
@@ -42,7 +46,7 @@ priv fn hold(sock: i32, times: u64, stay: bool) -> i32 needs { Handing } {
             std.time.sleep(std.time.millis(5))
             status = p.try_wait()
         }
-        let _ = p.close()
+        let _ = p.finish()
         if status is .Some(.Exited(5)) { 0 } else { 2 }
     } catch {
         std.sys.IoError { .. } => 3,

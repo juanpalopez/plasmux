@@ -2,31 +2,238 @@
 /// earlier server started and that came back from the holder.
 namespace plasmux
 
+pub extern service Terminals {
+    priv fn open_new(flags: i32) -> i32 fails { std.os.Errno } = "posix_openpt";
+    priv fn grant(fd: i32) -> i32 fails { std.os.Errno } = "grantpt";
+    priv fn unlock(fd: i32) -> i32 fails { std.os.Errno } = "unlockpt";
+    /// Zero, or an error number.
+    priv fn name_of(fd: i32, mut name: [u8]) -> i32 = "ptsname_r";
+    // Through `syscall`, because older C libraries have no `close_range`.
+    @target(os: "linux")
+    priv fn close_range(nr: i64, ...first: i64, last: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
+}
+
+@derive(Copy, Eq, Show)
+pub enum ExitStatus {
+    Exited(u64)
+    /// The number of the signal that ended it.
+    Signaled(u64)
+    Unknown
+}
+
 pub struct Program {
-    /// Set when this server is its parent, which is what the `pty` package works with.
-    priv own: Vec<pty.Pty>
     priv fd: i32
     priv pid: u32
+    /// Whether this process started it, and so hears how it ends.
+    priv own: bool
     priv eof: bool
-    priv ended: bool
+    priv ended: Option<ExitStatus>
 }
 
-pub fn Program.started(move child: pty.Pty) -> Program {
-    let fd = child.wait_handle().as_raw_fd() ?? -1
-    let pid = child.process_id().raw()
-    Program { own: [move child], fd, pid, eof: false, ended: false }
+/// What `start` needs to know.
+pub struct Starting {
+    pub program: str
+    pub args: Vec<str>
+    pub cwd: str
+    /// Variables to set, and to leave out of what this process has itself.
+    pub set: Vec<(str, str)>
+    pub unset: Vec<str>
+    pub rows: u64
+    pub cols: u64
+    /// The plasmux program, which macOS needs for `claim_terminal`, or `""` to do without.
+    pub me: str
 }
+
+/// The hidden command that runs `claim_terminal`.
+pub const CLAIM: str = "claim-terminal"
+
+/// How long a killed program may take to be gone.
+priv const KILL_NS: u64 = 500_000_000
+priv const KILL_STEP_MS: i64 = 2
+
+/// Closes what the child is not given, which macOS can do for every descriptor at once.
+priv const SPAWN_CLOEXEC_DEFAULT: i16 = 0x4000
+
+priv fn failing(code: i32, what: str) fails { std.sys.IoError } { if code != 0 { fail std.sys.io_of(code, what) } }
+
+/// The environment of a new program.
+pub fn child_env(mine: Vec<str>, set: Vec<(str, str)>, unset: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = []
+    for entry in mine {
+        let left_out = false
+        for key in unset { if entry.starts_with("${key}=") { left_out = true } }
+        for (key, _) in set { if entry.starts_with("${key}=") { left_out = true } }
+        if !left_out { all.push(entry.clone()) }
+    }
+    for (key, value) in set { all.push("${key}=${value}") }
+    all
+}
+
+/// Opens a terminal and starts a program in it. The system starts the program by itself, with
+/// `posix_spawn`, so none of this code runs in a half-made process.
+pub fn Program.start(s: Starting) -> Program
+    needs { Terminals, Handoff, std.sys.ProcSys, std.os.Libc } fails { std.sys.IoError } {
+    let fd = try { Terminals.open_new(std.os.O_RDWR | no_ctty())? } catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
+    let pid = try { start_in(fd, s)? } catch {
+        e => {
+            std.os.close_quiet(move std.os.from_raw(fd))
+            fail e
+        }
+    }
+    Program { fd, pid, own: true, eof: false, ended: .None }
+}
+
+priv fn no_ctty() -> i32 { if std.os.target() is .MacOs { 0x20000 } else { 0x100 } }
+
+/// Keeps every descriptor of this process from the programs it starts, also one that it was itself
+/// given by whoever started it.
+priv fn keep_descriptors() needs { Terminals, std.os.Libc } {
+    // `SPAWN_CLOEXEC_DEFAULT` does it on macOS.
+    if std.os.target() is .Linux {
+        try { let _ = Terminals.close_range(CLOSE_RANGE, 3, 0xffff_ffff, CLOSE_RANGE_CLOEXEC)? } catch {
+            // Linux before 5.11.
+            std.os.Errno { .. } => for fd in 3..1024u64 {
+                try { let _ = std.os.Libc.fcntl(fd.to_i32(), std.os.F_SETFD, std.os.FD_CLOEXEC)? } catch {
+                    // Most numbers are not in use.
+                    std.os.Errno { code } => if code != std.os.EBADF { return }
+                }
+            }
+        }
+    }
+}
+
+priv const CLOSE_RANGE: i64 = 436
+priv const CLOSE_RANGE_CLOEXEC: i64 = 4
+
+priv fn start_in(fd: i32, s: Starting) -> u32
+    needs { Terminals, Handoff, std.sys.ProcSys, std.os.Libc } fails { std.sys.IoError } {
+    let name = std.Vec.filled<u8>(128, 0)
+    try {
+        let _ = std.os.Libc.fcntl(fd, std.os.F_SETFD, std.os.FD_CLOEXEC)?
+        let _ = Terminals.grant(fd)?
+        let _ = Terminals.unlock(fd)?
+    } catch { std.os.Errno { code } => fail std.sys.io_of(code, "terminal") }
+    failing(Terminals.name_of(fd, mut name), "terminal")?
+    let len: u64 = 0
+    while len < name.len() && name[len] != 0 { len += 1 }
+    let path = std.text.from_utf8_lossy(name[0..len])
+    // macOS keeps no size before the program's end has been opened once.
+    let other = try { std.os.Libc.open(path, std.os.O_RDWR | no_ctty(), 0)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    defer std.os.close_quiet(move std.os.from_raw(other))
+    try { let _ = std.os.Libc.fcntl(other, std.os.F_SETFD, std.os.FD_CLOEXEC)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+    set_size(other, s.rows, s.cols)
+    keep_descriptors()
+
+    let argv: Vec<str> = []
+    let program = s.program.clone()
+    if s.me.len() > 0 && std.os.target() is .MacOs {
+        // Said now, because later nobody is left to say it to.
+        if !can_find(program, s.cwd) { failing(std.os.ENOENT, program)? }
+        program = s.me.clone()
+        argv.push(program.clone())
+        argv.push(CLAIM.clone())
+    }
+    argv.push(s.program.clone())
+    for a in s.args { argv.push(a.clone()) }
+    let envp = child_env(std.sys.inherited_env(), s.set, s.unset)
+    let actions = std.sys.SpawnActions { words: [0; 12] }
+    failing(std.sys.ProcSys.actions_init(mut actions), "terminal")?
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let pid: u64 = 0
+    let code = std.sys.ProcSys.attrs_init(mut attrs)
+    if code == 0 {
+        code = spawn_with(mut actions, mut attrs, path, program, s.cwd, argv, envp, mut pid)
+        let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
+    }
+    let _ = std.sys.ProcSys.actions_destroy(mut actions)
+    failing(code, s.program)?
+    pid.to_u32()
+}
+
+/// Returns 0 and the new process in `pid`, or an error number.
+priv fn spawn_with(mut actions: std.sys.SpawnActions, mut attrs: std.sys.SpawnAttrs, path: str, program: str, cwd: str,
+    argv: Vec<str>, envp: Vec<str>, mut pid: u64) -> i32 needs { std.sys.ProcSys } {
+    // On Linux the first process of a new session takes the terminal it opens as its own, which is
+    // what makes Ctrl-C and job control work. On macOS it does not: see `claim_terminal`.
+    let code = std.sys.ProcSys.actions_open(mut actions, 0, path, std.os.O_RDWR, 0)
+    if code == 0 { code = std.sys.ProcSys.actions_dup(mut actions, 0, 1) }
+    if code == 0 { code = std.sys.ProcSys.actions_dup(mut actions, 0, 2) }
+    if code == 0 && cwd.len() > 0 { code = std.sys.actions_dir(mut actions, cwd) }
+    let flags = std.sys.SPAWN_SETSID | std.sys.SPAWN_SETSIGDEF | std.sys.SPAWN_SETSIGMASK
+    if std.os.target() is .MacOs { flags = flags | SPAWN_CLOEXEC_DEFAULT }
+    if code == 0 { code = std.sys.ProcSys.attrs_flags(mut attrs, flags) }
+    let none = std.sys.SigSet { words: [0; 16] }
+    if code == 0 { code = std.sys.ProcSys.attrs_sigmask(mut attrs, mut none) }
+    // Every ordinary signal but KILL and STOP, which cannot be changed.
+    let all = std.sys.SigSet { words: [0; 16] }
+    all.words[0] = if std.os.target() is .MacOs { 0x7ffe_feff } else { 0x7ffb_feff }
+    if code == 0 { code = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut all) }
+    if code != 0 { return code }
+    let child = std.sys.SpawnPid { value: 0 }
+    try { code = std.sys.ProcSys.spawn_attrs(mut child, program, .Some(actions), .Some(attrs), argv, envp)? } catch {
+        std.os.Errno { code: why } => return why,
+    }
+    if code == 0 { pid = child.value.to_u64() }
+    code
+}
+
+/// Whether there is such a program, as the system will look for it from `cwd`.
+priv fn can_find(program: str, cwd: str) -> bool needs { std.os.Libc, std.sys.ProcSys } {
+    if program.contains("/") { return is_there(if program.starts_with("/") { program.clone() } else { "${cwd}/${program}" }) }
+    for entry in std.sys.inherited_env() {
+        if !entry.starts_with("PATH=") { continue }
+        let dirs = entry[5..entry.len()].clone()
+        for dir in dirs.split(":") {
+            if is_there("${dir}/${program}") { return true }
+        }
+    }
+    false
+}
+
+priv fn is_there(path: str) -> bool needs { std.os.Libc } {
+    try {
+        std.os.close_quiet(move std.os.from_raw(std.os.Libc.open(path, 0, 0)?))
+        true
+    } catch {
+        // One may be allowed to run what one may not read.
+        std.os.Errno { code } => code != std.os.ENOENT && code != std.os.ENOTDIR,
+    }
+}
+
+/// What a new process on macOS does before it becomes the program in `argv`: it takes the terminal
+/// it was given as its own. Returns only when that program cannot start.
+pub fn claim_terminal(argv: Vec<str>) -> u8 needs { Handoff, std.sys.ProcSys, std.sys.Stdio } {
+    if argv.is_empty() { return 2 }
+    let _ = Handoff.claim(0, CLAIM_TERMINAL, 0)
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let code = std.sys.ProcSys.attrs_init(mut attrs)
+    if code == 0 { code = std.sys.ProcSys.attrs_flags(mut attrs, SPAWN_SETEXEC) }
+    let unused = std.sys.SpawnPid { value: 0 }
+    if code == 0 {
+        // It takes the place of this process, and does not return.
+        code = try { std.sys.ProcSys.spawn_attrs(mut unused, argv[0], .None, .Some(attrs), argv, std.sys.inherited_env())? } catch {
+            std.os.Errno { code: why } => why,
+        }
+    }
+    std.sys.Stdio.eprintln("plasmux: could not start ${argv[0]}: error ${code}")
+    127
+}
+
+/// `TIOCSCTTY` on macOS.
+priv const CLAIM_TERMINAL: u64 = 0x2000_7461
+/// macOS alone has it: `posix_spawn` then replaces the process that calls it.
+priv const SPAWN_SETEXEC: i16 = 0x40
 
 /// Takes ownership of `fd`.
-pub fn Program.returned(fd: i32, pid: u32) -> Program { Program { own: [], fd, pid, eof: false, ended: false } }
+pub fn Program.returned(fd: i32, pid: u32) -> Program { Program { fd, pid, own: false, eof: false, ended: .None } }
 
-pub fn Program.is_returned(p: Program) -> bool { p.own.is_empty() }
-
-pub fn Program.is_eof(p: Program) -> bool { if p.own.is_empty() { p.eof } else { p.own[0].is_eof() } }
+pub fn Program.is_returned(p: Program) -> bool { !p.own }
+pub fn Program.is_eof(p: Program) -> bool { p.eof }
+pub fn Program.fd(p: Program) -> i32 { p.fd }
+pub fn Program.pid(p: Program) -> u32 { p.pid }
 
 pub fn Program.read_some(mut p: Program, mut into: std.bytes.Bytes) -> u64
-    needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
-    if !p.own.is_empty() { return p.own[0].read_some(mut into)? }
+    needs { std.os.Libc } fails { std.sys.IoError } {
     if p.eof { return 0 }
     let f = std.os.from_raw(p.fd)
     let got: Result<u64, i32> = try { .Ok(into.read_from_fd(f, 65536)?) } catch { std.os.Errno { code } => .Err(code) }
@@ -42,43 +249,64 @@ pub fn Program.read_some(mut p: Program, mut into: std.bytes.Bytes) -> u64
     }
 }
 
-pub fn Program.write_some(mut p: Program, bytes: [u8]) -> u64
-    needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
-    if !p.own.is_empty() { return p.own[0].write_some(bytes)? }
+pub fn Program.write_some(mut p: Program, bytes: [u8]) -> u64 needs { std.os.Libc } fails { std.sys.IoError } {
     let n = try { std.os.Libc.write(p.fd, bytes)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, "pane") }
     std.num.max<i64>(n, 0).to_u64()
 }
 
-pub fn Program.resize(p: Program, rows: u64, cols: u64) needs { pty.PtySys, Handoff, std.sys.Fs } {
-    if p.own.is_empty() { return set_size(p.fd, rows, cols) }
-    p.own[0].resize(pty.WinSize.new(rows.to_u16(), cols.to_u16())) ?? ()
-}
+pub fn Program.resize(p: Program, rows: u64, cols: u64) needs { Handoff } { set_size(p.fd, rows, cols) }
 
 /// The system said that its first process has ended.
-pub fn Program.has_ended(mut p: Program) { p.ended = true }
+pub fn Program.has_ended(mut p: Program) { if !p.own { p.ended = .Some(.Unknown) } }
 
-/// How it ended, once it has. Only its parent hears that, so for a returned one it is `Unknown`.
-pub fn Program.try_wait(mut p: Program) -> Option<pty.ExitStatus> needs { pty.PtySys, Handoff, std.sys.Fs } {
-    if !p.own.is_empty() { return p.own[0].try_wait() }
-    if !p.ended { p.ended = has_ended(p.pid) }
-    if p.ended { .Some(.Unknown) } else { .None }
+/// What `waitpid` says of a process that has ended.
+pub fn exit_status(raw: i32) -> ExitStatus {
+    let low = raw & 0x7f
+    if low == 0 { return .Exited(((raw >> 8) & 0xff).to_u64()) }
+    if low == 0x7f { .Unknown } else { .Signaled(low.to_u64()) }
 }
 
+/// How it ended, once it has. Only its parent hears that, so for a returned one it is `Unknown`.
+pub fn Program.try_wait(mut p: Program) -> Option<ExitStatus> needs { Handoff, std.sys.Fs, std.sys.ProcSys } {
+    if p.ended is .Some(_) { return p.ended }
+    if !p.own {
+        if has_ended(p.pid) { p.ended = .Some(.Unknown) }
+        return p.ended
+    }
+    let status = std.sys.SpawnStatus { value: 0 }
+    loop {
+        try {
+            if std.sys.ProcSys.wait(p.pid.to_i32(), mut status, WNOHANG)? > 0 { p.ended = .Some(exit_status(status.value)) }
+            break
+        } catch {
+            std.os.Errno { code } => {
+                if code == std.os.EINTR { continue }
+                // Someone else has heard it.
+                p.ended = .Some(.Unknown)
+                break
+            }
+        }
+    }
+    p.ended
+}
+
+priv const WNOHANG: i32 = 1
+
 /// Asks it to end, as closing a terminal does.
-pub fn Program.hang_up(mut p: Program) needs { pty.PtySys, Handoff, std.sys.Fs } {
-    if p.own.is_empty() { return signal_session(p.pid, 1) }
-    p.own[0].signal(.Hangup) ?? ()
+pub fn Program.hang_up(mut p: Program) needs { Handoff, std.sys.Fs, std.sys.ProcSys } {
+    if p.try_wait() is .None { signal_session(p.pid, 1) }
 }
 
 /// Closes the terminal, and ends what is left of the program.
-pub fn Program.finish(move p: Program) -> pty.ExitStatus needs { pty.PtySys, Handoff, std.sys.Fs, std.os.Libc } {
-    let Program { own, fd, pid, ended, .. } = move p
-    if own.is_empty() {
-        // What a program leaves running when it ends by itself may stay.
-        if !ended { signal_session(pid, 9) }
-        std.os.close_quiet(move std.os.from_raw(fd))
+pub fn Program.finish(move p: Program) -> ExitStatus
+    needs { Handoff, std.sys.Fs, std.sys.ProcSys, std.sys.Clock, std.os.Libc } {
+    // What a program leaves running when it ends by itself may stay.
+    let running = p.try_wait() is .None
+    if running { signal_session(p.pid, 9) }
+    std.os.close_quiet(move std.os.from_raw(p.fd))
+    if running && p.own {
+        let end = std.perf.now_ns() + KILL_NS
+        while p.try_wait() is .None && std.perf.now_ns() < end { std.time.sleep(std.time.millis(KILL_STEP_MS)) }
     }
-    let status: pty.ExitStatus = .Unknown
-    for child in move own { status = child.kill_and_close() }
-    status
+    p.ended ?? .Unknown
 }

@@ -1,0 +1,156 @@
+namespace plasmux
+
+bundle Starts = { Terminals, Handoff, std.sys.ProcSys, std.sys.SystemFs, std.os.Libc, std.sys.Poll.Live, std.sys.Clock.Live }
+
+priv fn sh(line: str) -> Starting {
+    Starting {
+        program: "sh", args: ["-c", line.clone()], cwd: "/usr",
+        set: [("GREETING", "hello there"), ("PS1", "> ")], unset: ["HOME"], rows: 33, cols: 77, me: "",
+    }
+}
+
+/// What comes out of `p` until `want` shows, its program ends or five seconds are over.
+priv fn hear(mut p: Program, want: str) -> str needs { Starts } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    std.sys.Poll.register(mut poll, p.fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let seen = std.bytes.Bytes.new()
+    let end = std.perf.now_ns() + 5_000_000_000
+    let text = ""
+    while std.perf.now_ns() < end && !p.is_eof() && (want.is_empty() || !text.contains(want)) {
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(end.saturating_sub(std.perf.now_ns())))?
+        if ready.is_empty() { break }
+        let _ = p.read_some(mut seen)?
+        text = std.text.from_utf8_lossy(seen.view_of())
+    }
+    std.sys.Poll.close(mut poll) ?? ()
+    text
+}
+
+/// The group in front in the terminal of `p` once it is not its own, or what it is after five seconds.
+priv fn other_in_front(p: Program) -> u32 needs { Posix, std.sys.Clock } {
+    let front: u32 = 0
+    for _ in 0..1000u64 {
+        front = in_front(p.fd())
+        if front > 1 && front != p.pid() { break }
+        std.time.sleep(std.time.millis(5))
+    }
+    front
+}
+
+/// How `p` ended, or nothing after five seconds.
+priv fn ending(mut p: Program) -> Option<ExitStatus> needs { Starts } {
+    for _ in 0..1000u64 {
+        if p.try_wait() is .Some(status) { return .Some(status) }
+        std.time.sleep(std.time.millis(5))
+    }
+    .None
+}
+
+@timeout(ms: 30000)
+test "a program gets its terminal, size, folder and variables" {
+    provide { Starts } {
+        let p = Program.start(sh("test -t 0 && test -t 1 && test -t 2 && echo tty; stty size; pwd; echo $$GREETING [$$HOME]; echo mine > /dev/tty; exit 7"))?
+        let text = hear(mut p, "")?
+        assert text.contains("tty") && text.contains("33 77") && text.contains("/usr") && text.contains("hello there []")
+        // Only a program whose own terminal this is can open /dev/tty.
+        assert text.contains("mine")
+        assert ending(mut p) == .Some(.Exited(7))
+        assert p.finish() == .Exited(7)
+    }
+}
+
+@timeout(ms: 30000)
+test "ctrl-c reaches the program in front, and a new size does too" {
+    provide { Starts } {
+        let p = Program.start(sh("trap 'stty size; echo resized' WINCH; echo ready; while :; do sleep 0.05; done"))?
+        assert hear(mut p, "ready")?.contains("ready")
+        p.resize(20, 50)
+        assert hear(mut p, "resized")?.contains("20 50")
+        assert p.write_some(b"\x03")? == 1
+        // As a shell ends itself, or with the code that stands for it.
+        let how = ending(mut p)
+        assert how == .Some(.Signaled(2)) || how == .Some(.Exited(130))
+        let _ = p.finish()
+    }
+}
+
+@timeout(ms: 30000)
+test "an interactive shell controls its jobs" {
+    provide { Starts } {
+        let s = sh("")
+        s.args = ["-i"]
+        let p = Program.start(s)?
+        assert p.write_some(b"set -m; sleep 100\n")? > 0
+        let _ = hear(mut p, "sleep 100")?
+        // The job has a group of its own, in front of the shell.
+        let front = provide { Posix } { other_in_front(p) }
+        assert front > 1 && front != p.pid()
+        assert p.write_some(b"\x03")? == 1
+        assert p.write_some(b"echo ba''ck\n")? > 0
+        assert hear(mut p, "back\r")?.contains("back\r")
+        assert p.finish() == .Signaled(9)
+    }
+}
+
+@timeout(ms: 30000)
+test "closing asks first, and then ends what ignores it" {
+    provide { Starts } {
+        let polite = Program.start(sh("trap 'exit 3' HUP; echo ready; while :; do sleep 0.05; done"))?
+        assert hear(mut polite, "ready")?.contains("ready")
+        polite.hang_up()
+        assert ending(mut polite) == .Some(.Exited(3))
+        let _ = polite.finish()
+        let deaf = Program.start(sh("trap '' HUP; echo ready; while read x; do echo got $$x; done"))?
+        assert hear(mut deaf, "ready")?.contains("ready")
+        deaf.hang_up()
+        assert deaf.write_some(b"on\n")? > 0
+        assert hear(mut deaf, "got on")?.contains("got on")
+        assert deaf.try_wait() is .None
+        assert deaf.finish() == .Signaled(9)
+    }
+}
+
+test "a program that is not there fails to start" {
+    provide { Starts } {
+        let s = sh("")
+        s.program = "/no/such/program"
+        let failed = try { let p = Program.start(s)?; let _ = p.finish(); false } catch { std.sys.IoError { kind, .. } => kind == .NotFound }
+        assert failed
+        let away = sh("true")
+        away.cwd = "/no/such/folder"
+        let lost = try { let p = Program.start(away)?; let _ = p.finish(); false } catch { std.sys.IoError { .. } => true }
+        assert lost
+    }
+}
+
+@timeout(ms: 30000)
+test "a program inherits no descriptor of ours" {
+    provide { Starts } {
+        // One that nobody marked as ours alone, as the server may itself have been given.
+        let stray = std.os.Libc.open("/dev/null", std.os.O_RDWR, 0)?
+        let _ = std.os.Libc.fcntl(stray, std.os.F_SETFD, 0)?
+        // The first is still open while the second starts.
+        let first = Program.start(sh("sleep 100"))?
+        // The shell looks by itself, because a program that lists them has some of its own. A shell
+        // may keep its own from 10 up, so there it looks only for the stray one.
+        let second = Program.start(sh("for n in 3 4 5 6 7 8 9 ${stray}; do if [ -e /dev/fd/$$n ]; then echo open $$n; fi; done; [ -e /dev/fd/0 ] && echo end"))?
+        let text = hear(mut second, "end")?
+        std.os.close_quiet(move std.os.from_raw(stray))
+        assert text.contains("end") && !text.contains("open")
+        let _ = second.finish()
+        let _ = first.finish()
+    }
+}
+
+test "a new program's variables replace ours" {
+    let env = child_env(["A=1", "AB=2", "C=3", "D=4=5"], [("C", "9")], ["A"])
+    assert env == ["AB=2", "D=4=5", "C=9"]
+}
+
+test "exit codes and signals are told apart" {
+    assert exit_status(0) == .Exited(0)
+    assert exit_status(0x0700) == .Exited(7)
+    assert exit_status(9) == .Signaled(9)
+    assert exit_status(0x8b) == .Signaled(11)
+}

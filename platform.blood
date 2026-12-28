@@ -19,7 +19,8 @@ pub bundle Native = {
     Posix,
     Handoff,
     std.os.KqueueSys,
-    pty.PtySys,
+    Terminals,
+    std.sys.ProcSys,
 }
 
 /// The setting of Linux's C library for how large a block must be to get memory of its own, and the
