@@ -1,0 +1,344 @@
+/// Which key does what, and the text file where a person changes it. No I/O.
+///
+/// Each line of the file names a key and an action: `v split-right`. `prefix ctrl-a` changes the
+/// key that comes first, `none` frees a key, and a line that starts with `#` is a note.
+namespace plasmux
+
+/// A key as a binding names it. Shift shows in what a character key types, so it only counts for
+/// the others.
+@derive(Copy, Eq, Show)
+pub struct Chord {
+    pub code: u32
+    pub mods: u8 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub struct Binding {
+    pub key: Chord
+    pub action: Action
+}
+
+pub struct Keymap {
+    pub prefix: Chord
+    pub all: Vec<Binding>
+}
+
+/// A key that tmux uses does the same here, so that habits carry over, and what only plasmux has
+/// goes on keys tmux leaves free. The exception is `l`, which moves right as part of `hjkl` rather
+/// than to the last window.
+const USUAL_KEYS: str = "prefix ctrl-b
+c new-tab
+n next-tab
+p previous-tab
+1 tab-1
+2 tab-2
+3 tab-3
+4 tab-4
+5 tab-5
+6 tab-6
+7 tab-7
+8 tab-8
+9 tab-9
+, rename-tab
+& close-tab
+% split-right
+| split-right
+\" split-down
+- split-down
+left focus-left
+down focus-down
+up focus-up
+right focus-right
+h focus-left
+j focus-down
+k focus-up
+l focus-right
+o next-pane
+; last-pane
+ctrl-left resize-left
+ctrl-down resize-down
+ctrl-up resize-up
+ctrl-right resize-right
+shift-left resize-left
+shift-down resize-down
+shift-up resize-up
+shift-right resize-right
+{ swap-previous
+} swap-next
+! break-pane
+z zoom
+x close-pane
+[ copy
+page-up copy
+] paste
+w find
+a next-blocked
+b sidebar
+T next-theme
+? help
+d detach
+"
+
+/// Every action and its name.
+priv fn action_names() -> Vec<(str, Action)> {
+    let out: Vec<(str, Action)> = [
+        ("new-tab", .NewTab), ("next-tab", .NextTab), ("previous-tab", .PrevTab), ("rename-tab", .Rename),
+        ("close-tab", .CloseTab), ("split-right", .Split(.Row)), ("split-down", .Split(.Column)),
+        ("focus-left", .Focus(.Left)), ("focus-down", .Focus(.Down)), ("focus-up", .Focus(.Up)),
+        ("focus-right", .Focus(.Right)), ("next-pane", .NextPane), ("last-pane", .LastPane),
+        ("resize-left", .Resize(.Left)), ("resize-down", .Resize(.Down)), ("resize-up", .Resize(.Up)),
+        ("resize-right", .Resize(.Right)), ("swap-previous", .SwapPrev), ("swap-next", .SwapNext),
+        ("break-pane", .Break), ("zoom", .Zoom), ("close-pane", .ClosePane), ("copy", .Copy), ("paste", .Paste),
+        ("find", .Find), ("next-blocked", .NextBlocked), ("sidebar", .Sidebar), ("next-theme", .NextTheme),
+        ("help", .Help), ("detach", .Detach), ("none", .Unbound),
+    ]
+    for n in 0u64..9 { out.push(("tab-${n + 1}", .ToTab(n))) }
+    out
+}
+
+pub fn action_named(word: str) -> Option<Action> {
+    for (name, action) in action_names() {
+        if name == word { return .Some(action) }
+    }
+    .None
+}
+
+pub fn Action.name(a: Action) -> str {
+    for (name, action) in action_names() {
+        if action == a { return name.clone() }
+    }
+    "none"
+}
+
+/// The keys that type nothing, and those whose character would be hard to see in a file.
+priv fn key_names() -> Vec<(str, u32)> {
+    [
+        ("left", terminal.KEY_LEFT), ("right", terminal.KEY_RIGHT), ("up", terminal.KEY_UP), ("down", terminal.KEY_DOWN),
+        ("page-up", terminal.KEY_PAGE_UP), ("page-down", terminal.KEY_PAGE_DOWN), ("home", terminal.KEY_HOME),
+        ("end", terminal.KEY_END), ("insert", terminal.KEY_INSERT), ("delete", terminal.KEY_DELETE),
+        ("tab", terminal.KEY_TAB), ("enter", terminal.KEY_ENTER), ("escape", terminal.KEY_ESCAPE),
+        ("backspace", terminal.KEY_BACKSPACE), ("space", 32),
+        // At the start of a line this one is a note.
+        ("hash", '#'),
+    ]
+}
+
+pub fn chord_named(word: str) -> Option<Chord> {
+    let mods: u8 = 0
+    let rest = word.clone()
+    loop {
+        let (start, bit): (str, u8) = if rest.starts_with("ctrl-") {
+            ("ctrl-", terminal.MOD_CTRL)
+        } else if rest.starts_with("alt-") {
+            ("alt-", terminal.MOD_ALT)
+        } else if rest.starts_with("shift-") {
+            ("shift-", terminal.MOD_SHIFT)
+        } else {
+            break
+        }
+        mods = mods | bit
+        rest = rest[start.len()..rest.len()].clone()
+    }
+    for (name, code) in key_names() {
+        if name == rest { return .Some(Chord { code, mods }) }
+    }
+    if rest.len() > 1 && rest.starts_with("f") {
+        if parse_id(rest[1..rest.len()]) is .Some(n) {
+            if n >= 1 && n <= 12 { return .Some(Chord { code: terminal.KEY_F1 + n.to_u32() - 1, mods }) }
+        }
+    }
+    let code: u32 = 0
+    let n: u64 = 0
+    for c: u32 in rest.chars() {
+        code = c
+        n += 1
+    }
+    // `shift-a` is written `A`, because shift is in what the key types.
+    if n != 1 || code < 32 || (mods & terminal.MOD_SHIFT) != 0 { return .None }
+    .Some(Chord { code, mods })
+}
+
+pub fn Chord.name(c: Chord) -> str {
+    let out = ""
+    if (c.mods & terminal.MOD_CTRL) != 0 { out.push("ctrl-") }
+    if (c.mods & terminal.MOD_ALT) != 0 { out.push("alt-") }
+    if (c.mods & terminal.MOD_SHIFT) != 0 { out.push("shift-") }
+    for (name, code) in key_names() {
+        if code == c.code { return "${out}${name}" }
+    }
+    if c.code >= terminal.KEY_F1 && c.code < terminal.KEY_F1 + 12 { return "${out}f${c.code - terminal.KEY_F1 + 1}" }
+    "${out}${char_text(c.code)}"
+}
+
+/// The key pressed, the way a binding names it.
+pub fn KeyIn.chord(k: KeyIn) -> Chord {
+    let code = k.latin()
+    let mods = k.held()
+    if char_text(code).len() > 0 && code != ' ' { mods = mods & ~terminal.MOD_SHIFT }
+    Chord { code, mods }
+}
+
+/// What a key does after the prefix. The last binding of a key counts. Ctrl still held from the
+/// prefix makes no difference, unless that key has a meaning of its own.
+pub fn Keymap.bound(m: Keymap, k: KeyIn) -> Action {
+    let c = k.chord()
+    let found = m.lookup(c)
+    if found is .Some(a) { return a }
+    if m.is_prefix(k) { return .Prefix }
+    if c.mods == terminal.MOD_CTRL { return m.lookup(Chord { code: c.code }) ?? .Unbound }
+    .Unbound
+}
+
+pub fn Keymap.is_prefix(m: Keymap, k: KeyIn) -> bool {
+    let c = k.chord()
+    if c == m.prefix { return true }
+    // Some terminals send the key without its modifiers apart from what it types.
+    k.held() == m.prefix.mods && k.key != 0 && k.key == m.prefix.code
+}
+
+priv fn Keymap.lookup(m: Keymap, c: Chord) -> Option<Action> {
+    let i = m.all.len()
+    while i > 0 {
+        i -= 1
+        if m.all[i].key == c { return .Some(m.all[i].action) }
+    }
+    .None
+}
+
+pub fn usual_keymap() -> Keymap {
+    let m = Keymap { prefix: Chord { code: 'b', mods: terminal.MOD_CTRL }, all: [] }
+    let _ = change_keys(mut m, USUAL_KEYS)
+    m
+}
+
+/// Applies a file of changes to `m`. Returns what was wrong with it, a line each; the other lines
+/// still count.
+pub fn change_keys(mut m: Keymap, file: str) -> Vec<str> {
+    let wrong: Vec<str> = []
+    let n: u64 = 0
+    for raw in file.split("\n") {
+        n += 1
+        if n > 1000 {
+            wrong.push("line 1000: too many lines")
+            break
+        }
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("#") { continue }
+        let words: Vec<str> = []
+        for w in line.split(" ") {
+            if w.trim().len() > 0 { words.push(w.trim().clone()) }
+        }
+        if words.len() != 2 {
+            wrong.push("line ${n}: write a key and an action, such as 'v split-right'")
+            continue
+        }
+        let to_prefix = words[0] == "prefix"
+        let word = if to_prefix { words[1] } else { words[0] }
+        let .Some(key) = chord_named(word) else {
+            wrong.push("line ${n}: '${plain_label(word, 40)}' is not a key")
+            continue
+        }
+        if to_prefix {
+            if key.mods == 0 && char_text(key.code).len() > 0 {
+                wrong.push("line ${n}: the prefix needs ctrl- or alt-, or '${key.name()}' could not be typed any more")
+            } else {
+                m.prefix = key
+            }
+            continue
+        }
+        let .Some(action) = action_named(words[1]) else {
+            wrong.push("line ${n}: '${plain_label(words[1], 40)}' is not an action ('plasmux keys' shows them)")
+            continue
+        }
+        // Replaced where it was, so that help keeps its order.
+        let known = false
+        for i in 0..m.all.len() {
+            if m.all[i].key == key {
+                m.all[i].action = action
+                known = true
+            }
+        }
+        if !known { m.all.push(Binding { key, action }) }
+    }
+    wrong
+}
+
+/// Every key, in the form the file uses.
+pub fn Keymap.text(m: Keymap) -> str {
+    let out = "prefix ${m.prefix.name()}\n"
+    for b in m.all { out.push("${b.key.name()} ${b.action.name()}\n") }
+    out
+}
+
+/// The keys for any of `actions`, with whole families under one name.
+priv fn Keymap.keys_for(m: Keymap, actions: Vec<Action>) -> str {
+    let out = " "
+    for b in m.all {
+        for a in actions {
+            if b.action == a { out.push(" ${b.key.name()} ") }
+        }
+    }
+    for (many, one) in [
+        (" ctrl-left  ctrl-down  ctrl-up  ctrl-right ", " ctrl-arrows "),
+        (" shift-left  shift-down  shift-up  shift-right ", " shift-arrows "),
+        (" ctrl-arrows  shift-arrows ", " ctrl/shift-arrows "),
+        (" left  down  up  right ", " arrows "),
+        (" h  j  k  l ", " hjkl "),
+        (" 1  2  3  4  5  6  7  8  9 ", " 1-9 "),
+    ] {
+        out = out.replace(many, one)
+    }
+    out.trim()
+}
+
+/// The lines the help screen shows. What has no key is left out.
+pub fn Keymap.help(m: Keymap) -> Vec<(str, str)> {
+    let tabs: Vec<Action> = [.NextTab, .PrevTab]
+    for n in 0u64..9 { tabs.push(.ToTab(n)) }
+    let all: Vec<(Vec<Action>, str)> = [
+        ([.NewTab], "new tab"),
+        (tabs, "next, previous or numbered tab"),
+        ([.Split(.Row)], "split side by side"),
+        ([.Split(.Column)], "split one above the other"),
+        ([.Focus(.Left), .Focus(.Down), .Focus(.Up), .Focus(.Right)], "move between panes"),
+        ([.Resize(.Left), .Resize(.Down), .Resize(.Up), .Resize(.Right)], "resize the pane"),
+        ([.NextPane, .LastPane], "next pane, last pane"),
+        ([.SwapPrev, .SwapNext], "swap with the previous or next pane"),
+        ([.Break], "move the pane to its own tab"),
+        ([.Zoom], "zoom the pane, and back"),
+        ([.CloseTab, .ClosePane], "close the tab, close the pane"),
+        ([.Rename], "rename the tab"),
+        ([.Sidebar, .NextTheme], "sidebar on or off, next theme"),
+        ([.Find], "find a pane or an agent in a list"),
+        ([.NextBlocked], "go to the next agent that needs you"),
+        ([.Copy, .Paste], "copy mode, paste"),
+        ([.Detach], "detach and leave everything running"),
+    ]
+    let out: Vec<(str, str)> = []
+    for (actions, about) in all {
+        let keys = m.keys_for(actions)
+        if keys.len() > 0 { out.push((keys, about.clone())) }
+    }
+    out
+}
+
+/// What `plasmux keys` prints: a whole file, ready to save at `path` and change.
+pub fn keys_text(m: Keymap, path: str) -> str {
+    let names = ""
+    let width: u64 = 0
+    for (name, _) in action_names() {
+        if width + name.len() > 90 {
+            names.push("\n#  ")
+            width = 0
+        }
+        names.push(" ${name}")
+        width += name.len() + 1
+    }
+    "# What each key does after the prefix. To change it, save this as
+# ${path}
+# and run: plasmux keys load
+# Only the lines you change have to stay. Keys can start with ctrl-, alt- or shift-.
+# Actions:
+#  ${names}
+${m.text()}"
+}

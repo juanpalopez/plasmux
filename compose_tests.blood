@@ -33,6 +33,7 @@ priv fn chrome() -> Chrome {
         note: "",
         alert: false,
         armed: false,
+        prefix: "ctrl-b",
         help: false,
         theme: plasma_theme(),
     }
@@ -143,7 +144,7 @@ test "every size of screen can be drawn in every theme" {
             draw_dividers(mut g, r.rail, p, c)
             draw_titles(mut g, p.panes, c, mut hits)
             draw_status(mut g, r.status, c, mut hits)
-            draw_help(mut g, c.theme, r.panes)
+            draw_help(mut g, c.theme, r.panes, c.prefix, usual_keymap().help())
             let list = FoundList { rows: [], chosen: 0, text: "a", typing: true, only: .None }
             draw_found(mut g, c.theme, r.panes, list, mut hits)
             assert r.panes.x + r.panes.w <= w

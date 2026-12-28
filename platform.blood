@@ -181,23 +181,24 @@ pub fn write_settings(path: str, settings: str) needs { std.sys.Fs, std.os.Libc 
     }
 }
 
-priv fn theme_file() -> str needs { std.sys.Env } {
-    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(d) {
-        if d.starts_with("/") { return "${d}/plasmux/theme" }
-    }
+/// A file of this person's own settings for plasmux.
+pub fn config_file(name: str) -> str needs { std.sys.Env } {
     let home = std.sys.Env.var("HOME") ?? "/tmp"
-    "${home}/.config/plasmux/theme"
+    "${place("XDG_CONFIG_HOME", "${home}/.config")}/plasmux/${name}"
 }
+
+/// The changes a person made to the keys, or "".
+pub fn read_keys() -> str needs { std.sys.Env, std.sys.Fs } { read_small(config_file("keys"), 65_536) }
 
 /// The theme a person chose, which every session starts with.
 pub fn read_theme() -> str needs { std.sys.Env, std.sys.Fs } {
-    let name = (std.sys.Fs.read_text(theme_file()) ?? "").trim()
+    let name = (std.sys.Fs.read_text(config_file("theme")) ?? "").trim()
     if theme_named(name) is .None { themes()[0].name.clone() } else { name }
 }
 
 /// Returns false when it could not be written.
 pub fn save_theme(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let path = theme_file()
+    let path = config_file("theme")
     try {
         std.sys.Fs.make_dir_all(path[0..path.len() - "/theme".len()])?
         std.sys.Fs.write_atomic(path, "${name}\n")?
@@ -241,13 +242,13 @@ pub fn branch_at(dir: str) -> str needs { std.sys.Fs } {
     while at.starts_with("/") {
         let git = if at == "/" { "/.git" } else { "${at}/.git" }
         // A worktree has a file here that names the real place.
-        let link = read_small(git)
+        let link = read_small(git, 4096)
         if link.starts_with("gitdir: ") {
             let to = link["gitdir: ".len()..link.len()].trim()
             git = if to.starts_with("/") { to } else { "${at}/${to}" }
             if is_far(git) { return "" }
         }
-        let head = read_small("${git}/HEAD")
+        let head = read_small("${git}/HEAD", 4096)
         if head.len() > 0 { return branch_of(head) }
         if at == "/" { break }
         let cut = at.len() - 1
@@ -258,9 +259,9 @@ pub fn branch_at(dir: str) -> str needs { std.sys.Fs } {
 }
 
 /// A short ordinary file, or "". Anything else in its place could keep the server waiting.
-priv fn read_small(path: str) -> str needs { std.sys.Fs } {
+priv fn read_small(path: str, most: u64) -> str needs { std.sys.Fs } {
     let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return "" }
-    if !(st.kind is .File) || st.len > 4096 { return "" }
+    if !(st.kind is .File) || st.len > most { return "" }
     std.sys.Fs.read_text(path) ?? ""
 }
 

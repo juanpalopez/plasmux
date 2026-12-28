@@ -65,6 +65,8 @@ pub struct Chrome {
     pub alert: bool
     /// The prefix has been pressed and the next key is a command.
     pub armed: bool
+    /// The name of the prefix.
+    pub prefix: str
     pub help: bool
     pub theme: Theme
 }
@@ -393,7 +395,7 @@ pub fn draw_status(mut g: terminal.Grid, r: Rect, chrome: Chrome, mut hits: Vec<
         }
     }
     let x = r.x + 1
-    let head = if chrome.armed { "ctrl-b" } else { chrome.session }
+    let head = if chrome.armed { chrome.prefix } else { chrome.session }
     x = terminal.put_str_fit(mut g, x, r.y, 20, head, bold(fg, bg), .Right) + 1
     for i in 0..chrome.tabs.len() {
         let n = i + 1
@@ -416,7 +418,7 @@ pub fn draw_status(mut g: terminal.Grid, r: Rect, chrome: Chrome, mut hits: Vec<
         hits.push(Hit { rect: Rect { x, y: r.y, w: end - x, h: 1 }, target: .Tab(i) })
         x = end
     }
-    let hint = "ctrl-b ? for keys "
+    let hint = "${chrome.prefix} ? for keys "
     if x + hint.len() + 4 < right { let _ = terminal.put_str(mut g, right - hint.len(), r.y, hint, ink(fg, bg)) }
 }
 
@@ -481,19 +483,18 @@ pub fn age_text(ns: u64) -> str {
 }
 
 /// The list of keys, in a box over the middle of the panes.
-pub fn draw_help(mut g: terminal.Grid, t: Theme, area: Rect) {
-    let lines = help_lines()
+pub fn draw_help(mut g: terminal.Grid, t: Theme, area: Rect, prefix: str, lines: Vec<(str, str)>) {
     let w: u64 = 60
     let h = lines.len() + 4
     if area.w < w || area.h < h { return }
     let r = Rect { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h }
     terminal.clear_rect(mut g, area_of(r), ink(t.text, t.ground))
     terminal.draw_box(mut g, area_of(r), .Single, ink(t.accent, t.ground))
-    let _ = terminal.put_str(mut g, r.x + 2, r.y, " ctrl-b, then ", bold(t.accent, t.ground))
+    let _ = terminal.put_str(mut g, r.x + 2, r.y, " ${prefix}, then ", bold(t.accent, t.ground))
     for i in 0..lines.len() {
         let y = r.y + 2 + i
-        let _ = terminal.put_str(mut g, r.x + 3, y, lines[i].0, bold(t.accent, t.ground))
-        let _ = terminal.put_str(mut g, r.x + 18, y, lines[i].1, ink(t.text, t.ground))
+        let _ = terminal.put_str_fit(mut g, r.x + 3, y, 18, lines[i].0, bold(t.accent, t.ground), .Right)
+        let _ = terminal.put_str(mut g, r.x + 22, y, lines[i].1, ink(t.text, t.ground))
     }
 }
 
