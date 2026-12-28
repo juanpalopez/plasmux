@@ -47,6 +47,19 @@ priv fn dial(path: str) -> std.os.Fd from {} needs { System } fails { std.sys.Io
     fd
 }
 
+/// Has the server's C library keep every large block apart, so that a mostly empty screen takes up only
+/// the memory it has written to. Blood's runtime leaves this alone when the environment sets it.
+priv fn server_env() -> Option<Vec<str>> needs { std.sys.Env } {
+    if !(std.os.target() is .Linux) || std.sys.Env.var(HEAP_KEY) is .Some(_) { return .None }
+    let vars = std.sys.Env.vars()
+    // A value that is not text cannot be passed on this way, and losing it would be worse.
+    if vars.len() != std.sys.Env.vars_bytes().len() { return .None }
+    let all: Vec<str> = []
+    for (key, value) in vars { all.push("${key}=${value}") }
+    all.push("${HEAP_KEY}=${HEAP_APART}")
+    .Some(all)
+}
+
 /// Starts the server away from this terminal, so that closing it does not reach the session.
 priv fn start_server(session: str) needs { System } fails { std.sys.IoError } {
     let me = std.sys.Process.self_path()?
@@ -55,6 +68,7 @@ priv fn start_server(session: str) needs { System } fails { std.sys.IoError } {
     let cmd = std.sys.command(me)
     cmd.args = ["-s", session.clone(), "server"]
     cmd.cwd = "/"
+    cmd.env = server_env()
     let log: std.sys.Stream = if std.sys.Fs.exists(dir) ?? false {
         .File { path: "${dir}/${session}.log", append: false }
     } else {
