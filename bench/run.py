@@ -240,7 +240,11 @@ class Screen:
         except ProcessLookupError:
             pass
         os.close(self.fd)
-        os.waitpid(self.pid, 0)
+        end = now() + 5
+        while os.waitpid(self.pid, os.WNOHANG)[0] == 0:
+            if now() > end:
+                os.kill(self.pid, signal.SIGKILL)
+            time.sleep(0.01)
 
 
 # Processes
