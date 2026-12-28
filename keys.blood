@@ -23,6 +23,9 @@ pub enum Action {
     Paste
     Resize(Direction)
     Sidebar
+    /// Opens the list that finds a pane.
+    Find
+    NextTheme
     NextBlocked
     Rename
     SwapNext
@@ -109,6 +112,8 @@ pub fn bound(k: KeyIn) -> Action {
         '[' => .Copy,
         ']' => .Paste,
         'b' => .Sidebar,
+        'w' => .Find,
+        'T' => .NextTheme,
         'a' => .NextBlocked,
         ',' => .Rename,
         '}' => .SwapNext,
@@ -135,7 +140,8 @@ pub fn help_lines() -> Vec<(str, str)> {
         ("z", "zoom the pane, and back"),
         ("x  &", "close the pane, close the tab"),
         (",", "rename the tab"),
-        ("b", "show or hide the sidebar"),
+        ("b  T", "sidebar on or off, next theme"),
+        ("w", "find a pane or an agent in a list"),
         ("a", "go to the next agent that needs you"),
         ("[  ]", "copy mode, paste"),
         ("d", "detach and leave everything running"),

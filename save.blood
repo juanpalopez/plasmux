@@ -89,7 +89,7 @@ pub fn restore(mut s: Server) -> bool needs { System, Native } {
         std.sys.Fs.rename(s.state_file, "${s.state_file}.damaged") ?? ()
         return false
     }
-    let area = regions(s.cols, s.rows, sidebar_shown(s), false).panes
+    let area = regions(s.cols, s.rows, sidebar_shown(s)).panes
     for t in saved.tabs {
         let layout = t.layout.clone()
         let active = t.active

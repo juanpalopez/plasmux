@@ -1,0 +1,6 @@
+namespace plasmux
+
+test "HEAD names a branch or a commit" {
+    assert branch_of("ref: refs/heads/feat/x\n") == "feat/x"
+    assert branch_of("d233d3454d9c9017e95bdf353ea93927599f9a6a\n") == "d233d34"
+}

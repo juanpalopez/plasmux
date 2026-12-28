@@ -21,10 +21,24 @@ test "a split leaves one column for the line" {
     let l = Layout.single(1)
     assert l.split(1, .Row, 2)
     let p = l.place(AREA)
-    assert rect_of(p, 1) == Rect { x: 0, y: 0, w: 40, h: 25 }
-    assert rect_of(p, 2) == Rect { x: 41, y: 0, w: 40, h: 25 }
+    assert rect_of(p, 1) == Rect { x: 0, y: 1, w: 40, h: 24 }
+    assert rect_of(p, 2) == Rect { x: 41, y: 1, w: 40, h: 24 }
     assert p.dividers.len() == 1
     assert p.dividers[0].rect.x == 40
+}
+
+test "the lower pane's title is the line between" {
+    let l = Layout.single(1)
+    assert l.split(1, .Column, 2)
+    let p = l.place(AREA)
+    assert rect_of(p, 1) == Rect { x: 0, y: 1, w: 81, h: 12 }
+    assert p.panes[1].title == Rect { x: 0, y: 13, w: 81, h: 1 }
+    assert rect_of(p, 2) == Rect { x: 0, y: 14, w: 81, h: 11 }
+    let d = p.dividers[0]
+    for y in 3..22 {
+        l.drag(d, 0, y)
+        assert l.place(AREA).dividers[0].rect.y == y
+    }
 }
 
 test "removing a pane gives its room to its neighbour" {

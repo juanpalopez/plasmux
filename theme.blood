@@ -1,44 +1,161 @@
-/// Every colour plasmux itself draws with. A new theme is one more `Theme` value here.
+/// Every colour plasmux itself draws with. A new theme is one more row in `themes`.
 namespace plasmux
 
 @derive(Copy, Eq, Show)
 pub struct Theme {
-    /// The status bar, the active pane's border and a working agent.
+    /// Drawn in the user's own terminal colours, with nothing of ours behind the panes.
+    pub plain: bool
+    pub light: bool
+    /// The bottom bar, the active pane's title and dividers, and a working agent.
     pub accent: terminal.Color
     /// Text on the accent colour.
     pub on_accent: terminal.Color
     pub ground: terminal.Color
     pub text: terminal.Color
     pub quiet: terminal.Color
-    /// The ground of the chosen row in the sidebar.
+    /// The ground of the chosen row, and of the titles of panes that are not active.
     pub chosen: terminal.Color
     pub border: terminal.Color
-    /// An agent that needs a person.
+    /// An agent that needs a person. Always a fill, never the colour of text.
     pub alert: terminal.Color
     pub on_alert: terminal.Color
-    pub good: terminal.Color
-    /// The drop: its body, and its lit pane.
-    pub drop: terminal.Color
-    pub drop_lit: terminal.Color
 }
+
+pub struct NamedTheme {
+    pub name: str
+    pub about: str
+    pub theme: Theme
+}
+
+/// A theme as docs/brand/themes.json gives it.
+struct Roles {
+    light: bool
+    ground: u32
+    text: u32
+    muted: u32
+    border: u32
+    accent: u32
+    on_accent: u32
+    alert: u32
+    on_alert: u32
+}
+
+/// How far the chosen row's ground goes from the ground to the border, in hundredths.
+priv const CHOSEN_MIX: u32 = 45
+
+/// The 16 basic colours for a light ground. The ones terminals come with are made for a dark one.
+priv const LIGHT_ANSI: [u32; 16] = [
+    0x24292f, 0xb3162f, 0x2f6b1f, 0x7a5200, 0x0b57a8, 0x7b2f9e, 0x0a6a85, 0x5a6872,
+    0x4c5a64, 0xc4283f, 0x3b7d29, 0x8a5e00, 0x1b6ac0, 0x8d42b0, 0x147a96, 0x10222b,
+]
 
 priv fn hex(rgb: u32) -> terminal.Color { terminal.hex_color(rgb) }
 
-/// The brand's own colours (docs/brand/tokens.json). `quiet`, `chosen` and `good` come from the
-/// brand's terminal mock-up.
-pub fn plasma_theme() -> Theme {
-    Theme {
-        accent: hex(0xf4c54a),
-        on_accent: hex(0x2b0610),
-        ground: hex(0x2b0610),
-        text: hex(0xfff3cc),
-        quiet: hex(0xb08686),
-        chosen: hex(0x4a1620),
-        border: hex(0x7a3340),
-        alert: hex(0xdc1f3a),
-        on_alert: hex(0xfff3cc),
-        good: hex(0x8fc06a),
-        drop: hex(0xdc1f3a),
-        drop_lit: hex(0xf4c54a),
+priv fn mix(a: u32, b: u32, share: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] {
+        let x = (a >> shift) & 255
+        let y = (b >> shift) & 255
+        out = out | (((x * (100 - share) + y * share) / 100) << shift)
     }
+    out
+}
+
+priv fn from_roles(r: Roles) -> Theme {
+    Theme {
+        plain: false,
+        light: r.light,
+        accent: hex(r.accent),
+        on_accent: hex(r.on_accent),
+        ground: hex(r.ground),
+        text: hex(r.text),
+        quiet: hex(r.muted),
+        chosen: hex(mix(r.ground, r.border, CHOSEN_MIX)),
+        border: hex(r.border),
+        alert: hex(r.alert),
+        on_alert: hex(r.on_alert),
+    }
+}
+
+pub fn plasma_theme() -> Theme {
+    from_roles(Roles {
+        light: false, ground: 0x2b0610, text: 0xfff3cc, muted: 0xc2a49b, border: 0x6e2b3c,
+        accent: 0xf4c54a, on_accent: 0x2b0610, alert: 0xdc1f3a, on_alert: 0xffffff,
+    })
+}
+
+priv fn named(name: str, about: str, theme: Theme) -> NamedTheme {
+    NamedTheme { name: name.clone(), about: about.clone(), theme }
+}
+
+/// Every theme, the default first.
+pub fn themes() -> Vec<NamedTheme> {
+    [
+        named("plasma", "yellow on dark wine", plasma_theme()),
+        named("artery", "coral on near black", from_roles(Roles {
+            light: false, ground: 0x1f0407, text: 0xffe8e3, muted: 0xc79a96, border: 0x6a1f28,
+            accent: 0xff6b78, on_accent: 0x1f0407, alert: 0xf4c54a, on_alert: 0x1f0407,
+        })),
+        named("horseshoe", "blue on navy", from_roles(Roles {
+            light: false, ground: 0x06142b, text: 0xddebff, muted: 0x93a8c8, border: 0x25466f,
+            accent: 0x62b5ff, on_accent: 0x06142b, alert: 0xff7a6b, on_alert: 0x06142b,
+        })),
+        named("skink", "green on dark green", from_roles(Roles {
+            light: false, ground: 0x07190d, text: 0xe6f6d6, muted: 0x98b397, border: 0x27522f,
+            accent: 0x9be564, on_accent: 0x07190d, alert: 0xff8a5c, on_alert: 0x07190d,
+        })),
+        named("peanut-worm", "violet on dark purple", from_roles(Roles {
+            light: false, ground: 0x190a2b, text: 0xf2e6ff, muted: 0xb3a0c9, border: 0x4a2c6e,
+            accent: 0xcb98ff, on_accent: 0x190a2b, alert: 0xffb84a, on_alert: 0x190a2b,
+        })),
+        named("icefish", "light, with teal", from_roles(Roles {
+            light: true, ground: 0xf2f7f9, text: 0x10222b, muted: 0x4c626d, border: 0xa9bdc6,
+            accent: 0x0a6a85, on_accent: 0xffffff, alert: 0xb3162f, on_alert: 0xffffff,
+        })),
+        named("terminal", "your terminal's own colours", Theme {
+            plain: true, light: false,
+            accent: .Ansi { idx: 3 }, on_accent: .Ansi { idx: 0 },
+            ground: .Default, text: .Default, quiet: .Ansi { idx: 8 }, chosen: .Default, border: .Ansi { idx: 8 },
+            alert: .Ansi { idx: 1 }, on_alert: .Ansi { idx: 15 },
+        }),
+    ]
+}
+
+pub fn theme_named(name: str) -> Option<Theme> {
+    for t in themes() {
+        if t.name == name { return .Some(t.theme) }
+    }
+    .None
+}
+
+/// The theme after `name`, going round.
+pub fn theme_after(name: str) -> str {
+    let all = themes()
+    for i in 0..all.len() {
+        if all[i].name == name { return all[(i + 1) % all.len()].name.clone() }
+    }
+    all[0].name.clone()
+}
+
+/// The colour a cell gets on this theme's ground, for one of the 16 basic colours.
+pub fn Theme.basic(t: Theme, i: u8) -> terminal.Color {
+    if t.light && i < 16 { hex(LIGHT_ANSI[i.to_u64()]) } else { .Ansi { idx: i } }
+}
+
+priv fn rgb_of(c: terminal.Color) -> Option<vt.Rgb> {
+    if c is .Rgb { r, g, b } { .Some(vt.Rgb { r, g, b }) } else { .None }
+}
+
+/// What a pane answers to a program that asks for its colours, so that it can fit in.
+pub fn Theme.palette(t: Theme) -> vt.Palette {
+    let p = vt.Palette.default_dark()
+    if rgb_of(t.text) is .Some(c) { p.base_fg = c }
+    if rgb_of(t.ground) is .Some(c) { p.base_bg = c }
+    if rgb_of(t.accent) is .Some(c) { p.base_cursor = c }
+    if t.light {
+        for i in 0..16 {
+            if rgb_of(hex(LIGHT_ANSI[i])) is .Some(c) { p.base_ansi[i] = c }
+        }
+    }
+    p
 }

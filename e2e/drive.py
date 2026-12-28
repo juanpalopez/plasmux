@@ -33,8 +33,10 @@ ENV.update(
     SHELL="/bin/sh",
     PS1="$ ",
     TERM="xterm-256color",
+    COLORTERM="truecolor",
     PLASMUX_SOCKET_DIR=HOME + "/run",
     XDG_STATE_HOME=HOME + "/state",
+    XDG_CONFIG_HOME=HOME + "/config",
     # Over SSH plasmux leaves the clipboard of the Mac it runs on alone, and so must a test.
     SSH_CONNECTION="test",
 )
@@ -152,6 +154,31 @@ def main():
     run("kill", str(active()["id"]))
     run("focus", "1")
 
+    os.makedirs(HOME + "/work/.git")
+    with open(HOME + "/work/.git/HEAD", "w") as f:
+        f.write("ref: refs/heads/fix/split-ratio\n")
+    t.seen = b""
+    t.send(f"cd {HOME}/work\r".encode())
+    check("shows the git branch", t.until(lambda: b"split-ratio" in t.seen), t.seen[-800:])
+    run("rename", str(right), "needle")
+    t.send(PREFIX + b"w")
+    check("opens the list of panes", b"Go to" in t.seen, t.seen[-800:])
+    t.send(b"/needle")
+    t.send(b"\r")
+    check("goes to the pane it found", t.until(lambda: active()["id"] == right), panes())
+    run("focus", "1")
+    t.seen = b""
+    code = run("theme", "icefish")[0]
+    t.until(lambda: b"48;2;242;247;249" in t.seen)
+    check("changes the theme of a running session", code == 0 and b"48;2;242;247;249" in t.seen, t.seen[-300:])
+    check("remembers the theme", "* icefish" in run("theme")[1], run("theme"))
+    check("refuses an unknown theme", run("theme", "nope")[0] == 2)
+    t.seen = b""
+    t.send(b"printf '\\033]11;?\\007'; read -r x\r", 0.5)
+    t.send(b"\r")
+    check("tells programs the ground colour", "f2f2/f7f7/f9f9" in screen(1), screen(1))
+    run("theme", "plasma")
+
     code, out, err = run("new", "--down", "--name", "job", "--", "sh", "-c", "echo RE''ADY; sleep 1; exit 7")
     job = out.strip()
     check("new prints the pane", code == 0 and job.isdigit(), (code, out, err))
@@ -195,7 +222,7 @@ def main():
 
     t.size(90, 24)
     os.kill(t.pid, signal.SIGWINCH)
-    check("follows the terminal's size", t.until(lambda: sum(p["cols"] for p in panes() if p["tab"] == 1) == 87), panes())
+    check("follows the terminal's size", t.until(lambda: sum(p["cols"] for p in panes() if p["tab"] == 1) == 89), panes())
 
     before = [(p["tab"], p["cwd"]) for p in panes()]
     server = int(subprocess.run(

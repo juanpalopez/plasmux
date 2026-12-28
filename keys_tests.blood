@@ -62,3 +62,11 @@ test "the prefix keys are tmux's" {
     assert bound(KeyIn { code: 's' }) == .Unbound
     assert bound(KeyIn { code: 'b' }) == .Sidebar
 }
+
+test "each theme is reached by going round" {
+    let name = "plasma"
+    for _ in 0..themes().len() { name = theme_after(name) }
+    assert name == "plasma"
+    assert theme_named("icefish") is .Some(_)
+    assert theme_named("nope") is .None
+}
