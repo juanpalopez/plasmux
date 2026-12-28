@@ -1,6 +1,6 @@
-# plasmux
+<h1 align="center"><img src="docs/brand/readme-banner.svg" alt="plasmux" width="100%"></h1>
 
-**A terminal multiplexer written in [Blood](https://blood-lang.org).**
+<p align="center"><b>A terminal multiplexer written in <a href="https://blood-lang.org">Blood</a>.</b></p>
 
 > [!WARNING]
 > plasmux is at the very start. The program only prints its help and version today. Sessions, windows and panes are not implemented yet.
@@ -35,7 +35,7 @@ blood lint
 
 Blood is pre-alpha and changes without backward compatibility, so `package.blood` pins the compiler version.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) to help out.
+See [CONTRIBUTING.md](CONTRIBUTING.md) to help out. The logo files and colours are in [docs/brand](docs/brand/BRAND.md).
 
 ## License
 
