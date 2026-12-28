@@ -22,7 +22,8 @@ The approach follows [Blood Browser](https://github.com/context-dot-dev/blood-br
 - A sidebar shows which agents are working, blocked or done. One key goes to the one that has waited longest.
 - Commands let scripts and agents open panes, read them, type into them and wait for them.
 - Copy mode with vi keys and search, 10,000 lines of history, and the system clipboard.
-- Tabs, splits and folders come back after a restart. The programs in them do not.
+- Programs keep running if the background server crashes. A new server takes over, with the last 200 lines of each pane's history.
+- Tabs, splits and folders come back after a restart of the computer. The programs in them do not.
 
 Not there yet: remote sessions and packaged releases. The guide has the [known limits](docs/GUIDE.md#known-limits).
 

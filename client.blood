@@ -15,6 +15,9 @@ priv const START_TRIES: u64 = 350
 priv const START_QUICK: u64 = 50
 priv const START_QUICK_MS: i64 = 1
 priv const START_PAUSE_MS: i64 = 10
+/// A session lost this often within this time is left alone.
+priv const LOSSES: u64 = 4
+priv const LOSSES_NS: u64 = 60_000_000_000
 priv const TIMED_OUT: u8 = 124
 
 priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("plasmux: ${text}") }
@@ -61,16 +64,22 @@ priv fn server_env() -> Option<Vec<str>> needs { std.sys.Env } {
 }
 
 /// Starts the server away from this terminal, so that closing it does not reach the session.
-priv fn start_server(session: str) needs { System } fails { std.sys.IoError } {
+priv fn start_server(session: str) needs { System } fails { std.sys.IoError } { start_role(session, ["server"])? }
+
+/// Starts this program again as one of the session's own processes.
+pub fn start_role(session: str, role: Vec<str>) needs { System } fails { std.sys.IoError } {
     let me = std.sys.Process.self_path()?
+    // Linux says this of a program that has been replaced, as an upgrade does. The new one will do.
+    if me.ends_with(" (deleted)") { me = me[0..me.len() - " (deleted)".len()].clone() }
     let dir = state_dir()
     std.sys.Fs.make_dir_all(dir) ?? ()
     let cmd = std.sys.command(me)
-    cmd.args = ["-s", session.clone(), "server"]
+    cmd.args = ["-s", session.clone()]
+    for word in role { cmd.args.push(word.clone()) }
     cmd.cwd = "/"
     cmd.env = server_env()
     let log: std.sys.Stream = if std.sys.Fs.exists(dir) ?? false {
-        .File { path: "${dir}/${session}.log", append: false }
+        .File { path: "${dir}/${session}.log", append: role[0] != "server" || role.len() > 1 || is_held(session) }
     } else {
         .Null
     }
@@ -98,6 +107,16 @@ priv fn dial_or_start(session: str) -> std.os.Fd from {} needs { System } fails 
         if move again is .Some(fd) { return fd }
     }
     fail Refused { why: "the session did not start; ${state_dir()}/${session}.log may say why" }
+}
+
+/// Connects to a session that is running. Its programs may be waiting for a new server, which is
+/// then started.
+priv fn dial_running(session: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError, Refused } {
+    let path = socket_path(session)?
+    let first: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
+    if move first is .Some(fd) { return fd }
+    if !is_held(session) { fail std.sys.io(.NotFound, session) }
+    dial_or_start(session)?
 }
 
 // Attach
@@ -140,21 +159,24 @@ priv fn pass_on(ev: terminal.Event, input: [u8], mut out: std.bytes.Bytes) {
     }
 }
 
+/// What the terminal has said about itself. It is asked only once, so this outlives a server.
+priv struct Heard {
+    caps: terminal.Caps
+    modes: terminal.Modes
+    stream: terminal.InputStream
+}
+
 /// Runs the terminal until the server says goodbye. Returns its last words, or nothing when the
 /// terminal itself went away.
-priv fn run_screen(fd: std.os.Fd, mut h: terminal.Host, cwd: str) -> str needs { Screen } {
+priv fn run_screen(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, cwd: str) -> str needs { Screen } {
     let wake = terminal.WakeChannel.open()
-    let words = screen_loop(fd, mut h, wake, cwd)
+    let words = screen_loop(fd, mut h, mut heard, wake, cwd)
     wake.close()
     words
 }
 
-priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, wake: terminal.WakeChannel, cwd: str) -> str needs { Screen } {
-    let caps = terminal.caps_from_env()
-    let look = look_of(caps)
-    // Pixel positions are of no use to panes, and text keys are easier to pass on as text.
-    let modes = terminal.Modes { kitty: 7 }
-    let stream = terminal.input_stream()
+priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, wake: terminal.WakeChannel, cwd: str) -> str needs { Screen } {
+    let look = look_of(heard.caps)
     let input = std.bytes.Bytes.with_capacity(4096)
     let chunk = std.Vec.filled<u8>(65536, 0)
     let rx = std.bytes.Bytes.new()
@@ -172,7 +194,7 @@ priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, wake: terminal.WakeChan
             if !sent { return "lost" }
             out.clear()
         }
-        let deadline = stream.wait_deadline(0)
+        let deadline = heard.stream.wait_deadline(0)
         let ns: i64 = if deadline == 0 { -1 } else { deadline.saturating_sub(std.perf.now_ns()).to_i64() }
         let bits = wake.wait_host(mut h, raw, ns)
         if bits < 0 { return "" }
@@ -191,7 +213,7 @@ priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, wake: terminal.WakeChan
         }
         if (bits & terminal.WAIT_RESIZE) != 0 {
             let size = h.size()
-            let _ = terminal.note_host_resize(mut stream, size)
+            let _ = terminal.note_host_resize(mut heard.stream, size)
             put_frame(mut out, K_RESIZE, size_body(size.ws_col, size.ws_row).view_of())
         }
         let report = false
@@ -204,21 +226,21 @@ priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, wake: terminal.WakeChan
         let now = std.perf.now_ns()
         loop {
             let ev = if report {
-                terminal.decode_host_report(mut stream, input.view_of(), now)
+                terminal.decode_host_report(mut heard.stream, input.view_of(), now)
             } else {
-                terminal.decode(mut stream, input.view_of(), now)
+                terminal.decode(mut heard.stream, input.view_of(), now)
             }
             if ev is .None { break }
             if ev is .Resize { cols, rows, .. } {
                 if report { put_frame(mut out, K_RESIZE, size_body(cols.to_u16(), rows.to_u16()).view_of()) }
             }
-            let _ = caps.apply_decoded(stream.cursor, ev, input.view_of())
-            if !(ev is .Mode { mode: 1016, .. }) { modes.hear(ev, stream.cursor.form) }
+            let _ = heard.caps.apply_decoded(heard.stream.cursor, ev, input.view_of())
+            if !(ev is .Mode { mode: 1016, .. }) { heard.modes.hear(ev, heard.stream.cursor.form) }
             pass_on(ev, input.view_of(), mut out)
         }
-        terminal.compact_input(mut stream, mut input)
-        if !h.apply(mut modes) { return "" }
-        let now_look = look_of(caps)
+        terminal.compact_input(mut heard.stream, mut input)
+        if !h.apply(mut heard.modes) { return "" }
+        let now_look = look_of(heard.caps)
         if now_look != look {
             look = now_look
             let body = std.bytes.Bytes.new()
@@ -281,9 +303,33 @@ pub fn attach_here(session: str, here: Inside) -> u8 needs { Screen } {
         say("this terminal cannot be used")
         return 1
     }
-    let words = run_screen(fd, mut h, here.cwd)
-    let _ = h.close()
+    let heard = Heard {
+        caps: terminal.caps_from_env(),
+        // Pixel positions are of no use to panes, and text keys are easier to pass on as text.
+        modes: terminal.Modes { kitty: 7 },
+        stream: terminal.input_stream(),
+    }
+    let words = run_screen(fd, mut h, mut heard, here.cwd)
     std.sys.Net.close_quiet(move fd)
+    let losses: Vec<u64> = []
+    while words == "lost" {
+        // The programs are still there, and so is a new server in a moment.
+        losses.push(std.perf.now_ns())
+        if losses.len() > LOSSES { losses.drop_front(1) }
+        if losses.len() == LOSSES && losses[LOSSES - 1] - losses[0] < LOSSES_NS { break }
+        if !is_held(session) { break }
+        let again: Option<std.os.Fd> = try { .Some(dial_or_start(session)?) } catch { Refused { .. } | std.sys.IoError { .. } => .None }
+        match move again {
+            .None => break,
+            .Some(next) => {
+                // The new server draws on an empty screen.
+                let _ = h.write("\x1b[0m\x1b[2J")
+                words = run_screen(next, mut h, mut heard, here.cwd)
+                std.sys.Net.close_quiet(move next)
+            }
+        }
+    }
+    let _ = h.close()
     match words {
         "" => 1,
         "detached" => { std.sys.Stdio.eprintln("[detached from ${session}; run plasmux to come back]"); 0 }
@@ -333,7 +379,7 @@ struct Unanswered {
 /// Runs one request against a session. Only `new` may start the session.
 priv fn request(session: str, r: Request, limit_ns: u64) -> Reply needs { System } fails { Unanswered } {
     let fd = try {
-        if r.cmd == "new" { dial_or_start(session)? } else { dial(socket_path(session)?)? }
+        if r.cmd == "new" { dial_or_start(session)? } else { dial_running(session)? }
     } catch {
         Refused { why } => fail Unanswered { why, code: 1 },
         std.sys.IoError { .. } => fail Unanswered { why: "no session '${session}' is running", code: 1 },
@@ -400,7 +446,7 @@ pub fn run_status(session: str, r: Request, json: bool) -> u8 needs { System } f
 
 /// Sends a request to a session that may not be there.
 priv fn tell(session: str, r: Request) needs { System } {
-    let fd = try { dial(socket_path(session)?)? } catch {
+    let fd = try { dial_running(session)? } catch {
         Refused { .. } => return,
         std.sys.IoError { .. } => return,
     }
@@ -551,12 +597,18 @@ priv fn edit_hooks(agent: Agent, path: str, add: bool) needs { System } fails { 
 
 // Server
 
-pub fn run_server(session: str) -> u8 needs { System, Native } fails { std.sys.IoError } {
+pub fn run_server(session: str, again: bool) -> u8 needs { System, Native } fails { std.sys.IoError } {
     let dir = try { socket_dir()? } catch { Refused { why } => { say(why); return 1 } }
     let path = "${dir}/${session}.sock"
     // Held for as long as this server lives, so that a session never has two.
     let lock = std.sys.Fs.open("${dir}/${session}.lock", .ReadWriteCreate)?
-    let alone = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
+    let alone = false
+    // The server before this one may not be quite gone.
+    for _ in 0..(if again { 100u64 } else { 1u64 }) {
+        alone = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
+        if alone || !again { break }
+        std.time.sleep(std.time.millis(START_PAUSE_MS))
+    }
     let code: u8 = if alone {
         try { serve_at(session, path)?; 0 } catch {
             std.sys.IoError { kind, .. } => { say("the server failed: ${kind}"); 1 }
@@ -581,10 +633,26 @@ priv fn serve_at(session: str, path: str) needs { System, Native } fails { std.s
         for w in wrong { say("keys: ${w}") }
         s.note = "some keys in your file were not understood; 'plasmux keys load' says which"
     }
+    let back: Vec<Returned> = []
+    match take_back(session, mut back) {
+        .Nothing => (),
+        .All { link } => s.hold = link,
+        .NoAnswer => {
+            // Going on would start new programs and give up the ones it holds.
+            std.sys.Stdio.eprintln("plasmux: the process that holds this session's programs does not answer")
+            std.os.exit(1)
+        }
+    }
+    if back.len() > 0 { let _ = resume(mut s, move back) }
     let ran: Result<(), std.sys.IoError> = try { serve(mut s, listener, my_uid())?; .Ok(()) } catch { e => .Err(e) }
     std.sys.Fs.remove(path) ?? ()
     if s.ended {
         std.sys.Fs.remove(s.state_file) ?? ()
+    }
+    if ran is .Err(_) && !s.hold.gone && !s.panes.is_empty() {
+        // The programs are safe with the holder, which will start another server.
+        std.sys.Stdio.eprintln("plasmux: the server failed and leaves its programs to the next one")
+        std.os.exit(1)
     }
     shut_down(move s)
     std.sys.Net.close_quiet(std.os.from_raw(listener))
