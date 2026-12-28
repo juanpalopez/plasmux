@@ -125,6 +125,27 @@ th,td{text-align:left;padding:9px 0;border-top:2px solid var(--clot);vertical-al
 td{font-weight:700;padding-left:14px;text-align:right}
 caption{text-align:left;padding-bottom:16px}
 
+/* results: one scale per test, bars start at zero */
+.speed{background:var(--clot);color:var(--serum);padding:clamp(48px,6vw,96px) var(--gut)}
+.speed :focus-visible{outline-color:var(--plasma)}
+.speed h2{font-size:clamp(48px,6vw,96px);margin-bottom:20px}
+.graphs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:48px clamp(24px,2.6vw,44px);margin:44px 0 48px}
+.graphs h3{border-bottom:2px solid var(--plasma);padding-bottom:8px;margin-bottom:18px;font-size:17px}
+.graphs .wide{grid-column:span 3}.graphs .all{grid-column:1/-1}
+.graphs>div>div{display:grid;gap:32px clamp(24px,2.6vw,44px)}
+.graphs .wide>div{grid-template-columns:repeat(3,minmax(0,1fr))}.graphs .all>div{grid-template-columns:repeat(4,minmax(0,1fr))}
+.graphs table{font-size:13px;line-height:1.4;align-self:start}
+.graphs caption{padding-bottom:10px;min-height:7.2em;color:#C2A49B}
+.graphs caption b{display:block;font-size:15px;color:var(--serum);margin-bottom:4px}
+.graphs th,.graphs td{border:0;padding:4px 0;vertical-align:middle;font-weight:400}
+.graphs th{width:5.6em}.graphs td:last-child{width:4.2em}
+.graphs i{display:block;height:14px;min-width:2px;background:#9A6B72;border-radius:0 3px 3px 0}
+.graphs i[style="width:0.0%"]{min-width:0}
+.graphs .us i{background:var(--plasma)}.graphs .us th,.graphs .us td{font-weight:700;color:var(--plasma)}
+.how{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px clamp(28px,5vw,88px)}
+.how p+p,.how p+.code,.how .code+p{margin-top:12px}
+.how .code{background:#1A0309}
+
 /* build */
 .build{background:var(--serum);padding:clamp(48px,6vw,96px) var(--gut);display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,2fr);gap:clamp(28px,5vw,88px)}
 .build h2{font-size:clamp(48px,6vw,96px);margin-bottom:20px}
@@ -144,9 +165,11 @@ footer li a{display:inline-block;padding:8px 0}
 footer :focus-visible{outline-color:var(--plasma)}
 footer>div{flex:1 1 300px}
 
+@media(max-width:1100px){.graphs{grid-template-columns:minmax(0,1fr)}.graphs .wide{grid-column:auto}.graphs .wide>div,.graphs .all>div,.graphs>div>div{grid-template-columns:repeat(2,minmax(0,1fr))}.graphs caption{min-height:0}}
 @media(max-width:1000px){.under,.build{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){
-.tiles{grid-template-columns:minmax(0,1fr)}
+.tiles,.how,.graphs .wide>div,.graphs .all>div,.graphs>div>div{grid-template-columns:minmax(0,1fr)}
+.bar a.top1{display:none}
 .pv{margin:0 calc(-1*var(--gut));font-size:calc(1.5*(100vw - 6px)/100);border-width:3px 0}
 .themes{grid-template-columns:repeat(3,minmax(0,1fr))}
 .bar{font-size:13px}.bar .name{margin-right:6px}.chip{display:none}
@@ -163,7 +186,7 @@ i{font-style:normal}
 <a class="skip" href="#today">Skip to what works today</a>
 <nav class="bar" aria-label="Page">
 <a class="name" href="#top"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg>plasmux</a>
-<a href="#preview">1 preview</a><a href="#today">2 today</a><a href="#build">3 build</a><a href="https://github.com/juanpalopez/plasmux">GitHub</a>
+<a class="top1" href="#preview">1 preview</a><a href="#today">2 today</a><a href="#results">3 results</a><a href="#build">4 build</a><a href="https://github.com/juanpalopez/plasmux">GitHub</a>
 <span class="chip">pre-alpha</span>
 </nav>
 
@@ -239,15 +262,15 @@ nothing to commit
 <!-- UPDATE: ledger -->
 <h2>What works today</h2>
 <h3>Working</h3>
-<ul class="led ok"><li>Tabs and split panes, with tmux’s keys and the mouse</li><li>Sessions that keep running after you detach</li><li>A sidebar with your agents, the ones that need you first</li><li>One key to the agent that has waited longest, and a searchable list of every pane</li><li>These six themes, and one that keeps your terminal’s own colours</li><li>One pane at a time on narrow screens</li><li>Commands that let scripts and agents open, read and type into panes</li><li>Copy mode with search, and 10,000 lines of history</li></ul>
+<ul class="led ok"><li>Tabs and split panes, with tmux’s keys and the mouse</li><li>Sessions that keep running after you detach, and programs that survive a crash of the plasmux server</li><li>A sidebar with your agents, the ones that need you first</li><li>One key to the agent that has waited longest, and a searchable list of every pane</li><li>These six themes, and one that keeps your terminal’s own colours</li><li>One pane at a time on narrow screens</li><li>Commands that let scripts and agents open, read and type into panes</li><li>Copy mode with search, and 10,000 lines of history</li><li>Keys you can change in a file</li></ul>
 <h3>Not yet</h3>
-<ul class="led"><li>A config file</li><li>Remote sessions</li><li>Release downloads</li></ul>
+<ul class="led"><li>Remote sessions</li><li>Release downloads</li></ul>
 <!-- /UPDATE -->
-<p>plasmux is young and has had little use outside its own tests, so expect rough edges. <a href="https://github.com/juanpalopez/plasmux/milestones">Follow the milestones</a></p>
+<p>plasmux is young and has had little use outside its own tests, so expect rough edges. <a href="https://github.com/juanpalopez/plasmux/milestones">Follow the milestones</a> or <a href="https://github.com/juanpalopez/plasmux/blob/main/docs/GUIDE.md">read the guide</a>.</p>
 </section>
 <section class="tile">
 <h2>Targets for 0.1</h2>
-<table><caption>These are goals. Results will be published with the commands to repeat them.</caption>
+<table><caption>These are goals for the first release. <a href="#results">The results</a> show where plasmux is now.</caption>
 <tr><th scope="row">Program size</th><td>3 MB or less</td></tr>
 <tr><th scope="row">Memory, one idle pane</th><td>8 MB or less</td></tr>
 <tr><th scope="row">Added typing delay</th><td>under 5 ms</td></tr>
@@ -258,6 +281,34 @@ nothing to commit
 <p>Blood is a new language with memory safety and no garbage collector. plasmux follows <a href="https://github.com/context-dot-dev/blood-browser">Blood Browser</a>: write it from scratch, ship one file, and measure it in public.</p>
 </section>
 </div>
+
+<!-- UPDATE: benchmark, from bench/RESULTS.md -->
+<section class="speed" id="results">
+<h2>Measured, losses included</h2>
+<p>plasmux against three other terminal multiplexers, with the same shell, the same text and the same screen size.</p>
+<div class="graphs">
+<div class="wide"><h3>Ahead of all three</h3><div>
+<table data-row="Same beside a busy pane, median ms"><caption><b>Typing beside a busy pane</b>Milliseconds from key to screen. Lower is better.</caption><tr class=us><th scope="row">plasmux</th><td><i style="width:3.7%"></i></td><td>1.04</td></tr><tr><th scope="row">tmux</th><td><i style="width:6.8%"></i></td><td>1.93</td></tr><tr><th scope="row">Herdr</th><td><i style="width:11.1%"></i></td><td>3.15</td></tr><tr><th scope="row">Zellij</th><td><i style="width:100.0%"></i></td><td>28.30</td></tr></table>
+<table data-row="Recorded agent session, MB/s"><caption><b>Replaying an agent session</b>Megabytes per second. Higher is better.</caption><tr class=us><th scope="row">plasmux</th><td><i style="width:100.0%"></i></td><td>99</td></tr><tr><th scope="row">tmux</th><td><i style="width:19.2%"></i></td><td>19</td></tr><tr><th scope="row">Herdr</th><td><i style="width:47.5%"></i></td><td>47</td></tr><tr><th scope="row">Zellij</th><td><i style="width:3.0%"></i></td><td>3</td></tr></table>
+<table data-row="The same after 8 quiet seconds, MB"><caption><b>Memory after 10,000 lines</b>Megabytes in the server, 8 quiet seconds later. Lower is better.</caption><tr class=us><th scope="row">plasmux</th><td><i style="width:7.0%"></i></td><td>3.1</td></tr><tr><th scope="row">tmux</th><td><i style="width:54.7%"></i></td><td>24.3</td></tr><tr><th scope="row">Herdr</th><td><i style="width:36.9%"></i></td><td>16.4</td></tr><tr><th scope="row">Zellij</th><td><i style="width:100.0%"></i></td><td>44.4</td></tr></table>
+</div></div>
+<div><h3>Level with tmux</h3><div>
+<table data-row="Idle, wakeups per second"><caption><b>Doing nothing</b>Times per second it wakes the processor. Lower is better.</caption><tr class=us><th scope="row">plasmux</th><td><i style="width:0.0%"></i></td><td>0.0</td></tr><tr><th scope="row">tmux</th><td><i style="width:0.0%"></i></td><td>0.0</td></tr><tr><th scope="row">Herdr</th><td><i style="width:100.0%"></i></td><td>59.6</td></tr><tr><th scope="row">Zellij</th><td><i style="width:38.6%"></i></td><td>23.0</td></tr></table>
+</div></div>
+<div class="all"><h3>Behind tmux</h3><div>
+<table data-row="Key to screen, median ms"><caption><b>Typing on a quiet screen</b>Milliseconds from key to screen. Lower is better.</caption><tr class=us><th scope="row">plasmux</th><td><i style="width:51.1%"></i></td><td>0.89</td></tr><tr><th scope="row">tmux</th><td><i style="width:36.8%"></i></td><td>0.64</td></tr><tr><th scope="row">Herdr</th><td><i style="width:93.7%"></i></td><td>1.63</td></tr><tr><th scope="row">Zellij</th><td><i style="width:100.0%"></i></td><td>1.74</td></tr></table>
+<table data-row="Same beside a busy pane, 99th percentile ms"><caption><b>Slowest 1% of keys, busy pane</b>Milliseconds from key to screen. Lower is better.</caption><tr class=us><th scope="row">plasmux</th><td><i style="width:9.4%"></i></td><td>4.55</td></tr><tr><th scope="row">tmux</th><td><i style="width:6.8%"></i></td><td>3.31</td></tr><tr><th scope="row">Herdr</th><td><i style="width:19.0%"></i></td><td>9.21</td></tr><tr><th scope="row">Zellij</th><td><i style="width:100.0%"></i></td><td>48.47</td></tr></table>
+<table data-row="Server memory, 100 tabs, MB"><caption><b>Memory with 100 tabs</b>Megabytes in the server. Lower is better.</caption><tr class=us><th scope="row">plasmux</th><td><i style="width:7.0%"></i></td><td>4.4</td></tr><tr><th scope="row">tmux</th><td><i style="width:4.8%"></i></td><td>3.0</td></tr><tr><th scope="row">Herdr</th><td><i style="width:33.8%"></i></td><td>21.3</td></tr><tr><th scope="row">Zellij</th><td><i style="width:100.0%"></i></td><td>63.1</td></tr></table>
+<table data-row="Program file, MB"><caption><b>Program file</b>Megabytes, without the system libraries tmux needs. Lower is better.</caption><tr class=us><th scope="row">plasmux</th><td><i style="width:2.1%"></i></td><td>1.8</td></tr><tr><th scope="row">tmux</th><td><i style="width:1.3%"></i></td><td>1.1</td></tr><tr><th scope="row">Herdr</th><td><i style="width:36.0%"></i></td><td>30.3</td></tr><tr><th scope="row">Zellij</th><td><i style="width:100.0%"></i></td><td>84.1</td></tr></table>
+</div></div>
+</div>
+<div class="how"><div><p>Start-up time and memory with one pane are too close to tmux’s to call. The numbers say nothing about features: Herdr and Zellij do things that plasmux does not.</p>
+<p>Each number is the median of 10 rounds on 28 December 2026, on a virtual machine with 4 cores of an Intel Xeon at 2.10 GHz and Linux x64. Your times will differ, and laptops, Macs and arm64 have not been measured.</p></div>
+<div><p>plasmux 0.0.1 at commit 1631d16, tmux 3.4, Herdr 0.9.5 and Zellij 0.46.2. Run it yourself:</p>
+<div class="code"><pre class="wrap">python3 bench/run.py plasmux=out/plasmux tmux=tmux herdr=PATH zellij=PATH --rounds 5</pre><button type="button" data-copy hidden>Copy</button></div>
+<p><a href="https://github.com/juanpalopez/plasmux/blob/main/bench/RESULTS.md">All results</a> and <a href="https://github.com/juanpalopez/plasmux/blob/main/bench/README.md">how each is measured</a></p></div></div>
+</section>
+<!-- /UPDATE -->
 
 <div class="build" id="build">
 <div><h2>Build from source</h2>
@@ -272,14 +323,14 @@ nothing to commit
 cd plasmux
 blood pkg fetch
 mkdir -p out
-blood build -o out/plasmux --release
+blood build -o out/plasmux --release --opt z
 ./out/plasmux</pre><button type="button" data-copy hidden>Copy</button></div></section>
 </div></div>
 </main>
 
 <footer><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><div><ul>
 <li><a href="https://github.com/juanpalopez/plasmux">GitHub</a></li><li><a href="https://github.com/juanpalopez/plasmux/issues">Report a bug</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/CONTRIBUTING.md">Contribute</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/docs/brand/BRAND.md">Brand files</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/LICENSE">MIT license</a></li></ul>
-<p>This page is about 52 KB, fonts included, with no framework and no tracking. Fonts: Bricolage Grotesque and Martian Mono, under the <a href="site/fonts/OFL-Martian-Mono.txt">Open Font License</a>.</p></div></footer>
+<p>This page is about 60 KB, fonts included, with no framework and no tracking. Fonts: Bricolage Grotesque and Martian Mono, under the <a href="site/fonts/OFL-Martian-Mono.txt">Open Font License</a>.</p></div></footer>
 
 <script>
 (() => {

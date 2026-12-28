@@ -3,9 +3,9 @@ name: homepage
 on:
   push:
     branches: [main]
-    paths: ["docs/**", "tools/homepage/**", ".github/workflows/homepage.yml"]
+    paths: ["docs/**", "bench/RESULTS.md", "tools/homepage/**", ".github/workflows/homepage.yml"]
   pull_request:
-    paths: ["docs/**", "tools/homepage/**", ".github/workflows/homepage.yml"]
+    paths: ["docs/**", "bench/RESULTS.md", "tools/homepage/**", ".github/workflows/homepage.yml"]
 
 permissions:
   contents: read
