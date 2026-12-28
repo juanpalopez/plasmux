@@ -39,6 +39,7 @@ Press the prefix, `ctrl-b`, and then one of these. They are tmux's keys where tm
 | `w` | find a pane or an agent in a list |
 | `a` | go to the agent that has waited for you the longest |
 | `b` | sidebar on or off |
+| `+`, `_` | wider or narrower sidebar |
 | `T` | next theme |
 | `d` | leave, with everything still running |
 | `?` | show the keys |
@@ -51,7 +52,7 @@ To change keys, see [Settings](#settings).
 ## Mouse
 
 - Click a pane, a tab, or an agent in the sidebar to go there.
-- Drag the line between two panes to resize them.
+- Drag the line between two panes to resize them, or the line beside the sidebar.
 - Drag over text, or double-click a word, to copy it.
 - The wheel scrolls back through history.
 
