@@ -227,7 +227,9 @@ def main():
     os.kill(t.pid, signal.SIGWINCH)
     check("follows the terminal's size", t.until(lambda: sum(p["cols"] for p in panes() if p["tab"] == 1) == 89), panes())
 
-    before = [(p["tab"], p["cwd"]) for p in panes()]
+    # Resolved, because /tmp is a link on a Mac and a program may report it by either name.
+    places = lambda: [(p["tab"], os.path.realpath(p["cwd"])) for p in panes()]
+    before = places()
     server = int(subprocess.run(
         ["ps", "-o", "ppid=", "-p", str(panes()[0]["pid"])], capture_output=True, text=True
     ).stdout)
@@ -238,8 +240,7 @@ def main():
     check("a command brings the layout back too", len(panes()) == len(before) + 1, panes())
     run("kill", str(max(p["id"] for p in panes())))
     t = Terminal(90, 24)
-    back = lambda: [(p["tab"], p["cwd"]) for p in panes()] == before
-    check("brings the layout back", t.until(back), panes())
+    check("brings the layout back", t.until(lambda: places() == before), (before, panes()))
 
     for junk in (b"\xff" * 64, b"\x02\0\0\0\x02x", b"\0\0\0\0", b"\x03\0\0\0\x07{}", b"\x05\0\0\0\x01\x63\0\0\0", b"\x10\0\0\0\x01"):
         c = socket.socket(socket.AF_UNIX)
