@@ -110,6 +110,30 @@ def screen(pane, lines=None):
     return run("read", str(pane), *(["--lines", str(lines)] if lines else []))[1]
 
 
+# Draws on the other screen, again whenever its size changes, and answers one key.
+FULL = (
+    "stty raw -echo; printf '\\033[?1049h'; draw() { printf '\\033[2J\\033[Hdrawn'; }; draw; trap draw WINCH; "
+    "while :; do k=$(dd bs=1 count=1 2>/dev/null); [ \"$k\" = q ] && printf ' heard'; done"
+)
+
+
+def role_pid(role):
+    """The process of this test's own binary that plays `role`, or None."""
+    out = subprocess.run(["ps", "-axo", "pid=,stat=,args="], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        pid, stat, args = line.split(None, 2)
+        if args.startswith(f"{BINARY} -s main {role}") and not stat.startswith("Z"):
+            return int(pid)
+
+
+def server_pid():
+    return role_pid("server")
+
+
+def holder_pid():
+    return role_pid("holder")
+
+
 def copied(raw):
     found = re.findall(rb"\x1b\]52;c;([^\x07\x1b]*)", raw)
     return base64.b64decode(found[-1]).decode() if found else None
@@ -230,12 +254,53 @@ def main():
     # Resolved, because /tmp is a link on a Mac and a program may report it by either name.
     places = lambda: [(p["tab"], os.path.realpath(p["cwd"])) for p in panes()]
     before = places()
-    server = int(subprocess.run(
-        ["ps", "-o", "ppid=", "-p", str(panes()[0]["pid"])], capture_output=True, text=True
-    ).stdout)
-    time.sleep(0.3)
+    ids = [(p["id"], p["pid"]) for p in panes()]
+    run("send", "1", "kept=safe", "--enter")
+    full = run("new", "--tab", "--", "sh", "-c", FULL)[1].strip()
+    run("wait", full, "--text", "drawn", "--timeout", "5")
+    run("status", "blocked", "-m", "need a key", env=inside)
+    run("focus", "1")
+    time.sleep(1)
+    t.seen = b""
+    os.kill(server_pid(), signal.SIGKILL)
+    check("programs outlive the server", t.until(lambda: [(p["id"], p["pid"]) for p in panes()][:len(ids)] == ids), (ids, panes()))
+    check("the layout is as it was", places()[:len(before)] == before, (before, places()))
+    state = next(p for p in panes() if p["id"] == right)
+    check("agents keep their state", (state["state"], state["message"]) == ("blocked", "need a key"), state)
+    check("the screen comes back", "en1d" in screen(1, 200) or "pasted" in screen(1), screen(1, 200))
+    check("the window comes back by itself", t.until(lambda: b"\x1b[2J" in t.seen and len(t.seen) > 500), t.seen[-300:])
+    t.send(b"echo $kept$((40+2))\r")
+    check("a shell keeps its variables", t.until(lambda: "safe42" in screen(1)), screen(1))
+    check("a full-screen program draws itself again", t.until(lambda: screen(int(full)).count("drawn") == 1), screen(int(full)))
+    run("send", full, "q")
+    check("and hears its keys", t.until(lambda: "heard" in screen(int(full))), screen(int(full)))
+    run("kill", full)
+    check("a program that came back can be closed", run("wait", full, "--exit", "--timeout", "5")[0] == 255 and len(panes()) == len(before), panes())
+
+    os.kill(holder_pid(), signal.SIGKILL)
+    check("the server replaces a lost holder", t.until(lambda: holder_pid() is not None), "")
+    time.sleep(0.8)
+    os.kill(server_pid(), signal.SIGKILL)
+    check("and programs are safe with the new one", t.until(lambda: [(p["id"], p["pid"]) for p in panes()] == ids), (ids, panes()))
+    # Nobody is attached or asking, so only the holder can have started the next server.
+    t.send(PREFIX + b"d", 0.5)
+    os.kill(server_pid(), signal.SIGKILL)
+    time.sleep(1.5)
+    check("a server comes back without being asked", server_pid() is not None, "")
+    os.kill(server_pid(), signal.SIGKILL)
+    time.sleep(1)
+    check("a server that keeps failing is left alone", server_pid() is None, server_pid())
+    t = Terminal(90, 24)
+    check("until a person comes back", t.until(lambda: [(p["id"], p["pid"]) for p in panes()] == ids), (ids, panes()))
+
+    t.until(lambda: b"for keys" in t.seen)
+    # The server is held still, or it would replace the holder.
+    server = server_pid()
+    os.kill(server, signal.SIGSTOP)
+    os.kill(holder_pid(), signal.SIGKILL)
+    t.until(lambda: holder_pid() is None)
     os.kill(server, signal.SIGKILL)
-    check("says when the server dies", t.until(lambda: b"unexpectedly" in t.seen), t.seen[-300:])
+    check("says when all of it dies", t.until(lambda: b"unexpectedly" in t.seen), t.seen[-300:])
     run("new", "--right", "--", "sleep", "60")
     check("a command brings the layout back too", len(panes()) == len(before) + 1, panes())
     run("kill", str(max(p["id"] for p in panes())))
@@ -256,7 +321,7 @@ def main():
 
     run("stop")
     check("stop ends the session", t.until(lambda: b"session main ended" in t.seen), t.seen[-300:])
-    check("nothing is left running", run("list")[0] == 1)
+    check("nothing is left running", run("list")[0] == 1 and t.until(lambda: role_pid("holder") is None and role_pid("server") is None))
 
 
 try:

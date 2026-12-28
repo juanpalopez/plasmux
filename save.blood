@@ -124,6 +124,47 @@ pub fn restore(mut s: Server) -> bool needs { System, Native } {
     true
 }
 
+/// Puts panes that outlived their server back where they were, under the numbers they had. Returns
+/// false when none is still running.
+pub fn resume(mut s: Server, move back: Vec<Returned>) -> bool needs { System, Native } {
+    for r in back {
+        if r.note.all_cols > 0 && r.note.all_rows > 0 {
+            s.cols = std.num.clamp<u64>(r.note.all_cols, 1, 1000)
+            s.rows = std.num.clamp<u64>(r.note.all_rows, 1, 1000)
+        }
+    }
+    let homeless: Vec<u64> = []
+    for r in move back {
+        let id = r.pane
+        if adopt_pane(mut s, move r) { homeless.push(id) } else { link_put(mut s.hold, H_FREE, id, []) }
+    }
+    if s.panes.is_empty() { return false }
+    let saved = read_saved(std.sys.Fs.read_text(s.state_file) ?? "")
+    if saved is .Some(old) {
+        for t in old.tabs {
+            let layout = t.layout.clone()
+            let left = false
+            for id in t.layout.panes() {
+                if pane_index(s, id) is .Some(_) { left = true } else { let _ = layout.remove(id) }
+            }
+            if !left { continue }
+            homeless.retain(|id| !holds(t.layout, id))
+            let active = if holds(layout, t.active) { t.active } else { layout.panes()[0] }
+            s.tabs.push(Tab { id: s.next_tab, name: plain_label(t.name, 40), layout, active, last: 0, zoomed: false })
+            s.next_tab += 1
+        }
+        s.current = std.num.min<u64>(old.current, s.tabs.len().saturating_sub(1))
+    }
+    // Opened just before the end, so the layout does not know them yet.
+    for id in homeless {
+        s.tabs.push(Tab { id: s.next_tab, name: "", layout: Layout.single(id), active: id, last: 0, zoomed: false })
+        s.next_tab += 1
+    }
+    s.unsaved = true
+    if s.settle_at == 0 { arrange(mut s) }
+    true
+}
+
 /// Starts a shell in `cwd`, or at home when that directory cannot be entered any more.
 priv fn reopen(mut s: Server, cwd: str, rows: u64, cols: u64) -> u64 needs { System, Native } {
     try { open_pane(mut s, [], cwd, rows, cols)? } catch {

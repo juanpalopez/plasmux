@@ -17,6 +17,7 @@ pub bundle System = {
 /// What the server alone also needs, to start programs and to hear when they end.
 pub bundle Native = {
     Posix,
+    Handoff,
     std.os.KqueueSys,
     pty.PtySys,
 }

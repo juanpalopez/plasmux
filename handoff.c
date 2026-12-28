@@ -1,5 +1,5 @@
-/* Passes one open descriptor to another process over a Unix socket (Linux and macOS).
- * C, because `struct msghdr` and `struct cmsghdr` have a different layout on each system and hold
+/* Passes an open terminal to another process over a Unix socket, and works on a terminal that came
+ * that way, which the `pty` package cannot take in (Linux and macOS). C, because `struct msghdr` and `struct cmsghdr` have a different layout on each system and hold
  * pointers, which only the system headers get right. */
 #if defined(__linux__) && !defined(_GNU_SOURCE)
 #define _GNU_SOURCE
@@ -10,10 +10,13 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
+#include <termios.h>
 #include <unistd.h>
 
 #ifndef MSG_NOSIGNAL
@@ -95,4 +98,29 @@ int64_t plasmux_recv_fd(int32_t sock, uint8_t *data, size_t len, int32_t *out_fd
         }
     }
     return n;
+}
+
+/* 1 when `pid` leads the session that the terminal belongs to. The foreground group is asked for,
+ * because macOS does not tell the session of a terminal from this side of it. */
+int32_t plasmux_leads(int32_t fd, int32_t pid) {
+    if (pid <= 1 || getsid(pid) != pid) return 0;
+    pid_t front = tcgetpgrp(fd);
+    if (front <= 0) return 0;
+    pid_t sid = getsid(front);
+    /* The first process of the group in front may have ended before the rest of it. */
+    if (sid < 0) return errno == ESRCH;
+    return sid == pid;
+}
+
+int32_t plasmux_resize(int32_t fd, uint32_t rows, uint32_t cols) {
+    struct winsize ws;
+    memset(&ws, 0, sizeof(ws));
+    ws.ws_row = (unsigned short)rows;
+    ws.ws_col = (unsigned short)cols;
+    return ioctl(fd, TIOCSWINSZ, &ws);
+}
+
+int32_t plasmux_signal(int32_t pid, int32_t sig) {
+    if (pid <= 1) return -1;
+    return kill(-pid, sig);
 }

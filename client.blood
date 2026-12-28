@@ -12,6 +12,9 @@ bundle Screen = {
 
 priv const START_TRIES: u64 = 300
 priv const START_PAUSE_MS: i64 = 10
+/// A session lost this often within this time is left alone.
+priv const LOSSES: u64 = 4
+priv const LOSSES_NS: u64 = 60_000_000_000
 priv const TIMED_OUT: u8 = 124
 
 priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("plasmux: ${text}") }
@@ -33,15 +36,19 @@ priv fn dial(path: str) -> std.os.Fd from {} needs { System } fails { std.sys.Io
 }
 
 /// Starts the server away from this terminal, so that closing it does not reach the session.
-priv fn start_server(session: str) needs { System } fails { std.sys.IoError } {
+priv fn start_server(session: str) needs { System } fails { std.sys.IoError } { start_role(session, ["server"])? }
+
+/// Starts this program again as one of the session's own processes.
+pub fn start_role(session: str, role: Vec<str>) needs { System } fails { std.sys.IoError } {
     let me = std.sys.Process.self_path()?
     let dir = state_dir()
     std.sys.Fs.make_dir_all(dir) ?? ()
     let cmd = std.sys.command(me)
-    cmd.args = ["-s", session.clone(), "server"]
+    cmd.args = ["-s", session.clone()]
+    for word in role { cmd.args.push(word.clone()) }
     cmd.cwd = "/"
     let log: std.sys.Stream = if std.sys.Fs.exists(dir) ?? false {
-        .File { path: "${dir}/${session}.log", append: false }
+        .File { path: "${dir}/${session}.log", append: role[0] != "server" || role.len() > 1 }
     } else {
         .Null
     }
@@ -253,8 +260,26 @@ pub fn attach_here(session: str, here: Inside) -> u8 needs { Screen } {
         return 1
     }
     let words = run_screen(fd, mut h, here.cwd)
-    let _ = h.close()
     std.sys.Net.close_quiet(move fd)
+    let losses: Vec<u64> = []
+    while words == "lost" {
+        // The programs are still there, and so is a new server in a moment.
+        losses.push(std.perf.now_ns())
+        if losses.len() > LOSSES { losses.drop_front(1) }
+        if losses.len() == LOSSES && losses[LOSSES - 1] - losses[0] < LOSSES_NS { break }
+        if !is_held(session) { break }
+        let again: Option<std.os.Fd> = try { .Some(dial_or_start(session)?) } catch { Refused { .. } | std.sys.IoError { .. } => .None }
+        match move again {
+            .None => break,
+            .Some(next) => {
+                // The new server draws on an empty screen.
+                let _ = h.write("\x1b[0m\x1b[2J")
+                words = run_screen(next, mut h, here.cwd)
+                std.sys.Net.close_quiet(move next)
+            }
+        }
+    }
+    let _ = h.close()
     match words {
         "" => 1,
         "detached" => { std.sys.Stdio.eprintln("[detached from ${session}; run plasmux to come back]"); 0 }
@@ -298,7 +323,8 @@ priv fn ask(fd: std.os.Fd, r: Request, limit_ns: u64) -> Reply needs { System } 
 /// Runs one request against a session. Only `new` may start the session.
 priv fn request(session: str, r: Request, limit_ns: u64) -> Result<Reply, u8> needs { System } {
     let fd = try {
-        if r.cmd == "new" { dial_or_start(session)? } else { dial(socket_path(session)?)? }
+        // Programs that wait for a new server need one before they can be asked about.
+        if r.cmd == "new" || is_held(session) { dial_or_start(session)? } else { dial(socket_path(session)?)? }
     } catch {
         Refused { why } => { say(why); return .Err(1) }
         std.sys.IoError { .. } => { say("no session '${session}' is running"); return .Err(1) }
@@ -401,12 +427,18 @@ pub fn run_theme(session: str, name: str) -> u8 needs { System } fails { std.sys
 
 // Server
 
-pub fn run_server(session: str) -> u8 needs { System, Native } fails { std.sys.IoError } {
+pub fn run_server(session: str, again: bool) -> u8 needs { System, Native } fails { std.sys.IoError } {
     let dir = try { socket_dir()? } catch { Refused { why } => { say(why); return 1 } }
     let path = "${dir}/${session}.sock"
     // Held for as long as this server lives, so that a session never has two.
     let lock = std.sys.Fs.open("${dir}/${session}.lock", .ReadWriteCreate)?
-    let alone = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
+    let alone = false
+    // The server before this one may not be quite gone.
+    for _ in 0..(if again { 100u64 } else { 1u64 }) {
+        alone = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
+        if alone || !again { break }
+        std.time.sleep(std.time.millis(START_PAUSE_MS))
+    }
     let code: u8 = if alone {
         try { serve_at(session, path)?; 0 } catch {
             std.sys.IoError { kind, .. } => { say("the server failed: ${kind}"); 1 }
@@ -426,10 +458,18 @@ priv fn serve_at(session: str, path: str) needs { System, Native } fails { std.s
     let s = server_new(session, path, "${state_dir()}/${session}.json", move poll)
     s.home = std.sys.Env.var("HOME") ?? ""
     let _ = use_theme(mut s, read_theme())
+    let back: Vec<Returned> = []
+    if take_back(session, mut back) is .Some(l) { s.hold = l }
+    if back.len() > 0 { let _ = resume(mut s, move back) }
     let ran: Result<(), std.sys.IoError> = try { serve(mut s, listener, my_uid())?; .Ok(()) } catch { e => .Err(e) }
     std.sys.Fs.remove(path) ?? ()
     if s.ended {
         std.sys.Fs.remove(s.state_file) ?? ()
+    }
+    if ran is .Err(_) && !s.hold.gone && !s.panes.is_empty() {
+        // The programs are safe with the holder, which will start another server.
+        std.sys.Stdio.eprintln("plasmux: the server failed and leaves its programs to the next one")
+        std.os.exit(1)
     }
     shut_down(move s)
     std.sys.Net.close_quiet(std.os.from_raw(listener))

@@ -41,14 +41,14 @@ cd tools/homepage && npm ci && npx playwright install chromium && node check.mjs
 
 ## Architecture
 
-`client.blood` attaches a terminal, `server.blood` runs the loop, `control.blood` handles input and commands, `compose.blood` draws, `wire.blood` is the socket protocol. The rest is logic without I/O.
+`client.blood` attaches a terminal, `server.blood` runs the loop, `control.blood` handles input and commands, `compose.blood` draws, `wire.blood` is the socket protocol, `hold.blood` is the holder and the server's side of it. The rest is logic without I/O.
 
-- One binary, two roles: a background server owns shells, screens, layout and agent state. Clients attach, draw and detach. Closing a client never stops a program.
+- One binary, three roles: a background server owns shells, screens, layout and agent state. Clients attach, draw and detach. Closing a client never stops a program. A small holder keeps a copy of every open terminal and starts a new server if the server dies.
 - The server runs one event loop on one thread. Add threads only when a benchmark shows the need.
 - An idle server sleeps with no timers. Do not add polling.
 - Each pane gets a limited read per turn, and typed input goes first, so a noisy pane cannot delay another.
 - Hidden panes are parsed but never drawn. Send clients only the rows that changed.
-- Treat everything from a shell, a socket or a saved file as untrusted. Bad input must never stop the server, because a crash ends every session.
+- Treat everything from a shell, a socket or a saved file as untrusted. Bad input must never stop the server, because a crash loses history and exit codes. The holder must never stop at all: keep it small, and never parse there what a pane printed.
 - Remote access runs over the user's own `ssh`. Do not use Blood's TLS or cryptography for it; they are unaudited.
 - Agent states come from explicit signals first. When unsure, show `unknown`; do not guess.
 

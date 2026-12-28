@@ -5,47 +5,34 @@ namespace plasmux
 pub extern service Handoff {
     priv fn send_fd(sock: i32, fd: i32, data: [u8]) -> i64 fails { std.os.Errno } = "plasmux_send_fd";
     priv fn recv_fd(sock: i32, mut data: [u8], mut out_fd: i32) -> i64 fails { std.os.Errno } = "plasmux_recv_fd";
+    priv fn leads(fd: i32, pid: i32) -> i32 = "plasmux_leads";
+    priv fn resize(fd: i32, rows: u32, cols: u32) -> i32 = "plasmux_resize";
+    priv fn signal(pid: i32, sig: i32) -> i32 = "plasmux_signal";
 }
 
-/// How many bytes travel with a descriptor: two numbers that say what it is.
-priv const HANDOFF_LEN: u64 = 16
-
-/// A descriptor that arrived, now owned by this process, and the numbers sent with it.
-@derive(Copy)
-pub struct Handed {
-    pub fd: i32
-    pub pane: u64
-    pub pid: u64
+/// Sends `data`, and with its first byte a copy of `fd`, over the Unix socket `sock`. This process
+/// keeps its own. Returns how many bytes went, which for a few of them is all.
+pub fn send_with(sock: i32, fd: i32, data: [u8]) -> u64 needs { Handoff } fails { std.os.Errno } {
+    std.num.max<i64>(Handoff.send_fd(sock, fd, data)?, 0).to_u64()
 }
 
-/// Sends a copy of `fd` over the Unix socket `sock`. This process keeps its own.
-pub fn hand_over(sock: i32, fd: i32, pane: u64, pid: u64) needs { Handoff } fails { std.sys.IoError } {
-    let note = std.bytes.Bytes.with_capacity(HANDOFF_LEN)
-    note.push_u64_le(pane)
-    note.push_u64_le(pid)
-    let sent = try { Handoff.send_fd(sock, fd, note.view_of())? } catch {
-        std.os.Errno { code } => fail std.sys.io_of(code, "hand over a terminal"),
-    }
-    if sent != HANDOFF_LEN.to_i64() { fail std.sys.io(.Invalid, "hand over a terminal") }
+/// Reads what has arrived on `sock`: how many bytes, 0 at the end. `fd` becomes the descriptor that
+/// came with them, now owned by this process, or -1.
+pub fn receive_with(sock: i32, mut data: [u8], mut fd: i32) -> u64 needs { Handoff } fails { std.os.Errno } {
+    std.num.max<i64>(Handoff.recv_fd(sock, mut data, mut fd)?, 0).to_u64()
 }
 
-/// Takes the next descriptor from `sock`, or nothing once the other side has gone.
-pub fn take_over(sock: i32) -> Option<Handed> needs { Handoff, std.os.Libc } fails { std.sys.IoError } {
-    let note: [u8; 16] = [0; 16]
-    let fd: i32 = -1
-    let got = try { Handoff.recv_fd(sock, mut note, mut fd)? } catch {
-        std.os.Errno { code } => fail std.sys.io_of(code, "take over a terminal"),
-    }
-    if got == 0 { return .None }
-    if got != HANDOFF_LEN.to_i64() || fd < 0 {
-        if fd >= 0 { std.os.close_quiet(move std.os.from_raw(fd)) }
-        fail std.sys.io(.Invalid, "take over a terminal")
-    }
-    .Some(Handed { fd, pane: le64(note, 0), pid: le64(note, 8) })
+/// Whether process `pid` still leads the session in the terminal behind `fd`. False once it has
+/// ended, even when another process has its number by now.
+pub fn still_there(fd: i32, pid: u32) -> bool needs { Handoff } { Handoff.leads(fd, pid.to_i32()) == 1 }
+
+/// Tells the terminal behind `fd`, and so the programs in it, a new size.
+pub fn set_size(fd: i32, rows: u64, cols: u64) needs { Handoff } {
+    let _ = Handoff.resize(fd, rows.to_u32(), cols.to_u32())
 }
 
-priv fn le64(b: [u8; 16], at: u64) -> u64 {
-    let n: u64 = 0
-    for i in 0..8u64 { n |= b[at + i].to_u64() << (8 * i) }
-    n
+/// Asks every process in the group that `pid` leads to end: `sig` as in `kill`. Returns false when
+/// there is none left.
+pub fn signal_group(pid: u32, sig: i32) -> bool needs { Handoff } {
+    pid > 1 && Handoff.signal(pid.to_i32(), sig) == 0
 }

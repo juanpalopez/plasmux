@@ -4,7 +4,7 @@ namespace plasmux
 pub const VERSION: str = "0.0.1"
 
 pub fn main() -> u8 needs { System, std.os.ExitCleanup } fails { std.sys.IoError } {
-    provide { Posix, std.os.KqueueSys, pty.PtySys, terminal.HostSys, terminal.TermWakeCtlSys } { run()? }
+    provide { Posix, Handoff, std.os.KqueueSys, pty.PtySys, terminal.HostSys, terminal.TermWakeCtlSys } { run()? }
 }
 
 priv fn run() -> u8 needs { Screen } fails { std.sys.IoError } {
@@ -22,7 +22,8 @@ priv fn run() -> u8 needs { Screen } fails { std.sys.IoError } {
         .Skill => { std.sys.Stdio.write_out(skill_text())?; 0 }
         .Wrong(why) => { say(why); 2 }
         .Attach => attach_here(line.session, here),
-        .Serve => run_server(line.session)?,
+        .Serve { again } => run_server(line.session, again)?,
+        .Hold => run_holder(line.session)?,
         .List { json } => run_request(line.session, Request { cmd: "list" }, 0, json)?,
         .Send(r) => run_request(line.session, r, 0, false)?,
         .Wait { request, limit_ns } => run_request(line.session, request, limit_ns, false)?,

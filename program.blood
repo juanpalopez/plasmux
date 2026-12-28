@@ -1,0 +1,78 @@
+/// The program in a pane and the terminal it runs in: one this server started, or one that an
+/// earlier server started and that came back from the holder.
+namespace plasmux
+
+pub struct Program {
+    /// Set when this server is its parent, which is what the `pty` package works with.
+    priv own: Vec<pty.Pty>
+    priv fd: i32
+    priv pid: u32
+    priv eof: bool
+}
+
+pub fn Program.started(move child: pty.Pty) -> Program {
+    let fd = child.wait_handle().as_raw_fd() ?? -1
+    let pid = child.process_id().raw()
+    Program { own: [move child], fd, pid, eof: false }
+}
+
+/// Takes ownership of `fd`.
+pub fn Program.returned(fd: i32, pid: u32) -> Program { Program { own: [], fd, pid, eof: false } }
+
+pub fn Program.is_returned(p: Program) -> bool { p.own.is_empty() }
+
+pub fn Program.is_eof(p: Program) -> bool { if p.own.is_empty() { p.eof } else { p.own[0].is_eof() } }
+
+pub fn Program.read_some(mut p: Program, mut into: std.bytes.Bytes) -> u64
+    needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    if !p.own.is_empty() { return p.own[0].read_some(mut into)? }
+    if p.eof { return 0 }
+    let f = std.os.from_raw(p.fd)
+    let got: Result<u64, i32> = try { .Ok(into.read_from_fd(f, 65536)?) } catch { std.os.Errno { code } => .Err(code) }
+    let _ = std.os.into_raw(move f)
+    match got {
+        .Ok(n) => { if n == 0 { p.eof = true }; n }
+        // How Linux says that no program has the terminal open any more.
+        .Err(code) => {
+            if code != std.os.EIO { fail std.sys.io_of(code, "pane") }
+            p.eof = true
+            0
+        }
+    }
+}
+
+pub fn Program.write_some(mut p: Program, bytes: [u8]) -> u64
+    needs { pty.PtySys, std.os.Libc } fails { std.sys.IoError } {
+    if !p.own.is_empty() { return p.own[0].write_some(bytes)? }
+    let n = try { std.os.Libc.write(p.fd, bytes)? } catch { std.os.Errno { code } => fail std.sys.io_of(code, "pane") }
+    std.num.max<i64>(n, 0).to_u64()
+}
+
+pub fn Program.resize(p: Program, rows: u64, cols: u64) needs { pty.PtySys, Handoff } {
+    if p.own.is_empty() { return set_size(p.fd, rows, cols) }
+    p.own[0].resize(pty.WinSize.new(rows.to_u16(), cols.to_u16())) ?? ()
+}
+
+/// How it ended, once it has. Only its parent hears that, so for a returned one it is `Unknown`.
+pub fn Program.try_wait(mut p: Program) -> Option<pty.ExitStatus> needs { pty.PtySys, Handoff } {
+    if !p.own.is_empty() { return p.own[0].try_wait() }
+    if signal_group(p.pid, 0) { .None } else { .Some(.Unknown) }
+}
+
+/// Asks it to end, as closing a terminal does.
+pub fn Program.hang_up(mut p: Program) needs { pty.PtySys, Handoff } {
+    if p.own.is_empty() { let _ = signal_group(p.pid, 1); return }
+    p.own[0].signal(.Hangup) ?? ()
+}
+
+/// Closes the terminal, and ends what is left of the program.
+pub fn Program.finish(move p: Program) -> pty.ExitStatus needs { pty.PtySys, Handoff, std.os.Libc } {
+    let Program { own, fd, pid, .. } = move p
+    if own.is_empty() {
+        let _ = signal_group(pid, 9)
+        std.os.close_quiet(move std.os.from_raw(fd))
+    }
+    let status: pty.ExitStatus = .Unknown
+    for child in move own { status = child.kill_and_close() }
+    status
+}
