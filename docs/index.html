@@ -172,7 +172,7 @@ i{font-style:normal}
 <div class="under">
 <div class="say">
 <!-- UPDATE: what the program does today -->
-<p class="lead">plasmux is a terminal multiplexer for coding agents, written from scratch in <a href="https://blood-lang.org">Blood</a>. It is just getting started, and it is being built in the open.</p>
+<p class="lead">plasmux is a terminal multiplexer for coding agents, written from scratch in <a href="https://blood-lang.org">Blood</a>. Your agents keep working when you close the terminal, and the ones that need you are one key away.</p>
 <!-- /UPDATE -->
 <div class="btns"><a class="btn main" href="#build">Build from source</a><a class="btn" href="https://github.com/juanpalopez/plasmux">View on GitHub</a></div>
 <p>Free and open source under the MIT license.</p>
@@ -238,11 +238,11 @@ nothing to commit
 <!-- UPDATE: ledger -->
 <h2>What works today</h2>
 <h3>Working</h3>
-<ul class="led ok"><li>Builds from source on Linux and Apple silicon Macs</li><li>Prints its help and version</li></ul>
+<ul class="led ok"><li>Tabs and split panes, with tmux’s keys and the mouse</li><li>Sessions that keep running after you detach</li><li>Agent states in a sidebar, and a key that jumps to the one that has waited longest</li><li>Commands that let scripts and agents open, read and type into panes</li><li>Copy mode with search, and 10,000 lines of history</li></ul>
 <h3>Not yet</h3>
-<ul class="led"><li>Panes, tabs and tmux-style keys</li><li>Sessions that keep running after you detach</li><li>Agent states, and a jump to the next blocked agent</li><li>Themes</li><li>Release downloads</li></ul>
+<ul class="led"><li>The new look shown above</li><li>A choice of themes, and a config file</li><li>Remote sessions</li><li>Release downloads</li></ul>
 <!-- /UPDATE -->
-<p><a href="https://github.com/juanpalopez/plasmux/milestones">Follow the milestones</a></p>
+<p>plasmux is young and has had little use outside its own tests, so expect rough edges. <a href="https://github.com/juanpalopez/plasmux/milestones">Follow the milestones</a></p>
 </section>
 <section class="tile">
 <h2>Targets for 0.1</h2>
@@ -265,13 +265,14 @@ nothing to commit
 <!-- /UPDATE -->
 <div>
 <section><h3>With your coding agent</h3><p>Paste this into Claude Code, Codex or another agent.</p>
-<div class="code"><pre class="wrap">Clone https://github.com/juanpalopez/plasmux, read its README, build it and run ./out/plasmux --help.</pre><button type="button" data-copy hidden>Copy</button></div></section>
+<div class="code"><pre class="wrap">Clone https://github.com/juanpalopez/plasmux, read its README, build it, and tell me how to start it.</pre><button type="button" data-copy hidden>Copy</button></div></section>
 <section><h3>By hand</h3><p>You need <a href="https://github.com/anomalyco/blood#get-started">Blood 0.0.25</a> and Clang 16 or newer, on Linux or on macOS 15 or later with Apple silicon.</p>
 <div class="code"><pre>git clone https://github.com/juanpalopez/plasmux
 cd plasmux
+blood pkg fetch
 mkdir -p out
-blood build -o out/plasmux
-./out/plasmux --help</pre><button type="button" data-copy hidden>Copy</button></div></section>
+blood build -o out/plasmux --release
+./out/plasmux</pre><button type="button" data-copy hidden>Copy</button></div></section>
 </div></div>
 </main>
 
