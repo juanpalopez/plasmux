@@ -164,7 +164,7 @@ priv fn on_key(mut s: Server, c: u64, typed: KeyIn) needs { System, Native } {
         answered(mut s, i, k)
     }
     let bytes = s.panes[i].term.encode_key(pane_key(k), .Both)
-    write_pane(mut s, i, bytes.view_of())
+    type_into(mut s, i, bytes.view_of())
 }
 
 priv fn key_in_copy(mut s: Server, i: u64, k: KeyIn) needs { System } {

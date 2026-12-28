@@ -10,9 +10,14 @@ priv const TOKEN_EXIT: u64 = 1 << 56
 priv const TOKEN_NUMBER: u64 = (1 << 56) - 1
 
 /// How much one pane may read in one turn, so that a busy one cannot hold up the others.
-priv const READ_TURN: u64 = 262_144
-/// Frames are at least this far apart. The first change after a quiet spell is drawn at once.
+priv const READ_TURN: u64 = 65_536
+/// The same while a person waits to see what they typed.
+priv const READ_TURN_TYPING: u64 = 16_384
+/// Frames are at least this far apart. The first change after a quiet spell is drawn at once, and so
+/// is the answer to a key.
 priv const FRAME_NS: u64 = 8_000_000
+/// How long a key may wait for an answer before it counts as one that shows nothing.
+priv const ECHO_NS: u64 = 50_000_000
 /// How long a program may hold its screen half drawn (DEC mode 2026).
 priv const SYNC_HOLD_NS: u64 = 150_000_000
 /// A pane quiet for this long has its history packed, once.
@@ -176,6 +181,13 @@ pub struct Server {
     pub areas: Regions
     pub chrome_dirty: bool
     pub last_frame: u64
+    /// The pane that was last typed into, until it answers, and since when.
+    pub typed: u64
+    pub typed_at: u64
+    /// The answer to a key is ready to be drawn.
+    pub echoed: bool
+    /// Packed history has left memory to give back.
+    pub trim: bool
     pub exits: Vec<Exited>
     pub leaving: Vec<Leaving>
     pub clip: str
@@ -205,7 +217,7 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
         sidebar: .None,
         places: Placement { panes: [], dividers: [] },
         areas: regions(120, 40, false),
-        chrome_dirty: true, last_frame: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
+        chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, echoed: false, trim: false, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
         theme: plasma_theme(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }
@@ -374,6 +386,14 @@ pub fn write_pane(mut s: Server, i: u64, bytes: [u8]) needs { System, Native } {
     flush_pane(mut s, i)
 }
 
+/// Sends what a person typed. The answer is drawn without waiting for the next frame.
+pub fn type_into(mut s: Server, i: u64, bytes: [u8]) needs { System, Native } {
+    if bytes.len() == 0 { return }
+    s.typed = s.panes[i].id
+    s.typed_at = std.perf.now_ns()
+    write_pane(mut s, i, bytes)
+}
+
 priv fn flush_pane(mut s: Server, i: u64) needs { System, Native } {
     let at: u64 = 0
     while at < s.panes[i].tx.len() {
@@ -400,7 +420,8 @@ priv fn flush_pane(mut s: Server, i: u64) needs { System, Native } {
 priv fn read_pane(mut s: Server, i: u64) -> bool needs { System, Native } {
     let total: u64 = 0
     let open = true
-    while total < READ_TURN {
+    let most = if s.typed != 0 { READ_TURN_TYPING } else { READ_TURN }
+    while total < most {
         s.scratch.clear()
         let n = try { s.panes[i].pty.read_some(mut s.scratch)? } catch {
             std.sys.IoError { kind, .. } => {
@@ -416,6 +437,10 @@ priv fn read_pane(mut s: Server, i: u64) -> bool needs { System, Native } {
     if total > 0 {
         s.panes[i].dirty = true
         s.panes[i].cold = true
+        if s.typed == s.panes[i].id {
+            s.typed = 0
+            s.echoed = true
+        }
         s.panes[i].moved = true
         s.panes[i].reap = s.panes[i].exit_fd < 0
         s.panes[i].last_out = std.perf.now_ns()
@@ -1258,13 +1283,18 @@ priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
             let due = s.panes[i].last_out + COLD_NS
             if now < due {
                 next = soonest(next, due)
-            } else if s.panes[i].term.compress_cold_scrollback(COLD_PAGES).has_more {
-                next = now
             } else {
-                s.panes[i].cold = false
+                let packed = s.panes[i].term.compress_cold_scrollback(COLD_PAGES)
+                if packed.pages_compressed > 0 { s.trim = true }
+                if packed.has_more { next = now } else { s.panes[i].cold = false }
             }
         }
         i += 1
+    }
+    // Not between two steps of the same work.
+    if s.trim && next != now {
+        s.trim = false
+        let _ = std.mem.trim_heap()
     }
     next
 }
@@ -1276,6 +1306,7 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fa
     let empty_end = std.perf.now_ns() + EMPTY_NS
     while !s.stopping {
         let now = std.perf.now_ns()
+        if s.typed != 0 && now >= s.typed_at + ECHO_NS { s.typed = 0 }
         let next = tend(mut s, now)
         if s.stopping { break }
         if s.tabs.is_empty() && s.ended && s.leaving.is_empty() { break }
@@ -1286,9 +1317,10 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fa
         if has_viewer(s) {
             if needs_frame(s) {
                 let due = s.last_frame + FRAME_NS
-                if now >= due {
+                if now >= due || s.echoed {
                     let _ = render(mut s, now)
                     s.last_frame = now
+                    s.echoed = false
                 } else {
                     next = soonest(next, due)
                 }
