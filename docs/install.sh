@@ -1,5 +1,7 @@
 #!/bin/sh
 # Installs plasmux from its GitHub releases, after checking the download's SHA-256.
+#   curl -fsSL https://juanpalopez.github.io/plasmux/install.sh | sh
+# GitHub Pages serves this file from docs/, so a change on main is live at once.
 #   PLASMUX_VERSION      version to install, such as 0.1.0 (default: the latest stable release)
 #   PLASMUX_INSTALL_DIR  where to put the program (default: ~/.local/bin)
 #   PLASMUX_BASE_URL     where to download from instead, such as a mirror

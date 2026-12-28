@@ -37,10 +37,10 @@ Only when the maintainer asks for it.
 
 The workflow tests and builds on Linux x64, Linux arm64 and Apple silicon, installs the result on each, signs a record of where the files were built, then creates the tag and the GitHub release with the changelog as its notes. If any step fails, nothing is published.
 
-For the first release, also add the install command to the README:
+People install the latest release with this command. GitHub Pages serves the script from [docs/install.sh](install.sh), so a merge to `main` changes it for everyone at once.
 
 ```sh
-curl -fsSL https://github.com/juanpalopez/plasmux/releases/latest/download/install.sh | sh
+curl -fsSL https://juanpalopez.github.io/plasmux/install.sh | sh
 ```
 
 ## What the programs need
