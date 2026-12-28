@@ -12,12 +12,19 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <termios.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <libproc.h>
+#else
+#include <dirent.h>
+#endif
 
 #ifndef MSG_NOSIGNAL
 #define MSG_NOSIGNAL 0 /* macOS sets SO_NOSIGPIPE on the socket instead. */
@@ -28,6 +35,7 @@
 
 /* Room for more descriptors than are ever sent, so that extra ones arrive and can be closed. */
 #define MOST_FDS 8
+#define MOST_GROUPS 256
 
 /* Returns the bytes sent, or -1 with errno set. The descriptor travels with the first byte. */
 int64_t plasmux_send_fd(int32_t sock, int32_t fd, const uint8_t *data, size_t len) {
@@ -120,7 +128,64 @@ int32_t plasmux_resize(int32_t fd, uint32_t rows, uint32_t cols) {
     return ioctl(fd, TIOCSWINSZ, &ws);
 }
 
-int32_t plasmux_signal(int32_t pid, int32_t sig) {
-    if (pid <= 1) return -1;
-    return kill(-pid, sig);
+/* 1 when the process is gone, or waits only for its parent to notice that it is. */
+int32_t plasmux_ended(int32_t pid) {
+    if (pid <= 1 || getsid(pid) != pid) return 1;
+#ifdef __linux__
+    char path[32];
+    char text[512];
+    (void)snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    ssize_t n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (n <= 0) return 0;
+    text[n] = '\0';
+    const char *name_end = strrchr(text, ')');
+    return name_end != NULL && name_end[1] == ' ' && (name_end[2] == 'Z' || name_end[2] == 'X');
+#else
+    return 0;
+#endif
+}
+
+/* Signals the group of `pid` when it is in the session and its group has not had the signal. */
+static void signal_member(pid_t sid, pid_t pid, int sig, pid_t *had, size_t *count) {
+    if (pid <= 1 || getsid(pid) != sid) return;
+    pid_t group = getpgid(pid);
+    if (group <= 1) return;
+    for (size_t i = 0; i < *count; ++i) {
+        if (had[i] == group) return;
+    }
+    if (*count < MOST_GROUPS) had[(*count)++] = group;
+    (void)kill(-group, sig);
+}
+
+/* Every group in the session that `sid` leads. The leader's own goes last, or the session could be
+ * gone before the rest has been found. */
+int32_t plasmux_signal(int32_t sid, int32_t sig) {
+    pid_t had[MOST_GROUPS];
+    size_t count = 1;
+    if (sid <= 1 || getsid(sid) != sid || getsid(0) == sid) return -1;
+    had[0] = sid;
+#ifdef __APPLE__
+    int room = proc_listallpids(NULL, 0);
+    if (room > 0) {
+        size_t most = (size_t)room + 64;
+        pid_t *all = calloc(most, sizeof(pid_t));
+        int n = all != NULL ? proc_listallpids(all, (int)(most * sizeof(pid_t))) : 0;
+        for (int i = 0; i < n; ++i) signal_member(sid, all[i], sig, had, &count);
+        free(all);
+    }
+#else
+    DIR *dir = opendir("/proc");
+    if (dir != NULL) {
+        struct dirent *entry;
+        while ((entry = readdir(dir)) != NULL) {
+            if (entry->d_name[0] < '1' || entry->d_name[0] > '9') continue;
+            signal_member(sid, (pid_t)strtol(entry->d_name, NULL, 10), sig, had, &count);
+        }
+        closedir(dir);
+    }
+#endif
+    return kill(-sid, sig);
 }

@@ -7,6 +7,8 @@ namespace plasmux
 /// For a change to a frame between the two. A holder outlives an upgrade of plasmux, so a new server
 /// must go on understanding what an old holder says.
 priv const HOLD_VERSION: u8 = 1
+/// How many callers may be about to say what they are.
+priv const MOST_CALLERS: u64 = 16
 
 /// Server to holder: the first frame.
 pub const H_HELLO: u8 = 1
@@ -22,6 +24,9 @@ pub const H_FREE: u8 = 5
 pub const H_END: u8 = 6
 /// Holder to server: that was everything.
 pub const H_DONE: u8 = 7
+/// Either way: a pane, and the bytes that bring back the other screen, which a full-screen program
+/// draws on, over the one in `H_SCREEN`.
+pub const H_OVER: u8 = 8
 
 /// More than any session has. Past it, terminals are not kept.
 priv const MOST_HELD: u64 = 4096
@@ -32,6 +37,7 @@ priv const CRASH_NS: u64 = 60_000_000_000
 priv const LINK_BACKLOG: u64 = 67_108_864
 /// How long a new server waits for the holder to give everything back.
 priv const TAKE_NS: u64 = 3_000_000_000
+priv const TAKE_TRIES: u64 = 3
 
 /// A descriptor waiting for the bytes in front of it to go.
 @derive(Copy)
@@ -49,11 +55,13 @@ pub struct Link {
     pub riders: Vec<Rider>
     /// Terminals that have arrived, in the order of the frames they came with.
     pub came: Vec<i32>
+    /// What the poll list is asked about it: see `watch`.
+    pub watched: u8
     pub gone: bool
 }
 
 pub fn link_new(fd: i32) -> Link {
-    Link { fd, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent: 0, riders: [], came: [], gone: false }
+    Link { fd, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent: 0, riders: [], came: [], watched: 0, gone: false }
 }
 
 pub fn no_link() -> Link {
@@ -206,6 +214,7 @@ pub struct Held {
     pub fd: i32
     pub note: std.bytes.Bytes
     pub screen: std.bytes.Bytes
+    pub over: std.bytes.Bytes
 }
 
 pub struct Holder {
@@ -242,11 +251,15 @@ pub fn hear_server(mut h: Holder, mut l: Link) needs { std.os.Libc } {
                 if h.held.len() >= MOST_HELD {
                     drop_fd(fd)
                 } else {
-                    h.held.push(Held { pane: t.pane, pid, fd, note: std.bytes.Bytes.new(), screen: std.bytes.Bytes.new() })
+                    h.held.push(Held { pane: t.pane, pid, fd, note: std.bytes.Bytes.new(), screen: std.bytes.Bytes.new(), over: std.bytes.Bytes.new() })
                 }
             }
             H_NOTE => if held_index(h, t.pane) is .Some(i) { h.held[i].note = copy_of(l.rx.view_range(t.from, t.to)) },
-            H_SCREEN => if held_index(h, t.pane) is .Some(i) { h.held[i].screen = copy_of(l.rx.view_range(t.from, t.to)) },
+            H_SCREEN => if held_index(h, t.pane) is .Some(i) {
+                h.held[i].screen = copy_of(l.rx.view_range(t.from, t.to))
+                h.held[i].over = std.bytes.Bytes.new()
+            },
+            H_OVER => if held_index(h, t.pane) is .Some(i) { h.held[i].over = copy_of(l.rx.view_range(t.from, t.to)) },
             H_FREE => if held_index(h, t.pane) is .Some(i) { let_go(mut h, i) },
             H_END => h.ended = true,
             _ => (),
@@ -267,7 +280,9 @@ pub fn give_back(h: Holder, mut l: Link, plain: bool) {
     for t in h.held {
         link_put_term(mut l, t.pane, t.pid, t.fd)
         link_put(mut l, H_NOTE, t.pane, t.note.view_of())
-        if !plain && !t.screen.is_empty() { link_put(mut l, H_SCREEN, t.pane, t.screen.view_of()) }
+        if plain { continue }
+        if !t.screen.is_empty() { link_put(mut l, H_SCREEN, t.pane, t.screen.view_of()) }
+        if !t.over.is_empty() { link_put(mut l, H_OVER, t.pane, t.over.view_of()) }
     }
     link_put(mut l, H_DONE, 0, [])
 }
@@ -301,25 +316,27 @@ priv fn keep_at(session: str, path: str) needs { System, Native } fails { std.sy
 
 priv const HOLD_LISTENER: u64 = 1
 priv const HOLD_SERVER: u64 = 2
-priv const HOLD_CALLER: u64 = 3
+/// And the caller's descriptor.
+priv const HOLD_CALLER: u64 = 1 << 32
 
 priv fn keep(mut h: Holder, session: str, listener: i32) needs { System, Native } fails { std.sys.IoError } {
     let poll = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poll) ?? ()
     std.sys.Poll.register(mut poll, listener, std.sys.Token { raw: HOLD_LISTENER }, std.sys.Interest.of(.Readable))?
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
-    // The server, and whoever has connected but not yet said that it is one.
     let server = no_link()
-    let caller = no_link()
-    let server_watch: u8 = 0
-    let caller_watch: u8 = 0
+    // Whoever has connected but not yet said that it is a server.
+    let callers: Vec<Link> = []
     let crashes: Vec<u64> = []
     let first_end = std.perf.now_ns() + TAKE_NS
     let met = false
+    // When a server that was started here should have called by now, or 0.
+    let expected: u64 = 0
     loop {
         // Started by a server that never came.
         if !met && std.perf.now_ns() >= first_end { break }
-        let wait: Option<u64> = if met { .None } else { .Some(first_end.saturating_sub(std.perf.now_ns())) }
+        let until = if met { expected } else { first_end }
+        let wait: Option<u64> = if until == 0 { .None } else { .Some(until.saturating_sub(std.perf.now_ns())) }
         let _ = std.sys.Poll.wait(mut poll, mut ready, wait)?
         for ev in ready {
             if ev.token.raw == HOLD_SERVER && server.fd >= 0 {
@@ -327,51 +344,84 @@ priv fn keep(mut h: Holder, session: str, listener: i32) needs { System, Native 
                 hear_server(mut h, mut server)
                 link_flush(mut server)
             }
-            if ev.token.raw == HOLD_CALLER && caller.fd >= 0 {
-                link_read(mut caller)
-                let first = link_next(mut caller, 0)
-                if first is .Some(t) {
-                    if t.kind != H_HELLO || t.to - t.from != 1 || caller.rx.byte(t.from) != HOLD_VERSION {
-                        caller.gone = true
-                    } else {
-                        met = true
-                        watch(mut poll, server.fd, 0, mut server_watch, 0)
-                        link_close(mut server)
-                        watch(mut poll, caller.fd, 0, mut caller_watch, 0)
-                        server = std.mem.replace(mut caller, no_link())
-                        link_done(mut server, t.to)
-                        // A server that already has every program gives them all anew.
-                        if t.pane == 1 {
-                            while !h.held.is_empty() { let_go(mut h, 0) }
-                        }
-                        give_back(h, mut server, recent(crashes) >= 2)
-                        hear_server(mut h, mut server)
-                        link_flush(mut server)
-                    }
+            if (ev.token.raw & HOLD_CALLER) == 0 { continue }
+            let .Some(i) = callers.find_index(|c| c.fd.to_u64() == ev.token.raw - HOLD_CALLER) else { continue }
+            link_read(mut callers[i])
+            let .Some(t) = link_next(mut callers[i], 0) else { continue }
+            if t.kind != H_HELLO || t.to - t.from != 1 || callers[i].rx.byte(t.from) != HOLD_VERSION {
+                callers[i].gone = true
+                continue
+            }
+            met = true
+            expected = 0
+            // There is only ever one, so the one before has ended, even if that is not known yet.
+            if server.fd >= 0 { note_crash(mut crashes) }
+            forget_link(mut poll, mut server)
+            // It is watched under another name from now on.
+            let fd = callers[i].fd
+            watch(mut poll, fd, 0, mut callers[i].watched, 0)
+            server = std.mem.replace(mut callers[i], no_link())
+            link_done(mut server, t.to)
+            // A server that already has every program gives them all anew.
+            if t.pane == 1 {
+                while !h.held.is_empty() { let_go(mut h, 0) }
+            }
+            give_back(h, mut server, recent(crashes) >= 2)
+            hear_server(mut h, mut server)
+            link_flush(mut server)
+        }
+        for ev in ready {
+            if ev.token.raw == HOLD_LISTENER { answer_caller(listener, mut callers) }
+        }
+        if h.ended { break }
+        let i: u64 = 0
+        while i < callers.len() {
+            if callers[i].gone || callers.len() > MOST_CALLERS {
+                forget_link(mut poll, mut callers[i])
+                let _ = try { callers.remove(i)? } catch { NotFound {} => break }
+                continue
+            }
+            let fd = callers[i].fd
+            watch(mut poll, fd, HOLD_CALLER + fd.to_u64(), mut callers[i].watched, 1)
+            i += 1
+        }
+        let lost = server.gone && server.fd >= 0
+        if lost {
+            forget_link(mut poll, mut server)
+            if h.held.is_empty() { break }
+        }
+        // One that ended before it could call counts as well.
+        if lost || (expected != 0 && std.perf.now_ns() >= expected) {
+            expected = 0
+            note_crash(mut crashes)
+            if recent(crashes) < MOST_CRASHES {
+                expected = std.perf.now_ns() + TAKE_NS
+                try { start_role(session, ["server", "--again"])? } catch {
+                    std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("plasmux: could not start a new server: ${kind}"),
                 }
             }
         }
-        for ev in ready {
-            if ev.token.raw == HOLD_LISTENER { answer_caller(listener, mut caller, mut poll, mut caller_watch) }
+        if server.fd >= 0 {
+            let fd = server.fd
+            watch(mut poll, fd, HOLD_SERVER, mut server.watched, if link_behind(server) { 3 } else { 1 })
         }
-        if h.ended { break }
-        if caller.gone && caller.fd >= 0 {
-            watch(mut poll, caller.fd, 0, mut caller_watch, 0)
-            link_close(mut caller)
-        }
-        if caller.fd >= 0 { watch(mut poll, caller.fd, HOLD_CALLER, mut caller_watch, 1) }
-        if server.gone && server.fd >= 0 {
-            watch(mut poll, server.fd, 0, mut server_watch, 0)
-            link_close(mut server)
-            if h.held.is_empty() { break }
-            crashes.push(std.perf.now_ns())
-            if crashes.len() > MOST_CRASHES { crashes.drop_front(1) }
-            if recent(crashes) < MOST_CRASHES { start_role(session, ["server", "--again"]) ?? () }
-        }
-        if server.fd >= 0 { watch(mut poll, server.fd, HOLD_SERVER, mut server_watch, if link_behind(server) { 3 } else { 1 }) }
     }
     link_close(mut server)
-    link_close(mut caller)
+    for i in 0..callers.len() { link_close(mut callers[i]) }
+}
+
+priv fn forget_link(mut poll: std.sys.Poller, mut l: Link) needs { System } {
+    if l.fd >= 0 {
+        let fd = l.fd
+        watch(mut poll, fd, 0, mut l.watched, 0)
+    }
+    link_close(mut l)
+}
+
+priv fn note_crash(mut crashes: Vec<u64>) needs { System } {
+    crashes.push(std.perf.now_ns())
+    if crashes.len() > MOST_CRASHES { crashes.drop_front(1) }
+    std.sys.Stdio.eprintln("plasmux: the server ended without warning, ${recent(crashes)} in the last minute")
 }
 
 priv fn recent(crashes: Vec<u64>) -> u64 {
@@ -381,8 +431,8 @@ priv fn recent(crashes: Vec<u64>) -> u64 {
     n
 }
 
-/// Lets one new caller in, in place of the last one that had not said what it is.
-priv fn answer_caller(listener: i32, mut caller: Link, mut poll: std.sys.Poller, mut watched: u8) needs { System, Native } {
+/// Lets one new caller in, when it is the same person.
+priv fn answer_caller(listener: i32, mut callers: Vec<Link>) needs { System, Native } {
     let l = std.os.from_raw(listener)
     let next: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(l)?) } catch { std.sys.IoError { .. } => .None }
     let _ = std.os.into_raw(move l)
@@ -390,13 +440,7 @@ priv fn answer_caller(listener: i32, mut caller: Link, mut poll: std.sys.Poller,
         .None => (),
         .Some(client) => {
             let same = try { std.sys.Unix.peer(client)?.uid() == my_uid() } catch { std.sys.IoError { .. } => false }
-            if !same {
-                std.sys.Net.close_quiet(move client)
-                return
-            }
-            watch(mut poll, caller.fd, 0, mut watched, 0)
-            link_close(mut caller)
-            caller = link_new(std.os.into_raw(move client))
+            if same { callers.push(link_new(std.os.into_raw(move client))) } else { std.sys.Net.close_quiet(move client) }
         }
     }
 }
@@ -430,6 +474,7 @@ pub struct Returned {
     pub fd: i32
     pub note: PaneNote
     pub screen: std.bytes.Bytes
+    pub over: std.bytes.Bytes
 }
 
 /// How much of a pane's history is kept with its screen.
@@ -447,18 +492,20 @@ priv const CALLING_NS: u64 = 3_000_000_000
 pub fn screen_text(t: vt.Terminal, lines: u64) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()
     let m = t.modes()
-    if t.is_alt_screen() { out.push_str("\x1b[?1049h") }
+    if t.is_alt_screen() { out.push_str("\x1b[?1049h\x1b[H") }
     out.push_str(t.format_vt(lines))
-    if m.app_cursor { out.push_str("\x1b[?1h") }
-    if m.app_keypad { out.push_str("\x1b=") }
-    if m.newline_mode { out.push_str("\x1b[20h") }
-    if m.insert_mode { out.push_str("\x1b[4h") }
-    if m.reverse_video { out.push_str("\x1b[?5h") }
-    if m.bracketed_paste { out.push_str("\x1b[?2004h") }
-    if m.focus_events { out.push_str("\x1b[?1004h") }
-    if m.color_scheme_reports { out.push_str("\x1b[?2031h") }
-    if m.in_band_resize { out.push_str("\x1b[?2048h") }
-    out.push_str(if m.alt_scroll { "\x1b[?1007h" } else { "\x1b[?1007l" })
+    // Both ways, because the screen under this one may have left them the other way.
+    push_mode(mut out, "?1", m.app_cursor)
+    out.push_str(if m.app_keypad { "\x1b=" } else { "\x1b>" })
+    push_mode(mut out, "20", m.newline_mode)
+    push_mode(mut out, "4", m.insert_mode)
+    push_mode(mut out, "?5", m.reverse_video)
+    push_mode(mut out, "?2004", m.bracketed_paste)
+    push_mode(mut out, "?1004", m.focus_events)
+    push_mode(mut out, "?2031", m.color_scheme_reports)
+    push_mode(mut out, "?2048", m.in_band_resize)
+    push_mode(mut out, "?1007", m.alt_scroll)
+    for old in ["?9", "?1000", "?1002", "?1003", "?1005", "?1006", "?1015", "?1016"] { push_mode(mut out, old, false) }
     match m.mouse_tracking {
         .None => (),
         .X10 => out.push_str("\x1b[?9h"),
@@ -474,13 +521,17 @@ pub fn screen_text(t: vt.Terminal, lines: u64) -> std.bytes.Bytes {
         .SgrPixel => out.push_str("\x1b[?1016h"),
     }
     match m.modify_other_keys {
-        .Off => (),
+        .Off => out.push_str("\x1b[>4;0m"),
         .Other => out.push_str("\x1b[>4;1m"),
         .All => out.push_str("\x1b[>4;2m"),
     }
     let keys = t.kitty_flags().bits()
     if keys != 0 { out.push_str("\x1b[=${keys};1u") }
     out
+}
+
+priv fn push_mode(mut out: std.bytes.Bytes, mode: str, on: bool) {
+    out.push_str("\x1b[${mode}${if on { "h" } else { "l" }}")
 }
 
 pub fn note_of(p: Pane, all_cols: u64, all_rows: u64) -> PaneNote {
@@ -508,16 +559,25 @@ pub fn is_held(session: str) -> bool needs { System } {
     true
 }
 
+pub enum Took {
+    /// There is no holder, so nothing outlived the last server.
+    Nothing
+    All { link: Link }
+    /// There is one, but it did not answer. What it holds must not be given up.
+    NoAnswer
+}
+
 /// Asks the holder for the terminals of a server that has gone. The link is for keeping them.
-pub fn take_back(session: str, mut back: Vec<Returned>) -> Option<Link> needs { System, Native } {
-    let l = try { call_holder(session)? } catch { std.sys.IoError { .. } => return .None }
-    hello(mut l, false)
-    let all = try { hear_holder(mut l, mut back)? } catch { std.sys.IoError { .. } => false }
-    if !all {
+pub fn take_back(session: str, mut back: Vec<Returned>) -> Took needs { System, Native } {
+    for _ in 0..TAKE_TRIES {
+        let l = try { call_holder(session)? } catch { std.sys.IoError { .. } => return .Nothing }
+        hello(mut l, false)
+        if try { hear_holder(mut l, mut back)? } catch { std.sys.IoError { .. } => false } { return .All { link: l } }
         link_close(mut l)
-        return .None
+        for r in back { drop_fd(r.fd) }
+        back.clear()
     }
-    .Some(l)
+    .NoAnswer
 }
 
 priv fn hear_holder(mut l: Link, mut back: Vec<Returned>) -> bool needs { System, Native } fails { std.sys.IoError } {
@@ -529,7 +589,8 @@ priv fn hear_holder(mut l: Link, mut back: Vec<Returned>) -> bool needs { System
     loop {
         link_flush(mut l)
         if l.gone { return false }
-        watch(mut poll, l.fd, 1, mut watched, if link_behind(l) { 3 } else { 1 })
+        let fd = l.fd
+        watch(mut poll, fd, 1, mut watched, if link_behind(l) { 3 } else { 1 })
         let now = std.perf.now_ns()
         if now >= end { return false }
         let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(end - now))?
@@ -545,13 +606,15 @@ priv fn hear_holder(mut l: Link, mut back: Vec<Returned>) -> bool needs { System
                     let fd = l.came[0]
                     l.came.drop_front(1)
                     let pid = std.bytes.load_u32_le(l.rx.view_of(), t.from)
-                    back.push(Returned { pane: t.pane, pid, fd, note: PaneNote { rows: 24, cols: 80 }, screen: std.bytes.Bytes.new() })
+                    back.push(Returned { pane: t.pane, pid, fd, note: PaneNote { rows: 24, cols: 80 }, screen: std.bytes.Bytes.new(), over: std.bytes.Bytes.new() })
                 }
-                H_NOTE | H_SCREEN => {
+                H_NOTE | H_SCREEN | H_OVER => {
                     let last = back.len()
                     if last == 0 || back[last - 1].pane != t.pane { continue }
                     if t.kind == H_SCREEN {
                         back[last - 1].screen = copy_of(l.rx.view_range(t.from, t.to))
+                    } else if t.kind == H_OVER {
+                        back[last - 1].over = copy_of(l.rx.view_range(t.from, t.to))
                     } else {
                         let text = std.bytes.to_str(l.rx.view_range(t.from, t.to)) ?? ""
                         back[last - 1].note = std.json.decode<PaneNote>(text) ?? PaneNote { rows: 24, cols: 80 }
@@ -574,13 +637,13 @@ pub fn tend_holder(mut s: Server, now: u64) -> u64 needs { System, Native } {
         if !s.hold.gone {
             let fd = s.hold.fd
             let want: u8 = if link_behind(s.hold) { 3 } else { 1 }
-            watch(mut s.poll, fd, TOKEN_HOLD, mut s.hold_watch, want)
+            watch(mut s.poll, fd, TOKEN_HOLD, mut s.hold.watched, want)
             return next
         }
     }
     if s.hold.fd >= 0 {
         let fd = s.hold.fd
-        watch(mut s.poll, fd, 0, mut s.hold_watch, 0)
+        watch(mut s.poll, fd, 0, mut s.hold.watched, 0)
         link_close(mut s.hold)
     }
     if s.panes.is_empty() || s.stopping { return 0 }
@@ -588,7 +651,9 @@ pub fn tend_holder(mut s: Server, now: u64) -> u64 needs { System, Native } {
     if s.hold_starts.len() >= MOST_CRASHES && now - s.hold_starts[0] < CRASH_NS { return 0 }
     if s.hold_call == 0 {
         s.hold_call = now
-        start_role(s.session, ["holder"]) ?? ()
+        try { start_role(s.session, ["holder"])? } catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("plasmux: could not start the holder: ${kind}"),
+        }
     }
     let l = try { call_holder(s.session)? } catch {
         std.sys.IoError { .. } => {
@@ -650,13 +715,16 @@ priv fn copy_panes(mut s: Server, now: u64) -> u64 needs { System, Native } {
             next = soonest(next, due)
             continue
         }
+        if link_behind(s.hold) { link_flush(mut s.hold) }
         // The socket says when it has room again.
-        if link_behind(s.hold) { continue }
+        if link_behind(s.hold) || s.hold.gone { continue }
         s.panes[i].changed_at = 0
         put_note(mut s, i)
         let text = screen_text(s.panes[i].term, KEPT_LINES)
         if text.len() > MOST_SCREEN { text = screen_text(s.panes[i].term, 0) }
-        if text.len() <= MOST_SCREEN { link_put(mut s.hold, H_SCREEN, s.panes[i].id, text.view_of()) }
+        // The holder still has the screen under a full-screen program from before that started.
+        let kind = if s.panes[i].term.is_alt_screen() { H_OVER } else { H_SCREEN }
+        if text.len() <= MOST_SCREEN { link_put(mut s.hold, kind, s.panes[i].id, text.view_of()) }
     }
     next
 }

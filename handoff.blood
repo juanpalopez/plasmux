@@ -7,6 +7,7 @@ pub extern service Handoff {
     priv fn recv_fd(sock: i32, mut data: [u8], mut out_fd: i32) -> i64 fails { std.os.Errno } = "plasmux_recv_fd";
     priv fn leads(fd: i32, pid: i32) -> i32 = "plasmux_leads";
     priv fn resize(fd: i32, rows: u32, cols: u32) -> i32 = "plasmux_resize";
+    priv fn ended(pid: i32) -> i32 = "plasmux_ended";
     priv fn signal(pid: i32, sig: i32) -> i32 = "plasmux_signal";
 }
 
@@ -31,8 +32,11 @@ pub fn set_size(fd: i32, rows: u64, cols: u64) needs { Handoff } {
     let _ = Handoff.resize(fd, rows.to_u32(), cols.to_u32())
 }
 
-/// Asks every process in the group that `pid` leads to end: `sig` as in `kill`. Returns false when
-/// there is none left.
-pub fn signal_group(pid: u32, sig: i32) -> bool needs { Handoff } {
-    pid > 1 && Handoff.signal(pid.to_i32(), sig) == 0
+/// Whether process `pid`, which led a session, has ended.
+pub fn has_ended(pid: u32) -> bool needs { Handoff } { Handoff.ended(pid.to_i32()) == 1 }
+
+/// Sends `sig`, as in `kill`, to every process group in the session that `pid` leads: a shell gives
+/// each of its jobs a group of its own.
+pub fn signal_session(pid: u32, sig: i32) needs { Handoff } {
+    if pid > 1 { let _ = Handoff.signal(pid.to_i32(), sig) }
 }

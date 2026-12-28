@@ -25,6 +25,7 @@ test "the holder keeps what it is given and gives it back" {
         link_put(mut server, H_SCREEN, 5, b"text")
         link_put_term(mut server, 9, 200, two)
         link_put(mut server, H_NOTE, 5, b"second")
+        link_put(mut server, H_OVER, 5, b"menu")
         link_flush(mut server)
         link_read(mut end)
         hear_server(mut h, mut end)
@@ -42,7 +43,7 @@ test "the holder keeps what it is given and gives it back" {
             kinds.push(t.kind)
             at = t.to
         }
-        assert kinds == [H_TERM, H_NOTE, H_SCREEN, H_TERM, H_NOTE, H_DONE]
+        assert kinds == [H_TERM, H_NOTE, H_SCREEN, H_OVER, H_TERM, H_NOTE, H_DONE]
 
         link_put(mut server, H_FREE, 5, [])
         link_put(mut server, H_FREE, 77, [])
@@ -98,7 +99,7 @@ test "nonsense ends the connection and nothing else" {
         ]
         for bytes in junk {
             let (server, end) = two_ends()?
-            let h = Holder { held: [Held { pane: 1, pid: 2, fd: -1, note: std.bytes.Bytes.new(), screen: std.bytes.Bytes.new() }], ended: false }
+            let h = Holder { held: [Held { pane: 1, pid: 2, fd: -1, note: std.bytes.Bytes.new(), screen: std.bytes.Bytes.new(), over: std.bytes.Bytes.new() }], ended: false }
             end.rx.push_bytes(bytes)
             hear_server(mut h, mut end)
             assert end.gone && h.held.len() == 1 && !h.ended
@@ -117,7 +118,11 @@ test "a screen comes back as it was, with what the program had switched on" {
     assert back.format_vt(200) == t.format_vt(200)
     t.feed_str("\x1b[?1049h\x1b[Hmenu\x1b[?25l\x1b[?1002l\x1b[?1003h\x1b[>4;2m")
     let other = vt.Terminal.new(6, 40)
+    let under = back.format_vt(200)
+    other.feed_str(under)
     other.feed(screen_text(t, 200).view_of())
     assert other.is_alt_screen() && other.modes() == t.modes()
-    assert other.format_vt(0) == t.format_vt(0)
+    assert other.row_text(0) == "menu" && other.cursor() == t.cursor()
+    other.feed_str("\x1b[?1049l")
+    assert other.row_text(1) == "two"
 }

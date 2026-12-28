@@ -8,16 +8,17 @@ pub struct Program {
     priv fd: i32
     priv pid: u32
     priv eof: bool
+    priv ended: bool
 }
 
 pub fn Program.started(move child: pty.Pty) -> Program {
     let fd = child.wait_handle().as_raw_fd() ?? -1
     let pid = child.process_id().raw()
-    Program { own: [move child], fd, pid, eof: false }
+    Program { own: [move child], fd, pid, eof: false, ended: false }
 }
 
 /// Takes ownership of `fd`.
-pub fn Program.returned(fd: i32, pid: u32) -> Program { Program { own: [], fd, pid, eof: false } }
+pub fn Program.returned(fd: i32, pid: u32) -> Program { Program { own: [], fd, pid, eof: false, ended: false } }
 
 pub fn Program.is_returned(p: Program) -> bool { p.own.is_empty() }
 
@@ -53,23 +54,28 @@ pub fn Program.resize(p: Program, rows: u64, cols: u64) needs { pty.PtySys, Hand
     p.own[0].resize(pty.WinSize.new(rows.to_u16(), cols.to_u16())) ?? ()
 }
 
+/// The system said that its first process has ended.
+pub fn Program.has_ended(mut p: Program) { p.ended = true }
+
 /// How it ended, once it has. Only its parent hears that, so for a returned one it is `Unknown`.
 pub fn Program.try_wait(mut p: Program) -> Option<pty.ExitStatus> needs { pty.PtySys, Handoff } {
     if !p.own.is_empty() { return p.own[0].try_wait() }
-    if signal_group(p.pid, 0) { .None } else { .Some(.Unknown) }
+    if !p.ended { p.ended = has_ended(p.pid) }
+    if p.ended { .Some(.Unknown) } else { .None }
 }
 
 /// Asks it to end, as closing a terminal does.
 pub fn Program.hang_up(mut p: Program) needs { pty.PtySys, Handoff } {
-    if p.own.is_empty() { let _ = signal_group(p.pid, 1); return }
+    if p.own.is_empty() { return signal_session(p.pid, 1) }
     p.own[0].signal(.Hangup) ?? ()
 }
 
 /// Closes the terminal, and ends what is left of the program.
 pub fn Program.finish(move p: Program) -> pty.ExitStatus needs { pty.PtySys, Handoff, std.os.Libc } {
-    let Program { own, fd, pid, .. } = move p
+    let Program { own, fd, pid, ended, .. } = move p
     if own.is_empty() {
-        let _ = signal_group(pid, 9)
+        // What a program leaves running when it ends by itself may stay.
+        if !ended { signal_session(pid, 9) }
         std.os.close_quiet(move std.os.from_raw(fd))
     }
     let status: pty.ExitStatus = .Unknown

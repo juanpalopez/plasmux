@@ -20,6 +20,8 @@ pub struct SavedTab {
 pub struct Saved {
     pub version: u32 = 1
     pub current: u64 = 0
+    /// Never used before, so that a number a script remembers cannot come to mean another pane.
+    pub next_pane: u64 = 0
     pub panes: Vec<SavedPane>
     pub tabs: Vec<SavedTab>
 }
@@ -55,7 +57,7 @@ pub fn write_saved(s: Server) -> str {
     for p in s.panes { panes.push(SavedPane { id: p.id, cwd: p.cwd.clone(), name: p.name.clone() }) }
     let tabs: Vec<SavedTab> = []
     for t in s.tabs { tabs.push(SavedTab { name: t.name.clone(), layout: t.layout.clone(), active: t.active }) }
-    std.json.encode(Saved { current: s.current, panes, tabs })
+    std.json.encode(Saved { current: s.current, next_pane: s.next_pane, panes, tabs })
 }
 
 /// Writes the session's layout when it differs from what is on disk.
@@ -141,7 +143,9 @@ pub fn resume(mut s: Server, move back: Vec<Returned>) -> bool needs { System, N
     if s.panes.is_empty() { return false }
     let saved = read_saved(std.sys.Fs.read_text(s.state_file) ?? "")
     if saved is .Some(old) {
-        for t in old.tabs {
+        if old.next_pane < NEW_IDS { s.next_pane = std.num.max<u64>(s.next_pane, old.next_pane) }
+        for k in 0..old.tabs.len() {
+            let t = old.tabs[k]
             let layout = t.layout.clone()
             let left = false
             for id in t.layout.panes() {
@@ -152,8 +156,9 @@ pub fn resume(mut s: Server, move back: Vec<Returned>) -> bool needs { System, N
             let active = if holds(layout, t.active) { t.active } else { layout.panes()[0] }
             s.tabs.push(Tab { id: s.next_tab, name: plain_label(t.name, 40), layout, active, last: 0, zoomed: false })
             s.next_tab += 1
+            // The tab in front, or the last one before it that is still there.
+            if k <= old.current { s.current = s.tabs.len() - 1 }
         }
-        s.current = std.num.min<u64>(old.current, s.tabs.len().saturating_sub(1))
     }
     // Opened just before the end, so the layout does not know them yet.
     for id in homeless {

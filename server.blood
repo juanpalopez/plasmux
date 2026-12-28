@@ -196,7 +196,6 @@ pub struct Server {
     pub trim: bool
     /// The holder, when it is there.
     pub hold: Link
-    pub hold_watch: u8
     /// Since when a new holder is being called, or 0.
     pub hold_call: u64
     pub hold_starts: Vec<u64>
@@ -232,7 +231,7 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
         places: Placement { panes: [], dividers: [] },
         areas: regions(120, 40, false),
         chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, echoed: false, trim: false,
-        hold: no_link(), hold_watch: 0, hold_call: 0, hold_starts: [], settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
+        hold: no_link(), hold_call: 0, hold_starts: [], settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
         theme: plasma_theme(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }
@@ -376,7 +375,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
 
 /// Takes in a pane that an earlier server had. Returns false when its program has ended.
 pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Native } {
-    let Returned { pane: id, pid, fd, note, screen } = move r
+    let Returned { pane: id, pid, fd, note, screen, over } = move r
     if pane_index(s, id) is .Some(_) || !still_there(fd, pid) {
         std.sys.Net.close_quiet(std.os.from_raw(fd))
         return false
@@ -388,9 +387,10 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
     let term = vt.Terminal.new(rows, cols)
     dress(mut term, s.theme)
     term.feed(screen.view_of())
+    term.feed(over.view_of())
     // A program that draws the whole screen does so again when its size changes. The right size
     // comes a moment later, or it might not notice.
-    let nudge = screen.is_empty() || term.is_alt_screen()
+    let nudge = (screen.is_empty() && over.is_empty()) || term.is_alt_screen()
     let shown = if nudge && rows > 1 { rows - 1 } else { rows }
     if shown != rows { term.resize(shown, cols) }
     // Answers to what the old screen said have been given before.
@@ -763,6 +763,8 @@ pub fn arrange(mut s: Server) needs { System, Native } {
         let .Some(i) = pane_index(s, q.pane) else { continue }
         s.panes[i].full = true
         if s.panes[i].rows == q.rect.h && s.panes[i].cols == q.rect.w { continue }
+        // It has the wrong size on purpose, for a moment longer.
+        if s.settle_at != 0 && s.panes[i].pty.is_returned() { continue }
         s.panes[i].rows = q.rect.h
         s.panes[i].cols = q.rect.w
         s.panes[i].term.resize(q.rect.h, q.rect.w)
@@ -1323,6 +1325,7 @@ priv fn look_around(mut s: Server, i: u64) needs { System, Native } {
     if dir != s.panes[i].cwd { s.unsaved = true }
     s.panes[i].cwd = dir
     s.panes[i].branch = branch
+    touch(mut s, i)
     s.chrome_dirty = true
 }
 
@@ -1349,8 +1352,6 @@ priv fn settle(mut s: Server) needs { System, Native } {
 /// be more to do, or 0 when there is nothing left and the server may sleep.
 priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
     let next = see_off(mut s, now)
-    let kept = tend_holder(mut s, now)
-    if kept != 0 { next = soonest(next, kept) }
     if s.settle_at != 0 {
         if now >= s.settle_at { settle(mut s) } else { next = soonest(next, s.settle_at) }
     }
@@ -1389,6 +1390,9 @@ priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
         }
         i += 1
     }
+    // Last, so that it has what the rest of this turn found out.
+    let kept = tend_holder(mut s, now)
+    if kept != 0 { next = soonest(next, kept) }
     // Not between two steps of the same work.
     if s.trim && next != now {
         s.trim = false
@@ -1462,6 +1466,7 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fa
         for ev in ready {
             if (ev.token.raw & TOKEN_EXIT) == 0 { continue }
             if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) {
+                s.panes[i].pty.has_ended()
                 // Its last words may still be waiting to be read.
                 let _ = read_pane(mut s, i)
                 check_text_waits(mut s)
