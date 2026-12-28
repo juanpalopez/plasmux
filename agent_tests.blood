@@ -1,0 +1,21 @@
+namespace plasmux
+
+test "every state has a name that reads back" {
+    for s in [AgentState.Unknown, .Idle, .Working, .Blocked, .Done, .Failed] {
+        assert agent_state(s.name()) == .Some(s)
+    }
+    assert agent_state("busy") is .None
+}
+
+test "a wait can name several states" {
+    assert state_matches(.Blocked, "done, blocked")
+    assert !state_matches(.Working, "done,blocked")
+    assert bad_state("done,bussy") == .Some("bussy")
+    assert bad_state("done,idle") is .None
+}
+
+test "a blocked agent is the most urgent" {
+    for s in [AgentState.Unknown, .Idle, .Working, .Done, .Failed] {
+        assert AgentState.Blocked.urgency() > s.urgency()
+    }
+}

@@ -1,0 +1,302 @@
+/// The command line: what each word asks for, with no I/O.
+namespace plasmux
+
+pub enum Command {
+    Help
+    Version
+    Attach
+    /// The background server itself. People do not type this one.
+    Serve
+    Send(Request)
+    /// A request whose answer may take a while. `limit_ns` is 0 for no limit.
+    Wait { request: Request, limit_ns: u64 }
+    List { json: bool }
+    /// Does nothing, quietly, outside a pane.
+    Status(Request)
+    Hooks
+    Skill
+    Wrong(str)
+}
+
+pub struct Line {
+    pub session: str
+    pub command: Command
+}
+
+/// Where a command runs from: the session and pane its environment names, if any.
+pub struct Inside {
+    pub session: str
+    pub pane: u64
+    pub cwd: str
+}
+
+pub fn parse_id(word: str) -> Option<u64> {
+    if word.len() == 0 || word.len() > 12 { return .None }
+    let n: u64 = 0
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if c < '0' || c > '9' { return .None }
+        n = n * 10 + (c - '0').to_u64()
+    }
+    .Some(n)
+}
+
+/// The words after a command, split into options and the rest.
+struct Words {
+    list: Vec<str>
+    at: u64
+    missing: str
+}
+
+priv fn Words.next(mut w: Words) -> Option<str> {
+    if w.at >= w.list.len() { return .None }
+    w.at += 1
+    .Some(w.list[w.at - 1].clone())
+}
+
+/// The value after an option, or a note that it is missing.
+priv fn Words.value(mut w: Words, option: str) -> str {
+    if w.next() is .Some(v) { return v.clone() }
+    w.missing = option.clone()
+    ""
+}
+
+pub fn parse(args: Vec<str>, here: Inside) -> Line {
+    let w = Words { list: args.clone(), at: 0, missing: "" }
+    let session = if here.session.len() > 0 { here.session.clone() } else { "main" }
+    let word = "attach"
+    while w.next() is .Some(a) {
+        if a == "-s" || a == "--session" {
+            session = w.value(a)
+        } else {
+            word = a.clone()
+            break
+        }
+    }
+    // Pane numbers belong to a session, so this one means nothing in another.
+    let there = Inside { session: session.clone(), pane: if session == here.session { here.pane } else { 0 }, cwd: here.cwd.clone() }
+    let command = if w.missing.len() > 0 {
+        wrong("${w.missing} needs a value")
+    } else if !is_session_name(session) {
+        wrong("'${session}' cannot name a session: use letters, digits, - and _")
+    } else {
+        parse_command(word, mut w, there)
+    }
+    if w.missing.len() > 0 { command = wrong("${w.missing} needs a value") }
+    Line { session, command }
+}
+
+priv fn wrong(why: str) -> Command { .Wrong(why.clone()) }
+
+priv fn extra(word: str, more: str) -> Command { .Wrong("'${more}' is not something ${word} takes (try --help)") }
+
+/// The pane a command names, or the one it runs in.
+priv fn pane_of(word: str, here: Inside) -> Option<u64> {
+    if word == "." || word == "current" { return if here.pane != 0 { .Some(here.pane) } else { .None } }
+    let id = parse_id(word) ?? 0
+    if id == 0 { .None } else { .Some(id) }
+}
+
+priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
+    match word {
+        "help" | "--help" | "-h" => .Help,
+        "version" | "--version" | "-V" => .Version,
+        "attach" | "a" => if w.next() is .Some(more) { extra(word, more) } else { .Attach },
+        "server" => .Serve,
+        "list" | "ls" => {
+            let json = false
+            while w.next() is .Some(a) {
+                if a == "--json" { json = true } else { return extra(word, a) }
+            }
+            .List { json }
+        }
+        "stop" => if w.next() is .Some(more) { extra(word, more) } else { .Send(Request { cmd: "stop" }) },
+        "new" => parse_new(mut w, here),
+        "wait" => parse_wait(mut w, here),
+        "hooks" => {
+            if (w.next() ?? "") == "claude" { .Hooks } else { wrong("which hooks? only 'hooks claude' exists so far") }
+        }
+        "skill" => .Skill,
+        "status" => {
+            let state = w.next() ?? ""
+            if agent_state(state) is .None { return wrong("status is one of working, blocked, done, idle, failed or clear") }
+            let r = Request { cmd: "status", state, pane: here.pane }
+            while w.next() is .Some(a) {
+                if a == "-m" || a == "--message" {
+                    r.text = w.value(a)
+                } else if a == "-p" || a == "--pane" {
+                    let id = w.value(a)
+                    let .Some(pane) = pane_of(id, here) else { return wrong("'${id}' is not a pane number") }
+                    r.pane = pane
+                } else {
+                    return extra(word, a)
+                }
+            }
+            .Status(r)
+        }
+        "read" | "send" | "kill" | "rename" | "focus" => {
+            let id = w.next() ?? ""
+            let .Some(pane) = pane_of(id, here) else {
+                return wrong("${word} needs a pane number first (plasmux list shows them)")
+            }
+            parse_on_pane(word, pane, mut w)
+        }
+        _ => wrong("unknown command '${word}' (try --help)"),
+    }
+}
+
+priv fn parse_on_pane(word: str, pane: u64, mut w: Words) -> Command {
+    let r = Request { cmd: word.clone(), pane }
+    let words: Vec<str> = []
+    let plain = false
+    while w.next() is .Some(a) {
+        if plain {
+            words.push(a.clone())
+        } else if a == "--" {
+            plain = true
+        } else if word == "send" && a == "--enter" {
+            r.enter = true
+        } else if word == "read" && (a == "-n" || a == "--lines") {
+            let n = parse_id(w.value(a)) ?? 0
+            if n == 0 { return wrong("--lines needs a number above 0") }
+            r.lines = n
+        } else if word == "send" || word == "rename" {
+            words.push(a.clone())
+        } else {
+            return extra(word, a)
+        }
+    }
+    for i in 0..words.len() {
+        if i > 0 { r.text.push(" ") }
+        r.text.push(words[i])
+    }
+    if word == "send" && r.text.len() == 0 && !r.enter { return wrong("send what? give it text, --enter or both") }
+    .Send(r)
+}
+
+priv fn parse_new(mut w: Words, here: Inside) -> Command {
+    let r = Request { cmd: "new", pane: here.pane, cwd: here.cwd.clone(), place: "tab" }
+    while w.next() is .Some(a) {
+        match a {
+            "--tab" => { r.place = "tab" }
+            "--right" => { r.place = "right" }
+            "--down" => { r.place = "down" }
+            "--cwd" => { r.cwd = w.value(a) }
+            "--name" => { r.text = w.value(a) }
+            "--" => {
+                while w.next() is .Some(more) { r.args.push(more.clone()) }
+            }
+            _ => {
+                if a.starts_with("-") { return extra("new", a) }
+                r.args.push(a.clone())
+                while w.next() is .Some(more) { r.args.push(more.clone()) }
+            }
+        }
+    }
+    if !r.cwd.starts_with("/") { r.cwd = "${here.cwd}/${r.cwd}" }
+    .Send(r)
+}
+
+priv fn parse_wait(mut w: Words, here: Inside) -> Command {
+    let id = w.next() ?? ""
+    let .Some(pane) = pane_of(id, here) else {
+        return wrong("wait needs a pane number first (plasmux list shows them)")
+    }
+    let r = Request { cmd: "wait", pane, place: "state", state: "blocked,done,failed" }
+    let limit: u64 = 0
+    while w.next() is .Some(a) {
+        match a {
+            "--state" => {
+                r.state = w.value(a)
+                if bad_state(r.state) is .Some(word) { return wrong("'${word}' is not a state") }
+            }
+            "--exit" => { r.place = "exit" }
+            "--text" => {
+                r.place = "text"
+                r.text = w.value(a)
+            }
+            "--timeout" => {
+                let n = parse_id(w.value(a)) ?? 0
+                if n == 0 || n > 10_000_000 { return wrong("--timeout needs a number of seconds above 0") }
+                limit = n * 1_000_000_000
+            }
+            _ => return extra("wait", a),
+        }
+    }
+    .Wait { request: r, limit_ns: limit }
+}
+
+pub fn help() -> str {
+    "plasmux ${VERSION}: a terminal multiplexer for coding agents, written in Blood
+
+usage: plasmux [-s NAME] [command]
+
+  (none), attach          open the session, starting it if needed
+  list [--json]           show every pane and what its agent is doing
+  new [--right | --down] [--cwd DIR] [--name NAME] [-- COMMAND ...]
+                          open a tab, or split the current pane
+  read PANE [--lines N]   print the screen, or the last N lines with history
+  send PANE TEXT [--enter]
+                          type into a pane
+  wait PANE [--state S,S | --text T | --exit] [--timeout SECONDS]
+                          return when it happens; exits 124 on timeout
+  focus PANE              bring a pane to the front
+  rename PANE NAME        name a pane
+  kill PANE               close a pane and stop what runs in it
+  status STATE [-m TEXT]  say what this pane is doing: working, blocked,
+                          done, idle, failed or clear
+  stop                    end the session and everything in it
+  hooks claude            print hooks that make Claude Code report its state
+  skill                   print instructions that teach an agent to use plasmux
+  --version, --help
+
+Inside a session, press ctrl-b and then ? for the keys.
+"
+}
+
+/// Settings for Claude Code. Every hook only reports, and does nothing outside plasmux.
+pub fn claude_hooks() -> str {
+    "{
+  \"hooks\": {
+    \"UserPromptSubmit\": [
+      { \"hooks\": [{ \"type\": \"command\", \"command\": \"plasmux status working\" }] }
+    ],
+    \"PostToolUse\": [
+      { \"hooks\": [{ \"type\": \"command\", \"command\": \"plasmux status working\" }] }
+    ],
+    \"Notification\": [
+      {
+        \"matcher\": \"permission_prompt|elicitation_dialog\",
+        \"hooks\": [{ \"type\": \"command\", \"command\": \"plasmux status blocked\" }]
+      }
+    ],
+    \"Stop\": [
+      { \"hooks\": [{ \"type\": \"command\", \"command\": \"plasmux status done\" }] }
+    ],
+    \"SessionEnd\": [
+      { \"hooks\": [{ \"type\": \"command\", \"command\": \"plasmux status clear\" }] }
+    ]
+  }
+}
+"
+}
+
+pub fn skill_text() -> str {
+    "---
+name: plasmux
+description: Run and watch other programs and agents in terminal panes. Use when PLASMUX_PANE is set and work should happen in another pane.
+---
+
+You are in a plasmux pane when PLASMUX_PANE is set. Other panes are named by number.
+
+- `plasmux list --json` lists panes with their title, directory and state.
+- `plasmux new --right --name tests -- npm test` starts a program beside this pane and prints the new pane's number. `--down` puts it below, `--tab` in a new tab. It does not take the keyboard from the person.
+- `plasmux read 3 --lines 200` prints the last 200 lines of pane 3.
+- `plasmux send 3 \"run the tests\" --enter` types into pane 3 and presses enter.
+- `plasmux wait 3 --state blocked,done,failed --timeout 600` returns when the agent in pane 3 reports one of those states. `--text READY` waits for text on its screen, and `--exit` for the program to end, returning its exit code. Exit code 124 means the time ran out.
+- `plasmux status blocked -m \"which database?\"` tells the person that this pane needs them.
+- `plasmux kill 3` closes a pane. Close only panes you opened.
+
+Prefer `wait` to reading a pane again and again.
+"
+}

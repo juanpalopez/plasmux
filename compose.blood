@@ -1,0 +1,429 @@
+/// Draws panes, their frames, the sidebar and the status bar into a client's cell grid. No I/O.
+namespace plasmux
+
+pub const SIDEBAR_WIDTH: u64 = 28
+/// Below this width the sidebar would crowd the panes, so it stays hidden until asked for.
+pub const SIDEBAR_FROM: u64 = 110
+
+priv const DROP: [str; 11] = [
+    "      ▄█▄",
+    "     ▄███",
+    "    █████ █",
+    "   ██████ ██",
+    "  ███████ ███",
+    " ████████ ████",
+    "█████████ ▀▀▀▀▀",
+    "█████████ █████",
+    "▀████████ ████▀",
+    " ▀███████ ███▀",
+    "   ▀▀████ ▀▀",
+]
+priv const DROP_WIDTH: u64 = 15
+/// The column of the cut, and the first row under the lit pane.
+priv const DROP_CUT: u64 = 9
+priv const DROP_LIT: u64 = 7
+
+pub struct TabLabel {
+    pub name: str
+    pub state: AgentState
+    pub active: bool
+}
+
+pub struct SideRow {
+    pub pane: u64
+    pub name: str
+    pub detail: str
+    pub state: AgentState
+    pub active: bool
+}
+
+pub struct FrameTitle {
+    pub pane: u64
+    pub text: str
+}
+
+/// Everything around the panes.
+pub struct Chrome {
+    pub session: str
+    pub tabs: Vec<TabLabel>
+    pub rows: Vec<SideRow>
+    pub titles: Vec<FrameTitle>
+    pub active_pane: u64
+    pub blocked: u64
+    /// A prompt or a message, which takes the place of the tabs.
+    pub note: str
+    pub alert: bool
+    /// The prefix has been pressed and the next key is a command.
+    pub armed: bool
+    pub help: bool
+    pub theme: Theme
+}
+
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Tab(u64)
+    Pane(u64)
+}
+
+/// A place on screen that answers a click.
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub rect: Rect
+    pub target: Target
+}
+
+/// Where each part of the screen goes.
+@derive(Copy, Eq, Show)
+pub struct Regions {
+    pub side: Rect
+    pub frame: Rect
+    pub panes: Rect
+    pub status: Rect
+}
+
+pub fn regions(cols: u64, rows: u64, sidebar: bool, zoomed: bool) -> Regions {
+    let side_w = if sidebar && cols > SIDEBAR_WIDTH * 2 { SIDEBAR_WIDTH } else { 0 }
+    let bar = if rows > 1 { 1u64 } else { 0u64 }
+    let body = rows - bar
+    let frame = Rect { x: side_w, y: 0, w: cols - side_w, h: body }
+    let panes = if zoomed || frame.w < 3 || frame.h < 3 {
+        frame
+    } else {
+        Rect { x: frame.x + 1, y: 1, w: frame.w - 2, h: frame.h - 2 }
+    }
+    Regions {
+        side: Rect { x: 0, y: 0, w: side_w, h: body },
+        frame,
+        panes,
+        status: Rect { x: 0, y: body, w: cols, h: bar },
+    }
+}
+
+priv fn ink(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
+    terminal.style_fg_bg(fg, bg)
+}
+
+priv fn bold(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
+    terminal.style_full(fg, bg, terminal.ATTR_BOLD)
+}
+
+priv fn area_of(r: Rect) -> ui.tokens.Area { terminal.rect(r.x, r.y, r.w, r.h) }
+
+priv fn color_of(c: vt.PackedColor) -> terminal.Color {
+    match c.to_color() {
+        .Default => .Default,
+        .Indexed(i) => if i < 16 { .Ansi { idx: i } } else { .Palette { idx: i } },
+        .Rgb { r, g, b } => .Rgb { r, g, b },
+    }
+}
+
+priv fn style_of(s: vt.Style) -> terminal.Style {
+    let bits: u16 = s.attrs
+    match s.underline {
+        .None => (),
+        .Curly => { bits = bits | terminal.ATTR_UNDERCURL.bits }
+        _ => { bits = bits | terminal.ATTR_UNDERLINE.bits }
+    }
+    terminal.style_full(color_of(s.fg), color_of(s.bg), terminal.Attr { bits })
+}
+
+/// The cells of viewport row `row` that a selection covers, or an empty range.
+pub fn selected_cols(sel: vt.Selection, abs_row: u64, cols: u64) -> (u64, u64) {
+    let (a, b) = sel.ordered()
+    if abs_row < a.abs_row || abs_row > b.abs_row { return (0, 0) }
+    if sel.kind == .Line { return (0, cols) }
+    if sel.kind == .Block {
+        let lo = std.num.min<u64>(a.col, b.col)
+        let hi = std.num.max<u64>(a.col, b.col)
+        return (lo, std.num.min<u64>(hi + 1, cols))
+    }
+    let from = if abs_row == a.abs_row { a.col } else { 0 }
+    let to = if abs_row == b.abs_row { b.col + 1 } else { cols }
+    (std.num.min<u64>(from, cols), std.num.min<u64>(to, cols))
+}
+
+/// Copies a pane's rows into the grid: all of them, or only the ones that changed. Returns how
+/// many rows it drew.
+pub fn draw_pane(
+    mut g: terminal.Grid,
+    r: Rect,
+    snap: vt.Snapshot,
+    all: bool,
+    sel: Option<vt.Selection>,
+    links: bool,
+) -> u64 {
+    if r.is_empty() { return 0 }
+    terminal.push_clip(mut g, area_of(r))
+    let drawn: u64 = 0
+    let top = snap.scroll.scrollback_len.saturating_sub(snap.scroll.viewport_offset)
+    let blank = terminal.default_style()
+    for i in 0..r.h {
+        if i >= snap.rows.len() {
+            if all { terminal.clear_rect(mut g, terminal.rect(r.x, r.y + i, r.w, 1), blank) }
+            continue
+        }
+        if !all && !snap.rows[i].dirty { continue }
+        drawn += 1
+        let y = r.y + i
+        terminal.clear_rect(mut g, terminal.rect(r.x, y, r.w, 1), blank)
+        for b in snap.rows[i].bg_spans {
+            if b.start_col >= r.w { continue }
+            let w = std.num.min<u64>(b.end_col, r.w) - b.start_col
+            let bg = color_of(vt.PackedColor.from_color(b.color))
+            terminal.clear_rect(mut g, terminal.rect(r.x + b.start_col, y, w, 1), terminal.style_fg_bg(.Default, bg))
+        }
+        for run in snap.rows[i].runs {
+            if run.start_col >= r.w { continue }
+            let room = std.num.min<u64>(run.end_col, r.w) - run.start_col
+            let _ = terminal.put_str_clipped(mut g, r.x + run.start_col, y, room, run.text, style_of(run.style))
+        }
+        if links {
+            for l in snap.rows[i].links {
+                if l.start_col >= r.w || !safe_link(l.uri) { continue }
+                let slot = terminal.link_slot(mut g, l.uri)
+                for c in l.start_col..std.num.min<u64>(l.end_col, r.w) { stamp_link(mut g, r.x + c, y, slot) }
+            }
+        }
+        if sel is .Some(s) {
+            let (from, to) = selected_cols(s, top + i, r.w)
+            for c in from..to { flip(mut g, r.x + c, y) }
+        }
+    }
+    terminal.pop_clip(mut g)
+    drawn
+}
+
+/// A link from a program is written into the client's terminal, so it may hold no control bytes.
+priv fn safe_link(uri: str) -> bool {
+    if uri.len() == 0 || uri.len() > 2048 { return false }
+    for i in 0..uri.len() {
+        let c = uri.byte(i)
+        if c < 0x21 || c > 0x7e { return false }
+    }
+    true
+}
+
+/// Points a cell at link `slot`, which the encoder writes as OSC 8.
+priv fn stamp_link(mut g: terminal.Grid, x: u64, y: u64, slot: u64) {
+    if x >= g.cols || y >= g.rows { return }
+    let at = y * g.cols + x
+    let shift = ui.tokens.CELL_FLAGS_SHIFT
+    let kept = g.next_a.get(at) & ((1u64 << shift) - 1)
+    if slot < (1u64 << (64 - shift)) {
+        g.next_a.set(at, kept | (slot << shift))
+        terminal.mark_row_damaged(mut g, y)
+    }
+}
+
+/// Swaps a cell's colours, which marks it as selected.
+priv fn flip(mut g: terminal.Grid, x: u64, y: u64) {
+    if x >= g.cols || y >= g.rows { return }
+    let at = y * g.cols + x
+    let bit = terminal.ATTR_REVERSE.bits.to_u64() << 32
+    g.next_a.set(at, g.next_a.get(at) ^ bit)
+    terminal.mark_row_damaged(mut g, y)
+}
+
+priv const UP: u8 = 1
+priv const DOWN: u8 = 2
+priv const LEFT: u8 = 4
+priv const RIGHT: u8 = 8
+
+priv fn line_glyph(mask: u8) -> str {
+    match mask {
+        1 | 2 | 3 => "│",
+        4 | 8 | 12 => "─",
+        10 => "┌",
+        6 => "┐",
+        9 => "└",
+        5 => "┘",
+        11 => "├",
+        7 => "┤",
+        14 => "┬",
+        13 => "┴",
+        15 => "┼",
+        _ => " ",
+    }
+}
+
+/// Adds the outline just outside `r` to a map of `frame`'s cells.
+priv fn add_outline(mut mask: Vec<u8>, frame: Rect, r: Rect, bits: u8) {
+    if r.x <= frame.x || r.y <= frame.y { return }
+    let x0 = r.x - 1 - frame.x
+    let y0 = r.y - 1 - frame.y
+    let x1 = r.x + r.w - frame.x
+    let y1 = r.y + r.h - frame.y
+    if x1 >= frame.w || y1 >= frame.h { return }
+    for x in x0..x1 {
+        for y in [y0, y1] {
+            let a = y * frame.w + x
+            mask[a] = mask[a] | (RIGHT & bits)
+            mask[a + 1] = mask[a + 1] | (LEFT & bits)
+        }
+    }
+    for y in y0..y1 {
+        for x in [x0, x1] {
+            let a = y * frame.w + x
+            mask[a] = mask[a] | (DOWN & bits)
+            mask[a + frame.w] = mask[a + frame.w] | (UP & bits)
+        }
+    }
+}
+
+/// The lines between and around panes, each pane's title on its top edge, the active one lit.
+pub fn draw_frame(mut g: terminal.Grid, frame: Rect, panes: Vec<Placed>, chrome: Chrome) {
+    if frame.w < 3 || frame.h < 3 { return }
+    let theme = chrome.theme
+    let mask = std.Vec.filled<u8>(frame.w * frame.h, 0)
+    let lit = std.Vec.filled<u8>(frame.w * frame.h, 0)
+    for p in panes {
+        if p.rect.is_empty() { continue }
+        add_outline(mut mask, frame, p.rect, 15)
+        if p.pane == chrome.active_pane { add_outline(mut lit, frame, p.rect, 15) }
+    }
+    for y in 0..frame.h {
+        for x in 0..frame.w {
+            let m = mask[y * frame.w + x]
+            if m == 0 { continue }
+            let color = if lit[y * frame.w + x] != 0 { theme.accent } else { theme.border }
+            let _ = terminal.put_str_clipped(mut g, frame.x + x, frame.y + y, 1, line_glyph(m), ink(color, .Default))
+        }
+    }
+    for p in panes {
+        if p.rect.w < 6 || p.rect.y == 0 { continue }
+        for t in chrome.titles {
+            if t.pane != p.pane { continue }
+            let style = if p.pane == chrome.active_pane { bold(theme.accent, .Default) } else { ink(theme.quiet, .Default) }
+            let text = " ${t.text} "
+            let _ = terminal.put_str_fit(mut g, p.rect.x + 1, p.rect.y - 1, p.rect.w - 2, text, style, .Right)
+        }
+    }
+}
+
+/// The word for a state, in the colours of the mock-up.
+priv fn state_style(t: Theme, s: AgentState, bg: terminal.Color) -> terminal.Style {
+    match s {
+        .Blocked | .Failed => bold(t.on_alert, t.alert),
+        .Working => ink(t.accent, bg),
+        .Done => ink(t.good, bg),
+        .Idle | .Unknown => ink(t.quiet, bg),
+    }
+}
+
+priv fn draw_drop(mut g: terminal.Grid, t: Theme, x: u64, y: u64) {
+    for i in 0..DROP.len() {
+        let line: str = DROP[i]
+        let col: u64 = 0
+        for ch in line.chars() {
+            if ch != ' ' {
+                let lit = col > DROP_CUT && i < DROP_LIT
+                terminal.put_char(mut g, x + col, y + i, ch, ink(if lit { t.drop_lit } else { t.drop }, t.ground))
+            }
+            col += 1
+        }
+    }
+}
+
+pub fn draw_sidebar(mut g: terminal.Grid, r: Rect, chrome: Chrome, mut hits: Vec<Hit>) {
+    if r.w < 10 || r.h == 0 { return }
+    let t = chrome.theme
+    terminal.push_clip(mut g, area_of(r))
+    terminal.clear_rect(mut g, area_of(r), ink(t.text, t.ground))
+    let y = r.y
+    for agents in [true, false] {
+        let head = false
+        for row in chrome.rows {
+            if (row.state != .Unknown) != agents || y + 2 > r.y + r.h { continue }
+            if !head {
+                let _ = terminal.put_str_clipped(mut g, r.x + 1, y, r.w - 2, if agents { "Agents" } else { "Panes" }, ink(t.quiet, t.ground))
+                y += 1
+                head = true
+            }
+            if y + 2 > r.y + r.h { continue }
+            let bg = if row.active { t.chosen } else { t.ground }
+            let box = Rect { x: r.x, y, w: r.w, h: 2 }
+            terminal.clear_rect(mut g, area_of(box), ink(t.text, bg))
+            let word = if row.state == .Unknown { "" } else { row.state.name() }
+            let word_w = if word.len() == 0 { 0u64 } else { word.len() + 2 }
+            let _ = terminal.put_str_fit(mut g, r.x + 1, y, r.w - 2 - word_w, row.name, bold(t.text, bg), .Right)
+            if word_w > 0 {
+                let _ = terminal.put_str(mut g, r.x + r.w - word_w, y, " ${word} ", state_style(t, row.state, bg))
+            }
+            let _ = terminal.put_str_fit(mut g, r.x + 1, y + 1, r.w - 2, row.detail, ink(t.quiet, bg), .Right)
+            hits.push(Hit { rect: box, target: .Pane(row.pane) })
+            y += 2
+        }
+        if head { y += 1 }
+    }
+    if y + DROP.len() + 3 <= r.y + r.h {
+        let top = r.y + r.h - DROP.len() - 2
+        draw_drop(mut g, t, r.x + (r.w - DROP_WIDTH) / 2, top)
+        let name = "plasmux ${VERSION}"
+        let _ = terminal.put_str(mut g, r.x + (r.w - name.len()) / 2, top + DROP.len(), name, ink(t.text, t.ground))
+    }
+    terminal.pop_clip(mut g)
+}
+
+pub fn draw_status(mut g: terminal.Grid, r: Rect, chrome: Chrome, mut hits: Vec<Hit>) {
+    if r.is_empty() { return }
+    let t = chrome.theme
+    let bg = if chrome.alert { t.alert } else { t.accent }
+    let fg = if chrome.alert { t.on_alert } else { t.on_accent }
+    terminal.clear_rect(mut g, area_of(r), ink(fg, bg))
+    if chrome.note.len() > 0 {
+        let _ = terminal.put_str_fit(mut g, r.x + 1, r.y, r.w.saturating_sub(2), chrome.note, bold(fg, bg), .Right)
+        return
+    }
+    let right = r.x + r.w
+    if chrome.blocked > 0 {
+        let word = if chrome.blocked == 1 { " 1 agent blocked " } else { " ${chrome.blocked} agents blocked " }
+        if r.w > word.len() + 20 {
+            right -= word.len() + 1
+            let _ = terminal.put_str(mut g, right, r.y, word, bold(t.on_alert, t.alert))
+        }
+    }
+    let x = r.x + 1
+    let head = if chrome.armed { "ctrl-b" } else { chrome.session }
+    x = terminal.put_str_fit(mut g, x, r.y, 20, head, bold(t.on_accent, t.accent), .Right) + 1
+    for i in 0..chrome.tabs.len() {
+        let n = i + 1
+        let mark = if chrome.tabs[i].state.urgency() > 1 { " ${chrome.tabs[i].state.mark()}" } else { "" }
+        let text = " ${n} ${chrome.tabs[i].name}${mark} "
+        if x + 4 >= right { break }
+        let style = if chrome.tabs[i].active { bold(t.text, t.ground) } else { bold(t.on_accent, t.accent) }
+        let end = terminal.put_str_fit(mut g, x, r.y, std.num.min<u64>(right - x, 28), text, style, .Right)
+        hits.push(Hit { rect: Rect { x, y: r.y, w: end - x, h: 1 }, target: .Tab(i) })
+        x = end
+    }
+}
+
+/// The list of keys, in a box over the middle of the panes.
+pub fn draw_help(mut g: terminal.Grid, t: Theme, area: Rect) {
+    let lines = help_lines()
+    let w: u64 = 60
+    let h = lines.len() + 4
+    if area.w < w || area.h < h { return }
+    let r = Rect { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h }
+    terminal.clear_rect(mut g, area_of(r), ink(t.text, t.ground))
+    terminal.draw_box(mut g, area_of(r), .Single, ink(t.accent, t.ground))
+    let _ = terminal.put_str(mut g, r.x + 2, r.y, " ctrl-b, then ", bold(t.accent, t.ground))
+    for i in 0..lines.len() {
+        let y = r.y + 2 + i
+        let _ = terminal.put_str(mut g, r.x + 3, y, lines[i].0, bold(t.accent, t.ground))
+        let _ = terminal.put_str(mut g, r.x + 18, y, lines[i].1, ink(t.text, t.ground))
+    }
+}
+
+/// Text from a program, made safe to show in the sidebar and on borders.
+pub fn plain_label(s: str, max: u64) -> str {
+    let clean = terminal.sanitize(s)
+    let out = ""
+    let n: u64 = 0
+    for ch in clean.chars() {
+        if n >= max { break }
+        if ch < 0x20 { continue }
+        out.push_char(ch)
+        n += 1
+    }
+    out.trim()
+}

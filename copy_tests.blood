@@ -1,0 +1,93 @@
+namespace plasmux
+
+priv fn filled(rows: u64, lines: u64) -> vt.Terminal {
+    let t = vt.Terminal.new(rows, 20)
+    for i in 0..lines {
+        if i > 0 { t.feed(b"\r\n") }
+        t.feed("line ${i} end")
+    }
+    t
+}
+
+priv fn start(t: vt.Terminal) -> CopyView {
+    let snap = vt.Snapshot.empty()
+    t.snapshot_into(mut snap)
+    copy_start(t, snap, false)
+}
+
+priv fn press(mut t: vt.Terminal, mut v: CopyView, keys: str) -> str {
+    for ch in keys.chars() {
+        let step = copy_key(mut t, mut v, KeyIn { code: ch }, 20)
+        if step is .Take(text) { return text.clone() }
+        if step is .Leave { return "left" }
+    }
+    ""
+}
+
+test "a line is selected and copied" {
+    let t = filled(4, 10)
+    let v = start(t)
+    assert v.row == 9
+    assert press(mut t, mut v, "kkVy").trim() == "line 7 end"
+}
+
+test "words are stepped over and copied" {
+    let t = filled(4, 3)
+    let v = start(t)
+    assert press(mut t, mut v, "0wvw") == ""
+    assert press(mut t, mut v, "hhy") == "2"
+}
+
+test "the view follows the cursor to the top and back" {
+    let t = filled(4, 50)
+    let v = start(t)
+    let _ = press(mut t, mut v, "g")
+    assert v.top == 0
+    assert t.viewport_offset() == t.scrollback_len()
+    let _ = press(mut t, mut v, "G")
+    assert t.viewport_offset() == 0
+}
+
+test "the view stays put while the program writes" {
+    let t = filled(4, 50)
+    let v = start(t)
+    let _ = press(mut t, mut v, "kkkkkk")
+    let top = v.top
+    for i in 0..10 { t.feed("\r\nmore ${i}") }
+    copy_sync(mut t, mut v)
+    assert v.top == top
+    assert t.scrollback_len() - t.viewport_offset() == top
+}
+
+test "search goes back, repeats and wraps" {
+    let t = filled(4, 30)
+    let v = start(t)
+    let _ = press(mut t, mut v, "?LINE 2")
+    let _ = copy_key(mut t, mut v, KeyIn { code: terminal.KEY_ENTER }, 20)
+    assert v.row == 29
+    assert v.col == 0
+    let _ = press(mut t, mut v, "n")
+    assert v.row == 28
+    let _ = press(mut t, mut v, "NN")
+    assert v.row == 2
+}
+
+test "escape stops selecting first, then leaves" {
+    let t = filled(4, 3)
+    let v = start(t)
+    let _ = press(mut t, mut v, "v")
+    let esc = KeyIn { code: terminal.KEY_ESCAPE }
+    assert copy_key(mut t, mut v, esc, 20) is .Stay
+    assert copy_key(mut t, mut v, esc, 20) is .Leave
+}
+
+test "a path is one word" {
+    let t = vt.Terminal.new(2, 40)
+    t.feed("see src/main.blood:12 now")
+    assert word_at(t, 0, 8, 40) == (4, 20)
+}
+
+test "dropping the last character keeps text whole" {
+    assert drop_last("aé") == "a"
+    assert drop_last("") == ""
+}

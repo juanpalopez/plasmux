@@ -1,0 +1,45 @@
+namespace plasmux
+
+test "frames are found one after another and never early" {
+    let b = std.bytes.Bytes.new()
+    put_frame(mut b, K_KEY, b"abc")
+    put_frame(mut b, K_PASTE, b"")
+    assert scan_frame(b, 0) is .Whole(f) && f.kind == K_KEY && f.from == 5 && f.to == 8
+    assert scan_frame(b, 8) is .Whole(g) && g.kind == K_PASTE && g.from == g.to
+    assert scan_frame(b, 13) is .Partial
+    b.truncate(7)
+    assert scan_frame(b, 0) is .Partial
+}
+
+test "a frame that claims too much is refused" {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(0xffff_ffff)
+    b.push_byte(1)
+    assert scan_frame(b, 0) is .Bad
+    let z = std.bytes.Bytes.new()
+    z.push_u32_le(0)
+    z.push_byte(1)
+    assert scan_frame(z, 0) is .Bad
+}
+
+test "keys, mouse and sizes come back as they went" {
+    let k = KeyIn { code: 'A', mods: 1, kind: 2, key: 'a', us_key: 'q' }
+    assert get_key(key_body(k).view_of()) == .Some(k)
+    let m = MouseIn { kind: 2, button: 1, mods: 4, col: 300, row: 7 }
+    assert get_mouse(mouse_body(m).view_of()) == .Some(m)
+    assert get_size(size_body(200, 50).view_of()) == .Some((200u16, 50u16))
+    assert get_key(b"short") is .None
+}
+
+test "an attach carries its version, size, look and directory" {
+    let a = Attach { version: 9, cols: 120, rows: 40, look: TermLook { depth: 3, sync: true }, cwd: "/tmp/é" }
+    assert get_attach(attach_body(a).view_of()) == .Some(a)
+    assert get_attach(b"no") is .None
+}
+
+test "a request may leave fields out" {
+    let r: Request = std.json.decode("{\"cmd\":\"list\"}")?
+    assert r.cmd == "list"
+    assert r.version == PROTOCOL
+    assert r.args.is_empty()
+}

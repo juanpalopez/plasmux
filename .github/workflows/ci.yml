@@ -33,5 +33,12 @@ jobs:
       - name: Build and run
         run: |
           mkdir -p out
-          blood build -o out/plasmux
+          blood build -o out/plasmux --release
           ./out/plasmux --version
+      - name: Drive the built program in a real terminal
+        run: python3 e2e/drive.py out/plasmux
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plasmux-${{ matrix.name }}
+          path: out/plasmux
+          retention-days: 14
