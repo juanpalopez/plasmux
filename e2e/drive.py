@@ -261,6 +261,12 @@ def main():
     check("new leaves the focus alone", active()["id"] == 1, panes())
     check("waits for text", run("wait", job, "--text", "READY", "--timeout", "10")[0] == 0)
     check("waits for the exit code", run("wait", job, "--exit", "--timeout", "10")[0] == 7)
+    # Not a shell, because some shells take the terminal as their own when nobody else has.
+    plain = run("new", "--tab", "--", "sleep", "60")[1].strip()
+    time.sleep(0.3)
+    run("send", plain, "\x03")
+    check("ctrl-c ends a program that is not a shell", run("wait", plain, "--exit", "--timeout", "5")[0] == 130)
+    check("says that a program is missing", run("new", "--tab", "--", "no-such-program")[0] == 1)
     left = run("new", "--tab", "--", "sh", "-c", "sleep 3 & sleep 1; exit 5")[1].strip()
     check("sees an exit while a child holds the terminal", run("wait", left, "--exit", "--timeout", "2")[0] == 5)
     trap = run("new", "--tab", "--", "sh", "-c", f"trap 'echo bye >{HOME}/bye; exit 9' HUP; echo UP; while :; do sleep 0.1; done")[1].strip()

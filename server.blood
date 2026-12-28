@@ -360,7 +360,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
     let there = cwd.len() > 0 && (std.sys.Fs.exists(cwd) ?? false)
     let child = Program.start(Starting {
         program: program.clone(), args: rest, cwd: if there { cwd.clone() } else { std.sys.Env.var("HOME") ?? "/" },
-        set, unset, rows: r, cols: c,
+        set, unset, rows: r, cols: c, me: std.sys.Process.self_path() ?? "",
     })?
     let fd = child.fd()
     let pid = child.pid()

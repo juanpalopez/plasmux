@@ -5,7 +5,7 @@ bundle Starts = { Terminals, Handoff, std.sys.ProcSys, std.sys.SystemFs, std.os.
 priv fn sh(line: str) -> Starting {
     Starting {
         program: "sh", args: ["-c", line.clone()], cwd: "/usr",
-        set: [("GREETING", "hello there"), ("PS1", "> ")], unset: ["HOME"], rows: 33, cols: 77,
+        set: [("GREETING", "hello there"), ("PS1", "> ")], unset: ["HOME"], rows: 33, cols: 77, me: "",
     }
 }
 

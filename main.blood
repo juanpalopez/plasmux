@@ -8,6 +8,11 @@ pub fn main() -> u8 needs { System, std.os.ExitCleanup } fails { std.sys.IoError
 }
 
 priv fn run() -> u8 needs { Screen } fails { std.sys.IoError } {
+    let words = std.os.args()
+    if std.os.target() is .MacOs && !words.is_empty() && words[0] == CLAIM {
+        words.drop_front(1)
+        return claim_terminal(words)
+    }
     let here = Inside {
         session: std.sys.Env.var("PLASMUX_SESSION") ?? "",
         pane: parse_id(std.sys.Env.var("PLASMUX_PANE") ?? "") ?? 0,

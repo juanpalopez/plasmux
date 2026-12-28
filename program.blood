@@ -40,7 +40,12 @@ pub struct Starting {
     pub unset: Vec<str>
     pub rows: u64
     pub cols: u64
+    /// The plasmux program, which macOS needs for `claim_terminal`, or `""` to do without.
+    pub me: str
 }
+
+/// The hidden command that runs `claim_terminal`.
+pub const CLAIM: str = "claim-terminal"
 
 /// How long a killed program may take to be gone.
 priv const KILL_NS: u64 = 500_000_000
@@ -119,7 +124,16 @@ priv fn start_in(fd: i32, s: Starting) -> u32
     set_size(other, s.rows, s.cols)
     keep_descriptors()
 
-    let argv: Vec<str> = [s.program.clone()]
+    let argv: Vec<str> = []
+    let program = s.program.clone()
+    if s.me.len() > 0 && std.os.target() is .MacOs {
+        // Said now, because later nobody is left to say it to.
+        if !can_find(program, s.cwd) { failing(std.os.ENOENT, program)? }
+        program = s.me.clone()
+        argv.push(program.clone())
+        argv.push(CLAIM.clone())
+    }
+    argv.push(s.program.clone())
     for a in s.args { argv.push(a.clone()) }
     let envp = child_env(std.sys.inherited_env(), s.set, s.unset)
     let actions = std.sys.SpawnActions { words: [0; 12] }
@@ -128,7 +142,7 @@ priv fn start_in(fd: i32, s: Starting) -> u32
     let pid: u64 = 0
     let code = std.sys.ProcSys.attrs_init(mut attrs)
     if code == 0 {
-        code = spawn_with(mut actions, mut attrs, path, s, argv, envp, mut pid)
+        code = spawn_with(mut actions, mut attrs, path, program, s.cwd, argv, envp, mut pid)
         let _ = std.sys.ProcSys.attrs_destroy(mut attrs)
     }
     let _ = std.sys.ProcSys.actions_destroy(mut actions)
@@ -137,14 +151,14 @@ priv fn start_in(fd: i32, s: Starting) -> u32
 }
 
 /// Returns 0 and the new process in `pid`, or an error number.
-priv fn spawn_with(mut actions: std.sys.SpawnActions, mut attrs: std.sys.SpawnAttrs, path: str, s: Starting,
+priv fn spawn_with(mut actions: std.sys.SpawnActions, mut attrs: std.sys.SpawnAttrs, path: str, program: str, cwd: str,
     argv: Vec<str>, envp: Vec<str>, mut pid: u64) -> i32 needs { std.sys.ProcSys } {
-    // The first process of a new session takes the terminal it opens as its own, which is what
-    // makes Ctrl-C and job control work.
+    // On Linux the first process of a new session takes the terminal it opens as its own, which is
+    // what makes Ctrl-C and job control work. On macOS it does not: see `claim_terminal`.
     let code = std.sys.ProcSys.actions_open(mut actions, 0, path, std.os.O_RDWR, 0)
     if code == 0 { code = std.sys.ProcSys.actions_dup(mut actions, 0, 1) }
     if code == 0 { code = std.sys.ProcSys.actions_dup(mut actions, 0, 2) }
-    if code == 0 && s.cwd.len() > 0 { code = std.sys.actions_dir(mut actions, s.cwd) }
+    if code == 0 && cwd.len() > 0 { code = std.sys.actions_dir(mut actions, cwd) }
     let flags = std.sys.SPAWN_SETSID | std.sys.SPAWN_SETSIGDEF | std.sys.SPAWN_SETSIGMASK
     if std.os.target() is .MacOs { flags = flags | SPAWN_CLOEXEC_DEFAULT }
     if code == 0 { code = std.sys.ProcSys.attrs_flags(mut attrs, flags) }
@@ -156,12 +170,59 @@ priv fn spawn_with(mut actions: std.sys.SpawnActions, mut attrs: std.sys.SpawnAt
     if code == 0 { code = std.sys.ProcSys.attrs_sigdefault(mut attrs, mut all) }
     if code != 0 { return code }
     let child = std.sys.SpawnPid { value: 0 }
-    try { code = std.sys.ProcSys.spawn_attrs(mut child, s.program, .Some(actions), .Some(attrs), argv, envp)? } catch {
+    try { code = std.sys.ProcSys.spawn_attrs(mut child, program, .Some(actions), .Some(attrs), argv, envp)? } catch {
         std.os.Errno { code: why } => return why,
     }
     if code == 0 { pid = child.value.to_u64() }
     code
 }
+
+/// Whether there is such a program, as the system will look for it from `cwd`.
+priv fn can_find(program: str, cwd: str) -> bool needs { std.os.Libc, std.sys.ProcSys } {
+    if program.contains("/") { return is_there(if program.starts_with("/") { program.clone() } else { "${cwd}/${program}" }) }
+    for entry in std.sys.inherited_env() {
+        if !entry.starts_with("PATH=") { continue }
+        let dirs = entry[5..entry.len()].clone()
+        for dir in dirs.split(":") {
+            if is_there("${dir}/${program}") { return true }
+        }
+    }
+    false
+}
+
+priv fn is_there(path: str) -> bool needs { std.os.Libc } {
+    try {
+        std.os.close_quiet(move std.os.from_raw(std.os.Libc.open(path, 0, 0)?))
+        true
+    } catch {
+        // One may be allowed to run what one may not read.
+        std.os.Errno { code } => code != std.os.ENOENT && code != std.os.ENOTDIR,
+    }
+}
+
+/// What a new process on macOS does before it becomes the program in `argv`: it takes the terminal
+/// it was given as its own. Returns only when that program cannot start.
+pub fn claim_terminal(argv: Vec<str>) -> u8 needs { Handoff, std.sys.ProcSys, std.sys.Stdio } {
+    if argv.is_empty() { return 2 }
+    let _ = Handoff.claim(0, CLAIM_TERMINAL, 0)
+    let attrs = std.sys.SpawnAttrs { words: [0; 48] }
+    let code = std.sys.ProcSys.attrs_init(mut attrs)
+    if code == 0 { code = std.sys.ProcSys.attrs_flags(mut attrs, SPAWN_SETEXEC) }
+    let unused = std.sys.SpawnPid { value: 0 }
+    if code == 0 {
+        // It takes the place of this process, and does not return.
+        code = try { std.sys.ProcSys.spawn_attrs(mut unused, argv[0], .None, .Some(attrs), argv, std.sys.inherited_env())? } catch {
+            std.os.Errno { code: why } => why,
+        }
+    }
+    std.sys.Stdio.eprintln("plasmux: could not start ${argv[0]}: error ${code}")
+    127
+}
+
+/// `TIOCSCTTY` on macOS.
+priv const CLAIM_TERMINAL: u64 = 0x2000_7461
+/// macOS alone has it: `posix_spawn` then replaces the process that calls it.
+priv const SPAWN_SETEXEC: i16 = 0x40
 
 /// Takes ownership of `fd`.
 pub fn Program.returned(fd: i32, pid: u32) -> Program { Program { fd, pid, own: false, eof: false, ended: .None } }

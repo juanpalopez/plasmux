@@ -3,7 +3,7 @@ namespace plasmux
 bundle Handing = { Handoff, Terminals, std.sys.SystemFs, std.os.Libc, std.sys.Unix.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.ProcSys, std.sys.Clock.Live, std.test.TrapChild }
 
 priv fn shell_in(cwd: str) -> Starting {
-    Starting { program: "/bin/sh", args: [], cwd: cwd.clone(), set: [], unset: [], rows: 24, cols: 80 }
+    Starting { program: "/bin/sh", args: [], cwd: cwd.clone(), set: [], unset: [], rows: 24, cols: 80, me: "" }
 }
 
 /// Types `line` into the terminal behind `fd` and reads until `want` shows, for five seconds. It
