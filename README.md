@@ -24,7 +24,7 @@ The approach follows [Blood Browser](https://github.com/context-dot-dev/blood-br
 - Copy mode with vi keys and search, 10,000 lines of history, and the system clipboard.
 - Tabs, splits and folders come back after a restart. The programs in them do not.
 
-Not there yet: a config file, a choice of themes, remote sessions, and packaged releases.
+Not there yet: a config file, remote sessions, and packaged releases.
 
 ## Build from source
 
