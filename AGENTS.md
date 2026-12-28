@@ -18,7 +18,7 @@ python3 e2e/drive.py out/plasmux  # drives the built program in a real terminal
 python3 e2e/fuzz.py out/plasmux   # throws nonsense at it for 30 seconds
 ```
 
-Before every push, run all of them. Before a release, `python3 e2e/soak.py out/plasmux` also runs 100 printing panes for a day. CI runs the same steps on Linux x64, Linux arm64 and Apple silicon. State which platforms you tested yourself.
+Before every push, run all of them. Before a release, `python3 e2e/soak.py out/plasmux` also runs 100 printing panes for a day; the `soak` workflow does it for up to 5 hours. CI runs the same steps on Linux x64, Linux arm64 and Apple silicon. State which platforms you tested yourself.
 
 Learn the language from the installed toolchain, not from memory, because Blood is pre-alpha and changes often: `blood guide` for the language, `blood guide std` for the standard library, `blood guide list` for all topics.
 
