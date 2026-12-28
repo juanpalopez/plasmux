@@ -94,7 +94,8 @@ b{font-weight:700}.mu{color:var(--mu)}.ac{color:var(--ac)}
 .pane.on pre::after{content:"";display:inline-block;width:0.692em;height:1.308em;background:var(--ac);vertical-align:-0.231em}
 .foot{display:flex;align-items:center;gap:1.077em;white-space:nowrap;background:var(--ac);color:var(--oa);padding:0.3em 1.077em;font-weight:700}
 .foot .tab{background:var(--bg);color:var(--fg);padding:0 0.7em;display:flex;gap:0.8em}.foot .tab .stop{margin:0 -0.7em 0 0;height:1.6em;line-height:1.6}
-.foot .al:last-child{margin-left:auto}
+.foot .next{display:flex;align-items:center;gap:0.8em}.foot .done{border-color:currentColor}
+.foot .help{margin-left:auto;font-weight:400}
 .ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
 .ctl button{font:inherit;font-size:13px;color:var(--clot);background:none;border:2px solid var(--clot);padding:9px 14px;min-height:44px;cursor:pointer}
 .ctl button:hover{background:var(--serum)}
@@ -180,16 +181,16 @@ i{font-style:normal}
 
 <section id="preview" aria-labelledby="pvt">
 <div class="pv" id="pv" data-theme="plasma">
-<div class="top"><span id="pvt">plasmux</span><b>Design preview, not the app</b></div>
+<div class="top"><span id="pvt">plasmux</span><b>Demo in your browser, not the app</b></div>
 <div class="mid">
 <div class="side"><p>Agents</p><ul>
-<li><i class="m stop"></i><b>codex</b><span class="al">blocked</span><span class="mu">plasmux / build</span></li>
-<li><i class="m done"></i><b>opencode</b><span class="">done</span><span class="mu">docs / site</span></li>
-<li class="sel"><i class="m work"></i><b>claude</b><span class="ac">working</span><span class="mu">plasmux / build</span></li>
-<li><i class="m idle"></i><b>claude</b><span class="mu">idle</span><span class="mu">api / tests</span></li>
-</ul><p>Workspaces</p><ul>
-<li class="sel"><i class="m stop"></i><b>plasmux</b><span></span><span class="mu">fix/split-ratio</span></li>
-<li><i class="m done"></i><b>docs</b><span></span><span class="mu">main</span></li>
+<li><i class="m stop"></i><b>codex</b><span class="al">blocked</span><span class="mu">push to origin?</span></li>
+<li><i class="m done"></i><b>opencode</b><span class="">done</span><span class="mu">page is ready</span></li>
+<li class="sel"><i class="m work"></i><b>claude</b><span class="ac">working</span><span class="mu">fixing splits</span></li>
+<li><i class="m idle"></i><b>claude</b><span class="mu">idle</span><span class="mu">api tests</span></li>
+</ul><p>Tabs</p><ul>
+<li class="sel"><i class="m stop"></i><b>build</b><span class="mu">1</span><span class="mu">fix/split-ratio</span></li>
+<li><i class="m done"></i><b>docs</b><span class="mu">2</span><span class="mu">main</span></li>
 </ul></div>
 <div id="panes" tabindex="0" role="group" aria-label="Preview panes" aria-describedby="keys">
 <div class="split row">
@@ -213,12 +214,12 @@ nothing to commit
 
 <i class="ac">~/plasmux $</i> </pre></div>
 </div></div></div></div>
-<div class="foot"><span>plasmux</span><span class="tab">1 build<i class="m stop"></i></span><span>2 logs</span><span>3 notes</span><span class="al">1 needs you</span></div>
+<div class="foot"><span>main</span><span class="tab">1 build<i class="m stop"></i></span><span class="next">2 docs<i class="m done"></i></span><span class="help">ctrl-b ? for keys</span><span class="al">1 needs you</span></div>
 </div>
 <div id="js" hidden>
 <div class="ctl"><button type="button" data-do="right">Split right</button><button type="button" data-do="down">Split down</button><button type="button" data-do="close">Close pane</button><button type="button" data-do="reset">Reset</button></div>
 <p class="keys" id="keys"><span class="mouse">Click a pane to select it, then use % and " to split, arrows to move, x to close. Esc leaves the preview.</span><span class="touch">Tap a pane to select it, then split or close it.</span></p>
-<div class="themes" role="group" aria-label="Planned themes">
+<div class="themes" role="group" aria-label="Themes">
 <button type="button" data-theme="plasma" data-set="plasma" data-caption="Human plasma is pale yellow. It carries everything else in the blood." aria-pressed="true"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Plasma</span></button>
 <button type="button" data-theme="artery" data-set="artery" data-caption="Human blood turns bright red when it picks up oxygen." aria-pressed="false"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Artery</span></button>
 <button type="button" data-theme="horseshoe" data-set="horseshoe" data-caption="Horseshoe crab blood carries oxygen with copper, which turns it blue." aria-pressed="false"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Horseshoe</span></button>
@@ -238,9 +239,9 @@ nothing to commit
 <!-- UPDATE: ledger -->
 <h2>What works today</h2>
 <h3>Working</h3>
-<ul class="led ok"><li>Tabs and split panes, with tmux’s keys and the mouse</li><li>Sessions that keep running after you detach</li><li>Agent states in a sidebar, and a key that jumps to the one that has waited longest</li><li>Commands that let scripts and agents open, read and type into panes</li><li>Copy mode with search, and 10,000 lines of history</li></ul>
+<ul class="led ok"><li>Tabs and split panes, with tmux’s keys and the mouse</li><li>Sessions that keep running after you detach</li><li>A sidebar with your agents, the ones that need you first</li><li>One key to the agent that has waited longest, and a searchable list of every pane</li><li>These six themes, and one that keeps your terminal’s own colours</li><li>One pane at a time on narrow screens</li><li>Commands that let scripts and agents open, read and type into panes</li><li>Copy mode with search, and 10,000 lines of history</li></ul>
 <h3>Not yet</h3>
-<ul class="led"><li>The new look shown above</li><li>A choice of themes, and a config file</li><li>Remote sessions</li><li>Release downloads</li></ul>
+<ul class="led"><li>A config file</li><li>Remote sessions</li><li>Release downloads</li></ul>
 <!-- /UPDATE -->
 <p>plasmux is young and has had little use outside its own tests, so expect rough edges. <a href="https://github.com/juanpalopez/plasmux/milestones">Follow the milestones</a></p>
 </section>
