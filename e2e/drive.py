@@ -26,7 +26,8 @@ import time
 
 HOME = tempfile.mkdtemp(prefix="plasmux-e2e-", dir="/tmp")
 # A copy of its own, so that the processes this test kills can only be the ones it started.
-BINARY = shutil.copy(sys.argv[1], HOME + "/plasmux")
+# Resolved, because /tmp is a link on a Mac and plasmux starts its server by the real path.
+BINARY = shutil.copy(sys.argv[1], os.path.realpath(HOME) + "/plasmux")
 os.chmod(HOME, 0o700)
 ENV = {k: v for k, v in os.environ.items() if not k.startswith("PLASMUX")}
 ENV.update(
@@ -287,7 +288,10 @@ def main():
     check("adds hooks", code == 0 and "Stop" in added["hooks"] and "PermissionRequest" in added["hooks"], (out, err, added))
     check("keeps a linked file and its mode", os.path.islink(link) and os.stat(link).st_mode & 0o777 == 0o640)
     command = added["hooks"]["PermissionRequest"][0]["hooks"][0]["command"]
-    run("send", str(right), command + "; sleep 0.5", "--enter")
+    # From a program that goes on for a moment, as an agent does, or the state would clear at once.
+    with open(HOME + "/hook.sh", "w") as f:
+        f.write(command + "\nsleep 1\n")
+    run("send", str(right), f"sh {HOME}/hook.sh", "--enter")
     check("a hook reports from a pane", run("wait", str(right), "--state", "blocked", "--timeout", "5")[0] == 0, panes())
     run("send", str(right), "sh -c 'printf \"\\033]7501;state=working\\007\"; sleep 1'", "--enter")
     check("a program reports", run("wait", str(right), "--state", "working", "--timeout", "5")[0] == 0, panes())
