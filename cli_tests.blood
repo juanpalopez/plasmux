@@ -80,3 +80,12 @@ test "a pane number does not carry over to another session" {
     let pane = match l.command { .Send(r) => r.pane, _ => 9 }
     assert pane == 0
 }
+
+test "hooks are shown, added and removed by agent" {
+    assert line(["hooks"]) is .HooksList
+    assert line(["hooks", "codex"]) is .HooksShow(.Codex)
+    assert line(["hooks", "install", "claude"]) is .HooksEdit { agent: .Claude, add: true }
+    assert line(["hooks", "remove", "opencode"]) is .HooksEdit { agent: .OpenCode, add: false }
+    assert line(["hooks", "install"]) is .Wrong(_)
+    assert line(["hooks", "install", "claude", "codex"]) is .Wrong(_)
+}

@@ -1,0 +1,76 @@
+namespace plasmux
+
+const MINE: str = "{
+    \"model\": \"opus\",
+    \"hooks\": {
+        \"Stop\": [
+            {
+                \"hooks\": [
+                    {
+                        \"type\": \"command\",
+                        \"command\": \"say finished\"
+                    }
+                ]
+            }
+        ],
+        \"Mine\": []
+    },
+    \"big\": 12345678901234567890.50,
+    \"last\": \"caf\\u00e9\"
+}
+"
+
+priv fn parsed(s: str) -> std.json.Value { std.json.decode_value_bytes(std.bytes.of_str(s).view_of(), 64) ?? .Null }
+
+test "adding and removing hooks gives the same settings back" {
+    let added = edit_settings(MINE, true) ?? ""
+    assert added.contains("say finished")
+    assert added.contains("status working")
+    assert added.contains("12345678901234567890.50")
+    let back = edit_settings(added, false) ?? ""
+    assert parsed(back) == parsed(MINE)
+    assert back.contains("\n    \"model\"")
+}
+
+test "adding hooks twice adds them once" {
+    let once = edit_settings(MINE, true) ?? ""
+    assert once.len() > MINE.len()
+    assert (edit_settings(once, true) ?? "") == once
+}
+
+test "hooks from an earlier version are replaced" {
+    let old = "{\"hooks\": {\"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"plasmux status done\"}]}]}}"
+    let new = edit_settings(old, true) ?? ""
+    assert !new.contains("\"plasmux status done\"")
+    assert new == (edit_settings("", true) ?? "")
+    assert (edit_settings(old, false) ?? "").trim() == "{}"
+}
+
+test "a hook beside ours in one group stays" {
+    let both = "{\"hooks\":{\"Stop\":[{\"matcher\":\"x\",\"hooks\":[{\"command\":\"plasmux status done\"},{\"command\":\"mine\"}]}]}}"
+    let left = edit_settings(both, false) ?? ""
+    assert left.contains("mine") && left.contains("matcher") && !left.contains("plasmux")
+}
+
+test "removing hooks that are not there changes no byte" {
+    let odd_spacing = "{ \"a\":1,\n\t\"hooks\" : {} }"
+    assert (edit_settings(odd_spacing, false) ?? "") == odd_spacing
+    assert (edit_settings("", false) ?? "x") == ""
+}
+
+test "settings keep their tabs" {
+    let added = edit_settings("{\n\t\"a\": {\n\t\t\"b\": 1\n\t}\n}\n", true) ?? ""
+    assert added.starts_with("{\n\t\"a\": {\n\t\t\"b\": 1\n\t},\n\t\"hooks\": {")
+}
+
+test "settings that are not understood are refused" {
+    for bad in ["{ // a comment\n}", "[]", "{\"hooks\": 3}", "{\"hooks\": {\"Stop\": 3}}", "{\"a\": 1"] {
+        let refused = try { let _ = edit_settings(bad, true)?; false } catch { Odd { .. } => true }
+        assert refused
+    }
+}
+
+test "only our own plugin counts as ours" {
+    assert is_our_plugin(hooks_text(.OpenCode))
+    assert !is_our_plugin("export default {}")
+}

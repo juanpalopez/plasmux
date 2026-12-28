@@ -300,6 +300,8 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         ("TERM_PROGRAM_VERSION", VERSION),
         ("PLASMUX_SESSION", s.session.clone()),
         ("PLASMUX_PANE", "${id}"),
+        // For hooks, which then work when plasmux is not on the PATH.
+        ("PLASMUX_BIN", std.sys.Process.self_path() ?? "plasmux"),
     ]
     // What the outer terminal says about itself is not true inside a pane.
     let unset: Vec<str> = [
@@ -480,10 +482,15 @@ priv fn take_events(mut s: Server, i: u64) needs { System, Native } {
                     .ProgramStatus { status, .. } => {
                         if status is .Report { state, fields } {
                             let message = ""
+                            let part = false
                             for f in fields {
                                 if f.key == "msg" { message = report_text(f.value) }
+                                if f.key == "id" { part = true }
                             }
-                            report_state(mut s, i, state_of_report(state), message)
+                            // A program may also report on parts of its work. The pane shows the whole.
+                            if !part {
+                                report_state(mut s, i, state_after(s.panes[i].state, state_of_report(state)), message)
+                            }
                         }
                     }
                     // Only the pane a person is looking at may set their clipboard, and none may read it.

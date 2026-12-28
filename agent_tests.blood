@@ -19,3 +19,13 @@ test "a blocked agent is the most urgent" {
         assert AgentState.Blocked.urgency() > s.urgency()
     }
 }
+
+test "work that ends in rest is done, and every other report is taken as it is" {
+    let all = [AgentState.Unknown, .Idle, .Working, .Blocked, .Done, .Failed]
+    for before in all {
+        for now in all {
+            let shown = state_after(before, now)
+            if before == .Working && now == .Idle { assert shown == .Done } else { assert shown == now }
+        }
+    }
+}
