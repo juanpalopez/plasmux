@@ -87,6 +87,8 @@ The sidebar lists every agent, the most urgent first:
 | `○` | idle | nothing to do |
 | `?` | unknown | it has not said |
 
+An agent that is done, fails or needs you makes a sound, unless you are looking at its pane. On a Mac that is one of the system's sounds, one for done and another for the rest. Elsewhere, and over SSH, it is your terminal's bell. `plasmux sound bell` uses the bell on a Mac too, and `plasmux sound off` turns all of it off.
+
 plasmux shows what agents report and never guesses from their screen.
 
 | Agent | What it needs |
@@ -118,7 +120,7 @@ Commands work from any terminal. Inside a session they are about that session, e
 | `wait PANE` | returns when the agent is blocked, done or failed. `--state idle,done` waits for other states, `--text TEXT` for text on the screen, `--exit` for the program to end. `--timeout SECONDS` sets a limit |
 | `status STATE` | says what this pane is doing: `working`, `blocked`, `done`, `idle`, `failed` or `clear`. `-m TEXT` adds a message |
 | `focus PANE`, `rename PANE NAME`, `kill PANE` | goes to a pane, names it, closes it |
-| `theme [NAME]`, `keys [load]`, `hooks`, `skill` | see [Settings](#settings) and [Agents](#agents) |
+| `theme [NAME]`, `sound [on\|bell\|off]`, `keys [load]`, `hooks`, `skill` | see [Settings](#settings) and [Agents](#agents) |
 | `stop` | ends the session and everything in it |
 
 This runs tests in a pane beside you and waits for the result:

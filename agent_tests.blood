@@ -1,5 +1,15 @@
 namespace plasmux
 
+test "only news that a person can act on makes a sound" {
+    assert is_news(.Working, .Blocked)
+    assert is_news(.Working, .Done)
+    assert is_news(.Working, .Failed)
+    assert !is_news(.Blocked, .Blocked)
+    assert !is_news(.Idle, .Working)
+    assert !is_news(.Done, .Idle)
+    assert !is_news(.Working, .Unknown)
+}
+
 test "every state has a name that reads back" {
     for s in [AgentState.Unknown, .Idle, .Working, .Blocked, .Done, .Failed] {
         assert agent_state(s.name()) == .Some(s)

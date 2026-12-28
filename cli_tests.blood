@@ -92,7 +92,7 @@ test "hooks are shown, added and removed by agent" {
 
 test "every command takes --json, before or after its words" {
     let all = "list --json|--json list|read 3 --json|send 3 hi --json|kill --json 3|new --json|wait 3 --exit --json|stop --json"
-    let more = "status done --json|theme --json|hooks --json|hooks install claude --json|version --json|rename 3 x --json|nonsense a --json"
+    let more = "status done --json|theme --json|sound --json|hooks --json|hooks install claude --json|version --json|rename 3 x --json|nonsense a --json"
     for l in "${all}|${more}".split("|") {
         let words: Vec<str> = []
         for w in l.split(" ") { words.push(w.clone()) }
@@ -113,6 +113,13 @@ test "answers in JSON hold what the command is for" {
     assert answer_json(Request { cmd: "read" }, ok) == "{\"ok\":true,\"pane\":3,\"text\":\"a \\\"b\\\"\"}\n"
     assert answer_json(Request { cmd: "wait", place: "exit" }, ok) == "{\"ok\":true,\"pane\":3,\"code\":7}\n"
     assert answer_json(Request { cmd: "kill" }, Reply { ok: false, error: "no" }) == "{\"ok\":false,\"error\":\"no\"}\n"
+}
+
+test "the sound is shown or changed" {
+    assert line(["sound"]) is .Sound("")
+    assert line(["sound", "bell"]) is .Sound("bell")
+    assert line(["sound", "loud"]) is .Wrong(_)
+    assert line(["sound", "on", "off"]) is .Wrong(_)
 }
 
 test "keys are shown or loaded" {

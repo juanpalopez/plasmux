@@ -204,10 +204,22 @@ pub fn read_theme() -> str needs { std.sys.Env, std.sys.Fs } {
 }
 
 /// Returns false when it could not be written.
-pub fn save_theme(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
-    let path = config_file("theme")
+pub fn save_theme(name: str) -> bool needs { std.sys.Env, std.sys.Fs } { save_word("theme", name) }
+
+/// How agents call a person: "on", "bell" or "off".
+pub fn read_sound() -> str needs { std.sys.Env, std.sys.Fs } {
+    let word = read_small(config_file("sound"), 100).trim()
+    if is_sound(word) { word.clone() } else { "on" }
+}
+
+pub fn is_sound(word: str) -> bool { word == "on" || word == "bell" || word == "off" }
+
+pub fn save_sound(word: str) -> bool needs { std.sys.Env, std.sys.Fs } { save_word("sound", word) }
+
+priv fn save_word(file: str, name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    let path = config_file(file)
     try {
-        std.sys.Fs.make_dir_all(path[0..path.len() - "/theme".len()])?
+        std.sys.Fs.make_dir_all(path[0..path.len() - file.len() - 1])?
         std.sys.Fs.write_atomic(path, "${name}\n")?
         true
     } catch {
