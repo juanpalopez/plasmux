@@ -27,7 +27,7 @@
 [data-theme="peanut-worm"]{--bg:#190A2B;--fg:#F2E6FF;--mu:#B3A0C9;--bd:#4A2C6E;--ac:#CB98FF;--oa:#190A2B;--al:#FFB84A;--ol:#190A2B;--dr:#CB98FF;--li:#F2E6FF}
 [data-theme="icefish"]{--bg:#F2F7F9;--fg:#10222B;--mu:#4C626D;--bd:#A9BDC6;--ac:#0A6A85;--oa:#FFFFFF;--al:#B3162F;--ol:#FFFFFF;--dr:#A9BDC6;--li:#0A6A85}
 *{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:64px}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-behavior:smooth;scroll-padding-top:64px}
 body{margin:0;background:var(--plasma);color:var(--clot);font:400 15px/1.65 Martian,ui-monospace,Menlo,monospace;overflow-wrap:break-word}
 h1,h2,.name{font-family:Bricolage,"Arial Narrow",Impact,sans-serif;font-weight:800;line-height:.95;margin:0;text-wrap:balance}
 p{margin:0;max-width:62ch}
@@ -57,32 +57,35 @@ h1{font-size:12.3vw;letter-spacing:-.01em;line-height:.86;white-space:nowrap;mar
 .btn.main{background:var(--clot);color:var(--serum)}
 .btn:hover{background:var(--serum);color:var(--clot)}
 
-/* preview */
-.pv{background:var(--bg);color:var(--fg);font-size:13px;line-height:1.6;min-width:0;position:relative;border:3px solid var(--clot)}
+/* preview: every size is relative to the frame, so it keeps the desktop shape on a phone */
+#preview{container-type:inline-size;min-width:0}
+.pv{background:var(--bg);color:var(--fg);font-size:min(13px,1.5cqw);line-height:1.6;min-width:0;position:relative;border:3px solid var(--clot)}
 .pv :focus-visible,.pv:focus-visible{outline-color:var(--ac)}
-.top{display:flex;justify-content:space-between;gap:12px;padding:10px 14px;color:var(--mu);border-bottom:2px solid var(--bd)}
-.top b{color:var(--oa);background:var(--ac);padding:0 8px}
-.mid{display:flex;height:440px}
-.side{width:196px;flex:none;border-right:2px solid var(--bd);padding:14px 0}
-.side p{padding:0 14px 6px;color:var(--mu)}
+.top{display:flex;justify-content:space-between;gap:0.923em;padding:0.769em 1.077em;color:var(--mu);border-bottom:max(1px,0.154em) solid var(--bd)}
+.top b{color:var(--oa);background:var(--ac);padding:0 0.615em}
+.mid{display:flex;height:33.846em}
+.side{width:15.077em;flex:none;border-right:max(1px,0.154em) solid var(--bd);padding:1.077em 0}
+.side p{padding:0 1.077em 0.462em;color:var(--mu)}
 .side ul{list-style:none;margin:0;padding:0}
-.side li{padding:7px 14px;display:flex;justify-content:space-between}
+.side li{padding:0.538em 1.077em;display:flex;justify-content:space-between}
 .side b{font-weight:700}.mu{color:var(--mu)}.ac{color:var(--ac)}
-.al{background:var(--al);color:var(--ol);font-weight:700;padding:0 6px}
-#panes{flex:1;min-width:0;display:flex;padding:14px 10px 10px;outline-offset:-3px}
-.split{display:flex;flex:1 1 0;min-width:0;min-height:0;gap:10px}
-.split.col{flex-direction:column;gap:14px}
-.pane{flex:1 1 0;min-width:0;min-height:0;border:2px solid var(--bd);position:relative;padding:14px 14px 8px;cursor:pointer}
-.pane>span{position:absolute;top:-12px;left:10px;background:var(--bg);padding:0 7px;color:var(--mu)}
+.al{background:var(--al);color:var(--ol);font-weight:700;padding:0 0.462em}
+#panes{flex:1;min-width:0;display:flex;padding:1.077em 0.769em 0.769em;outline-offset:-0.231em}
+.split{display:flex;flex:1 1 0;min-width:0;min-height:0;gap:0.769em}
+.split.col{flex-direction:column;gap:1.077em}
+.pane{flex:1 1 0;min-width:0;min-height:0;border:max(1px,0.154em) solid var(--bd);position:relative;padding:1.077em 1.077em 0.615em;cursor:pointer}
+.pane>span{position:absolute;top:-0.923em;left:0.769em;background:var(--bg);padding:0 0.538em;color:var(--mu)}
 .pane pre{margin:0;white-space:pre-wrap;height:100%;overflow:hidden}
 .pane.on{border-color:var(--ac)}.pane.on>span{color:var(--ac);font-weight:700}
-.pane.on pre::after{content:"";display:inline-block;width:9px;height:17px;background:var(--ac);vertical-align:-3px}
-.foot{display:flex;flex-wrap:wrap;gap:4px 14px;background:var(--ac);color:var(--oa);padding:8px 14px;font-weight:700}
+.pane.on pre::after{content:"";display:inline-block;width:0.692em;height:1.308em;background:var(--ac);vertical-align:-0.231em}
+.foot{display:flex;flex-wrap:wrap;gap:0.308em 1.077em;background:var(--ac);color:var(--oa);padding:0.615em 1.077em;font-weight:700}
 .foot .al{margin-left:auto}
 .ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
 .ctl button{font:inherit;font-size:13px;color:var(--clot);background:none;border:2px solid var(--clot);padding:9px 14px;min-height:44px;cursor:pointer}
 .ctl button:hover{background:var(--serum)}
 .keys{font-size:13px;margin-top:10px;max-width:none}
+.touch{display:none}
+@media(hover:none){.touch{display:inline}.mouse{display:none}}
 .themes{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:26px}
 .themes button{font:inherit;font-size:13px;line-height:1.3;background:var(--bg);color:var(--fg);border:0;padding:14px 6px 12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:10px}
 .themes svg{height:52px}
@@ -128,9 +131,7 @@ footer>div{flex:1 1 300px}
 @media(max-width:1000px){.under,.build{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){
 .tiles{grid-template-columns:minmax(0,1fr)}
-.side{display:none}
-.mid{height:520px}
-#panes .split{flex-direction:column;gap:14px}
+.pv{margin:0 calc(-1*var(--gut));font-size:calc(1.5*(100vw - 6px)/100);border-width:3px 0}
 .themes{grid-template-columns:repeat(3,minmax(0,1fr))}
 .bar{font-size:13px}.bar .name{margin-right:6px}.chip{display:none}
 .bar{gap:0;overflow-x:auto}.bar a:not(.name){padding:15px 8px}
@@ -196,7 +197,7 @@ nothing to commit
 </div>
 <div id="js" hidden>
 <div class="ctl"><button type="button" data-do="right">Split right</button><button type="button" data-do="down">Split down</button><button type="button" data-do="close">Close pane</button><button type="button" data-do="reset">Reset</button></div>
-<p class="keys" id="keys">Click a pane to select it, then use % and " to split, arrows to move, x to close. Esc leaves the preview.</p>
+<p class="keys" id="keys"><span class="mouse">Click a pane to select it, then use % and " to split, arrows to move, x to close. Esc leaves the preview.</span><span class="touch">Tap a pane to select it, then split or close it.</span></p>
 <div class="themes" role="group" aria-label="Planned themes">
 <button type="button" data-theme="plasma" data-set="plasma" data-caption="Human plasma is pale yellow. It carries everything else in the blood." aria-pressed="true"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Plasma</span></button>
 <button type="button" data-theme="artery" data-set="artery" data-caption="Human blood turns bright red when it picks up oxygen." aria-pressed="false"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Artery</span></button>
@@ -256,7 +257,7 @@ blood build -o out/plasmux
 
 <footer><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><div><ul>
 <li><a href="https://github.com/juanpalopez/plasmux">GitHub</a></li><li><a href="https://github.com/juanpalopez/plasmux/issues">Report a bug</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/CONTRIBUTING.md">Contribute</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/docs/brand/BRAND.md">Brand files</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/LICENSE">MIT license</a></li></ul>
-<p>This page is about 57 KB, fonts included, with no framework and no tracking. Fonts: Bricolage Grotesque and Martian Mono, under the <a href="site/fonts/OFL-Martian-Mono.txt">Open Font License</a>.</p></div></footer>
+<p>This page is about 58 KB, fonts included, with no framework and no tracking. Fonts: Bricolage Grotesque and Martian Mono, under the <a href="site/fonts/OFL-Martian-Mono.txt">Open Font License</a>.</p></div></footer>
 
 <script>
 (() => {
@@ -275,8 +276,8 @@ blood build -o out/plasmux
   const name = p => $('span', p).textContent;
 
   function split(col) {
-    const p = on(), r = p.getBoundingClientRect(), stacked = col || matchMedia('(max-width:760px)').matches;
-    if (all('.pane', root).length >= MAX || (stacked ? r.height < 150 : r.width < 260)) return say('No room to split this pane');
+    const p = on(), r = p.getBoundingClientRect(), em = parseFloat(getComputedStyle(root).fontSize);
+    if (all('.pane', root).length >= MAX || (col ? r.height < 11.5 * em : r.width < 20 * em)) return say('No room to split this pane');
     const box = document.createElement('div'), n = document.createElement('div'), b = bodies[made++ % bodies.length];
     box.className = 'split ' + (col ? 'col' : 'row');
     n.className = 'pane';
