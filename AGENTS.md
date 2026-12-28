@@ -15,6 +15,7 @@ blood lint
 mkdir -p out && blood build -o out/plasmux --release --opt z
 ./out/plasmux --version
 python3 e2e/drive.py out/plasmux  # drives the built program in a real terminal
+python3 e2e/fuzz.py out/plasmux   # throws nonsense at it for 30 seconds
 ```
 
 Before every push, run all of them. CI runs the same steps on Linux x64, Linux arm64 and Apple silicon. State which platforms you tested yourself.
@@ -55,7 +56,7 @@ cd tools/homepage && npm ci && npx playwright install chromium && node check.mjs
 ## Blood
 
 - Look for an existing Blood package before writing one. `vt`, `pty`, `terminal` and `tui` cover much of what a multiplexer needs.
-- Tests live next to the code in `*_tests.blood`. Every bug fix comes with a test that fails without it.
+- Tests live next to the code in `*_tests.blood`. Every bug fix comes with a test that fails without it, and so does every crash that `e2e/fuzz.py` finds.
 - Keep layout, protocol and state logic free of I/O so tests need no real terminal.
 - Upgrade Blood in a pull request of its own.
 - State the reason for each new dependency, and for each `allow_ffi: true`, in the pull request. It runs native code with the user's full privileges.

@@ -37,6 +37,9 @@ jobs:
           ./out/plasmux --version
       - name: Drive the built program in a real terminal
         run: python3 e2e/drive.py out/plasmux
+      # A new seed each run. A crash prints it, with the last steps.
+      - name: Throw nonsense at it
+        run: python3 e2e/fuzz.py out/plasmux --seconds 40
       - uses: actions/upload-artifact@v4
         with:
           name: plasmux-${{ matrix.name }}
