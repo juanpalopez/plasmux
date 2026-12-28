@@ -10,7 +10,10 @@ bundle Screen = {
     std.os.ExitCleanup,
 }
 
-priv const START_TRIES: u64 = 300
+priv const START_TRIES: u64 = 350
+/// A server is usually there within a few milliseconds, so look often at first.
+priv const START_QUICK: u64 = 50
+priv const START_QUICK_MS: i64 = 1
 priv const START_PAUSE_MS: i64 = 10
 priv const TIMED_OUT: u8 = 124
 
@@ -63,8 +66,8 @@ priv fn dial_or_start(session: str) -> std.os.Fd from {} needs { System } fails 
     let first: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
     if move first is .Some(fd) { return fd }
     start_server(session)?
-    for _ in 0..START_TRIES {
-        std.time.sleep(std.time.millis(START_PAUSE_MS))
+    for n in 0..START_TRIES {
+        std.time.sleep(std.time.millis(if n < START_QUICK { START_QUICK_MS } else { START_PAUSE_MS }))
         let again: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
         if move again is .Some(fd) { return fd }
     }

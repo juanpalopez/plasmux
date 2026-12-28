@@ -33,7 +33,7 @@ You need Blood 0.0.25 and Clang 16 or newer, on Linux (x86-64 or arm64) or macOS
 ```sh
 blood pkg fetch
 mkdir -p out
-blood build -o out/plasmux --release
+blood build -o out/plasmux --release --opt z
 ./out/plasmux
 ```
 

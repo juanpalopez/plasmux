@@ -12,7 +12,7 @@ Blood is pinned to the version in `package.blood`.
 blood test                       # inner loop while editing
 blood check                      # types and ownership, whole package
 blood lint
-mkdir -p out && blood build -o out/plasmux --release
+mkdir -p out && blood build -o out/plasmux --release --opt z
 ./out/plasmux --version
 python3 e2e/drive.py out/plasmux  # drives the built program in a real terminal
 ```
