@@ -282,11 +282,16 @@ pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
             if places.neighbor(pane, dir) is .Some(next) { focus_pane(mut s, next) }
         }
         .NextPane => {
-            let next = following(s, pane)
+            let next = beside(s, pane, 1)
             focus_pane(mut s, next)
         }
-        .SwapNext => {
-            let next = following(s, pane)
+        .LastPane => {
+            let last = s.tabs[s.current].last
+            if tab_of(s, last) == .Some(s.current) { focus_pane(mut s, last) }
+        }
+        .Break => break_pane(mut s, pane),
+        .SwapNext | .SwapPrev => {
+            let next = beside(s, pane, if a == .SwapNext { 1 } else { s.tabs[s.current].layout.panes().len() - 1 })
             if next != pane && s.tabs[s.current].layout.swap(pane, next) {
                 s.unsaved = true
                 arrange(mut s)
@@ -335,10 +340,11 @@ priv fn failed(mut s: Server) -> u64 {
     0
 }
 
-priv fn following(s: Server, pane: u64) -> u64 {
+/// The pane `steps` further on in its tab, going round.
+priv fn beside(s: Server, pane: u64, steps: u64) -> u64 {
     let all = s.tabs[s.current].layout.panes()
     for i in 0..all.len() {
-        if all[i] == pane { return all[(i + 1) % all.len()] }
+        if all[i] == pane { return all[(i + steps) % all.len()] }
     }
     pane
 }

@@ -116,7 +116,7 @@ pub fn restore(mut s: Server) -> bool needs { System, Native } {
         if !opened { continue }
         layout.settle(NEW_IDS)
         if !holds(layout, active) { active = layout.panes()[0] }
-        s.tabs.push(Tab { id: s.next_tab, name: plain_label(t.name, 40), layout, active, zoomed: false })
+        s.tabs.push(Tab { id: s.next_tab, name: plain_label(t.name, 40), layout, active, last: 0, zoomed: false })
         s.next_tab += 1
     }
     if s.tabs.is_empty() { return false }

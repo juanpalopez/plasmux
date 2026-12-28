@@ -12,6 +12,10 @@ pub enum Action {
     Split(Axis)
     Focus(Direction)
     NextPane
+    /// The pane this tab was on before.
+    LastPane
+    /// Moves the pane to a tab of its own.
+    Break
     ClosePane
     CloseTab
     Zoom
@@ -22,6 +26,7 @@ pub enum Action {
     NextBlocked
     Rename
     SwapNext
+    SwapPrev
     Help
     /// The prefix pressed twice: the pane gets it once.
     Prefix
@@ -76,12 +81,15 @@ priv fn arrow(code: u32) -> Option<Direction> {
     .None
 }
 
-/// What a key does after the prefix. The letters are tmux's, so that habits carry over.
+/// What a key does after the prefix. A key that tmux uses does the same here, so that habits carry
+/// over, and what only plasmux has goes on keys tmux leaves free. The exception is `l`, which moves
+/// right as part of `hjkl` rather than to the last window.
 pub fn bound(k: KeyIn) -> Action {
     if k.is_ctrl('b') { return .Prefix }
     if arrow(k.code) is .Some(dir) {
         return if k.held() == terminal.MOD_CTRL || k.held() == terminal.MOD_SHIFT { .Resize(dir) } else { .Focus(dir) }
     }
+    if k.code == terminal.KEY_PAGE_UP { return .Copy }
     let c = k.latin()
     match c {
         'd' => .Detach,
@@ -100,10 +108,13 @@ pub fn bound(k: KeyIn) -> Action {
         'z' => .Zoom,
         '[' => .Copy,
         ']' => .Paste,
-        's' => .Sidebar,
+        'b' => .Sidebar,
         'a' => .NextBlocked,
         ',' => .Rename,
-        '}' | '{' => .SwapNext,
+        '}' => .SwapNext,
+        '{' => .SwapPrev,
+        ';' => .LastPane,
+        '!' => .Break,
         '?' => .Help,
         _ => if c >= '1' && c <= '9' { .ToTab((c - '1').to_u64()) } else { .Unbound },
     }
@@ -118,11 +129,13 @@ pub fn help_lines() -> Vec<(str, str)> {
         ("\"  -", "split one above the other"),
         ("arrows  hjkl", "move between panes"),
         ("ctrl-arrows", "resize the pane"),
-        ("o  }", "next pane, swap with next pane"),
+        ("o  ;", "next pane, last pane"),
+        ("{  }", "swap with the previous or next pane"),
+        ("!", "move the pane to its own tab"),
         ("z", "zoom the pane, and back"),
         ("x  &", "close the pane, close the tab"),
         (",", "rename the tab"),
-        ("s", "show or hide the sidebar"),
+        ("b", "show or hide the sidebar"),
         ("a", "go to the next agent that needs you"),
         ("[  ]", "copy mode, paste"),
         ("d", "detach and leave everything running"),

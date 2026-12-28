@@ -67,6 +67,8 @@ pub struct Tab {
     pub name: str
     pub layout: Layout
     pub active: u64
+    /// The pane that was active before, or 0.
+    pub last: u64
     pub zoomed: bool
 }
 
@@ -640,7 +642,7 @@ pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
     needs { System, Native } fails { std.sys.IoError } {
     let area = regions(s.cols, s.rows, sidebar_shown(s), false).panes
     let id = open_pane(mut s, args, cwd, area.h, area.w)?
-    let t = Tab { id: s.next_tab, name: "", layout: Layout.single(id), active: id, zoomed: false }
+    let t = Tab { id: s.next_tab, name: "", layout: Layout.single(id), active: id, last: 0, zoomed: false }
     s.next_tab += 1
     s.tabs.push(move t)
     s.current = s.tabs.len() - 1
@@ -669,12 +671,36 @@ pub fn split_pane(mut s: Server, pane: u64, axis: Axis, args: Vec<str>, cwd: str
 }
 
 /// Brings a pane into view and gives it the keyboard.
+/// Moves a pane out of its tab into a new one after it.
+pub fn break_pane(mut s: Server, pane: u64) needs { System, Native } {
+    let .Some(t) = tab_of(s, pane) else { return }
+    if s.tabs[t].layout.panes().len() < 2 {
+        s.note = "this pane already has the tab to itself"
+        return
+    }
+    let _ = s.tabs[t].layout.remove(pane)
+    let rest = s.tabs[t].layout.panes()
+    let last = s.tabs[t].last
+    let next = rest[0]
+    for p in rest {
+        if p == last { next = last }
+    }
+    s.tabs[t].active = next
+    s.tabs[t].zoomed = false
+    s.tabs.insert(t + 1, Tab { id: s.next_tab, name: "", layout: Layout.single(pane), active: pane, last: 0, zoomed: false }) ?? ()
+    s.next_tab += 1
+    s.current = t + 1
+    s.unsaved = true
+    arrange(mut s)
+}
+
 pub fn focus_pane(mut s: Server, pane: u64) needs { System, Native } {
     let .Some(t) = tab_of(s, pane) else { return }
     let was = active_pane(s)
     let moved = s.current != t || (s.tabs[t].zoomed && s.tabs[t].active != pane)
     s.current = t
     if s.tabs[t].active != pane { s.tabs[t].zoomed = false }
+    if s.tabs[t].active != pane { s.tabs[t].last = s.tabs[t].active }
     s.tabs[t].active = pane
     if was != pane {
         report_focus(mut s, was, false)

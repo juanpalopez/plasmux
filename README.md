@@ -48,8 +48,10 @@ Run `plasmux` to open your session and again to come back to it. `plasmux -s wor
 | arrows or `h` `j` `k` `l` | move between panes (`ctrl-arrows` resize) |
 | `z`, `x`, `&` | zoom, close the pane, close the tab |
 | `a` | go to the agent that has waited for you the longest |
-| `[`, `]` | copy mode, paste |
-| `s`, `,` | sidebar on or off, rename the tab |
+| `[` or page up, `]` | copy mode, paste |
+| `b`, `,` | sidebar on or off, rename the tab |
+| `o`, `;` | next pane, last pane |
+| `{`, `}`, `!` | swap with the previous or next pane, move the pane to its own tab |
 | `d`, `?` | detach, show all keys |
 
 From a script, or from an agent in a pane:

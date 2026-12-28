@@ -51,3 +51,14 @@ test "ctrl works from a keyboard with another alphabet" {
     // Dvorak types x where a US keyboard has b, and means x.
     assert !(KeyIn { code: 'x', key: 'x', us_key: 'b', mods: terminal.MOD_CTRL }.usual().is_ctrl('b'))
 }
+
+test "the prefix keys are tmux's" {
+    assert bound(KeyIn { code: '}' }) == .SwapNext
+    assert bound(KeyIn { code: '{' }) == .SwapPrev
+    assert bound(KeyIn { code: ';' }) == .LastPane
+    assert bound(KeyIn { code: '!' }) == .Break
+    assert bound(KeyIn { code: terminal.KEY_PAGE_UP }) == .Copy
+    // tmux lists sessions on s, so plasmux must not use it for something else.
+    assert bound(KeyIn { code: 's' }) == .Unbound
+    assert bound(KeyIn { code: 'b' }) == .Sidebar
+}
