@@ -36,6 +36,7 @@ pub extern service Posix {
     // Through `syscall`, because older C libraries have no `pidfd_open`.
     @target(os: "linux")
     priv fn pidfd_open(nr: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
+    priv fn tcgetpgrp(fd: i32) -> i32 fails { std.os.Errno } = "tcgetpgrp";
     @target(os: "macos")
     priv fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut out: VnodePaths, size: i32) -> i32 = "proc_pidinfo";
 }
@@ -65,6 +66,12 @@ pub fn exit_watch(pid: u32) -> i32 needs { Posix, std.os.KqueueSys, std.os.Libc 
         std.os.close_quiet(move std.os.from_raw(kq))
     }
     -1
+}
+
+/// The process that leads what a person sees in a terminal, or 0. `fd` is the terminal's other end.
+pub fn in_front(fd: i32) -> u32 needs { Posix } {
+    let pid = try { Posix.tcgetpgrp(fd)? } catch { std.os.Errno { .. } => 0 }
+    if pid > 1 { pid.to_u32() } else { 0 }
 }
 
 pub fn my_uid() -> u32 { std.os.current_euid() ?? 0 }
