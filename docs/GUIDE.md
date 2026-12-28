@@ -4,7 +4,7 @@
 
 ## Quick start
 
-There is no release yet, so [build plasmux from source](../README.md#build-from-source) and put `out/plasmux` in a directory on your `PATH`. Then:
+[Install plasmux](../README.md#install). Then:
 
 1. Run `plasmux`. Your shell opens in a session.
 2. Press `ctrl-b`, let go, then press `%` to split the screen. `ctrl-b` and an arrow moves between the two panes.
@@ -179,7 +179,7 @@ x none
 - plasmux is young and has had little use outside its own tests. Blood, the language it is written in, is pre-alpha.
 - Programs survive a crash of the background server, but not a restart of the computer. After that, tabs, splits and folders come back with new shells.
 - After a crash each pane keeps only its last 200 lines of history, and a program that ends later reports exit code 255.
-- There are no packaged releases yet. A binary downloaded with a browser is not signed for macOS, which may refuse to open it.
+- A program downloaded with a browser is not signed for macOS, which may refuse to open it. The install command avoids this.
 - It runs on Linux (x86-64 and arm64) and on macOS 15 or later with Apple silicon. Not on Windows or on Intel Macs.
 - There are no remote sessions. Run plasmux on the other machine, inside `ssh`.
 - If two terminals show one session, both show the same tab, at the size of the one used last.
