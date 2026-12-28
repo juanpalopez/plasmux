@@ -358,21 +358,19 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
     let r = std.num.clamp<u64>(rows, 1, 1000)
     let c = std.num.clamp<u64>(cols, 1, 1000)
     let there = cwd.len() > 0 && (std.sys.Fs.exists(cwd) ?? false)
-    let options = pty.SpawnOptions {
-        cwd: if there { cwd.clone() } else { std.sys.Env.var("HOME") ?? "/" },
-        env: .Overlay { set, unset },
-        size: pty.WinSize.new(r.to_u16(), c.to_u16()),
-    }
-    let child = pty.Pty.spawn(program, rest.view_of(), options)?
-    let fd = child.wait_handle().as_raw_fd() ?? -1
-    let pid = child.process_id().raw()
+    let child = Program.start(Starting {
+        program: program.clone(), args: rest, cwd: if there { cwd.clone() } else { std.sys.Env.var("HOME") ?? "/" },
+        set, unset, rows: r, cols: c,
+    })?
+    let fd = child.fd()
+    let pid = child.pid()
     unblock(fd)
     let exit_fd = exit_watch(pid)
     let term = vt.Terminal.new(r, c)
     dress(mut term, s.theme)
     s.next_pane += 1
     let p = Pane {
-        id, pty: Program.started(move child), fd, pid, exit_fd,
+        id, pty: move child, fd, pid, exit_fd,
         term,
         snap: vt.Snapshot.empty(),
         rows: r, cols: c,
@@ -773,10 +771,10 @@ pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
     check_waits(mut s)
 }
 
-priv fn note_exit(mut s: Server, pane: u64, status: pty.ExitStatus) {
+priv fn note_exit(mut s: Server, pane: u64, status: ExitStatus) {
     let code: u64 = match status {
-        .Exited(c) => c.to_u64(),
-        .Signaled(n) => 128 + n.to_u64(),
+        .Exited(c) => c,
+        .Signaled(n) => 128 + n,
         .Unknown => 255,
     }
     s.exits.push(Exited { pane, code })
@@ -785,7 +783,7 @@ priv fn note_exit(mut s: Server, pane: u64, status: pty.ExitStatus) {
 }
 
 /// Sees off the programs whose panes have closed. Returns when to look again, or 0.
-priv fn see_off(mut s: Server, now: u64) -> u64 needs { pty.PtySys, Handoff, std.sys.Fs, std.os.Libc } {
+priv fn see_off(mut s: Server, now: u64) -> u64 needs { System, Native } {
     let i: u64 = 0
     while i < s.leaving.len() {
         let done = s.leaving[i].pty.try_wait()

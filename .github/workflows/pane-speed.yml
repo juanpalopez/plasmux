@@ -1,0 +1,35 @@
+# Temporary, for the test of starting shells without C. Delete before merging.
+name: pane speed
+
+on:
+  pull_request:
+    paths: ["program.blood", "bench/pane_speed.py", ".github/workflows/pane-speed.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-blood
+      - name: Build this and the version it starts from
+        run: |
+          mkdir -p out
+          blood build -o out/after --release --opt z
+          git worktree add ../before "${{ github.event.pull_request.base.sha }}"
+          cd ../before
+          blood pkg fetch
+          blood build -o "$GITHUB_WORKSPACE/out/before" --release --opt z
+      - run: ls -l out
+      - run: python3 bench/pane_speed.py before=out/before after=out/after
+      - name: Again, for how much the runner varies
+        run: python3 bench/pane_speed.py before=out/before after=out/after

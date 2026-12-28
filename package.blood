@@ -6,8 +6,6 @@ Package {
     deps: [
         // The terminal emulator behind every pane.
         Dep { name: "vt", source: .Blood, caps: [.Env] }
-        // Starts shells on pseudo-terminals; its C file is the only one in the build.
-        Dep { name: "pty", source: .Blood, allow_ffi: true }
         // Raw mode, key decoding and drawing only the cells that changed.
         Dep { name: "terminal", source: .Blood, caps: [.Env], allow_ffi: true }
         // The colour and key constants the two packages above share.
@@ -20,6 +18,7 @@ Package {
         symbols: [
             "proc_pidinfo", "tcgetpgrp", "syscall"
             "malloc", "free", "memcpy", "sendmsg", "recvmsg", "setsockopt", "fcntl", "close", "ioctl"
+            "posix_openpt", "grantpt", "unlockpt", "ptsname_r"
             "getsid", "getpgid", "kill", "proc_listallpids"
         ]
     }

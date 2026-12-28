@@ -4,7 +4,7 @@ namespace plasmux
 pub const VERSION: str = "0.1.0"
 
 pub fn main() -> u8 needs { System, std.os.ExitCleanup } fails { std.sys.IoError } {
-    provide { Posix, Handoff, std.os.KqueueSys, pty.PtySys, terminal.HostSys, terminal.TermWakeCtlSys } { run()? }
+    provide { Posix, Handoff, std.os.KqueueSys, Terminals, std.sys.ProcSys, terminal.HostSys, terminal.TermWakeCtlSys } { run()? }
 }
 
 priv fn run() -> u8 needs { Screen } fails { std.sys.IoError } {
