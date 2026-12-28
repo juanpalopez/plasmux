@@ -26,3 +26,4 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 - Tabs, splits and folders come back after a restart.
 - Typing stays quick beside a pane that prints without pause, and memory goes back to the system once long output has settled.
 - The program is about a third smaller, and a new session opens sooner.
+- On Linux, a tab that sits at its prompt takes about 0.03 MB instead of 0.27 MB.

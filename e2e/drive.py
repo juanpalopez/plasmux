@@ -181,6 +181,11 @@ def main():
     t.send(b"echo m$((40+2))k\r")
     check("a typed command runs", t.until(lambda: "m42k" in screen(1)), screen(1))
 
+    t.send(b"echo heap[$MALLOC_MMAP_THRESHOLD_]\r")
+    expected = "heap[%s]" % ENV.get("MALLOC_MMAP_THRESHOLD_", "")
+    check("the server's own memory setting stays out of the shell",
+          t.until(lambda: expected in screen(1)), screen(1))
+
     t.send(b"sleep 1; echo la$((1))ter\r", 0.2)
     t.send(PREFIX + b"d", 0.5)
     check("detaches", b"detached from main" in t.seen, t.seen[-300:])
