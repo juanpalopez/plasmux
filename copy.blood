@@ -1,0 +1,326 @@
+/// Copy mode: looking back through a pane's history, selecting and searching with the keyboard.
+/// Rows are absolute, counted from the oldest line the pane still has.
+namespace plasmux
+
+pub struct CopyView {
+    pub row: u64
+    pub col: u64
+    /// The row at the top of the view. It stays put while the program keeps writing.
+    pub top: u64
+    pub evicted: u64
+    pub anchor: Option<vt.AbsPoint>
+    pub kind: vt.SelectionKind
+    /// The search being typed.
+    pub typing: Option<str>
+    pub backward: bool
+    pub needle: str
+    /// Started with the mouse, so scrolling back to the bottom ends it.
+    pub by_mouse: bool
+    /// Which of the pane's two screens this looks at.
+    pub alt: bool
+}
+
+/// What a key in copy mode asks the server to do.
+pub enum CopyStep {
+    Stay
+    Leave
+    /// Put this on the clipboard and leave.
+    Take(str)
+}
+
+priv fn evicted(t: vt.Terminal) -> u64 { if t.is_alt_screen() { 0 } else { t.primary.evicted_rows } }
+
+priv fn view_top(t: vt.Terminal) -> u64 { t.scrollback_len().saturating_sub(t.viewport_offset()) }
+
+priv fn height(t: vt.Terminal) -> u64 { t.total_rows() - t.scrollback_len() }
+
+pub fn copy_start(t: vt.Terminal, snap: vt.Snapshot, by_mouse: bool) -> CopyView {
+    let top = view_top(t)
+    let row = top + height(t) - 1
+    let col: u64 = 0
+    if snap.cursor is .Visible { row: r, col: c, .. } {
+        row = top + r
+        col = c
+    }
+    CopyView {
+        row, col, top, evicted: evicted(t), anchor: .None, kind: .Char, typing: .None,
+        backward: false, needle: "", by_mouse, alt: t.is_alt_screen(),
+    }
+}
+
+/// Moves the pane's own view to match, after either has changed.
+pub fn copy_sync(mut t: vt.Terminal, mut v: CopyView) {
+    let lost = evicted(t).saturating_sub(v.evicted)
+    v.evicted = evicted(t)
+    if lost > 0 {
+        v.row = v.row.saturating_sub(lost)
+        v.top = v.top.saturating_sub(lost)
+        if v.anchor is .Some(a) { v.anchor = .Some(vt.AbsPoint.new(a.abs_row.saturating_sub(lost), a.col)) }
+    }
+    v.row = std.num.min<u64>(v.row, t.total_rows() - 1)
+    v.top = std.num.min<u64>(v.top, t.scrollback_len())
+    let want = t.scrollback_len() - v.top
+    let have = t.viewport_offset()
+    if want != have { t.scroll(.Delta(want.to_i64() - have.to_i64())) }
+}
+
+/// Brings the view to the cursor.
+priv fn follow(t: vt.Terminal, mut v: CopyView) {
+    let h = height(t)
+    if v.row < v.top { v.top = v.row }
+    if v.row >= v.top + h { v.top = v.row + 1 - h }
+}
+
+/// Moves the view by `lines`, up when negative, and keeps the cursor inside it.
+pub fn copy_scroll(mut v: CopyView, lines: i64, history: u64, rows: u64) {
+    let top = v.top.to_i64() + lines
+    v.top = std.num.clamp<i64>(top, 0, history.to_i64()).to_u64()
+    v.row = std.num.clamp<u64>(v.row, v.top, v.top + rows - 1)
+}
+
+pub fn CopyView.selection(v: CopyView) -> Option<vt.Selection> {
+    let .Some(a) = v.anchor else { return .None }
+    .Some(vt.Selection { anchor: a, focus: vt.AbsPoint.new(v.row, v.col), kind: v.kind })
+}
+
+pub fn copy_selected(mut t: vt.Terminal, v: CopyView) -> str {
+    let .Some(sel) = v.selection() else { return "" }
+    t.set_selection(sel)
+    let text = t.selected_text()
+    t.clear_selection()
+    text
+}
+
+/// Where the cursor sits in the view, or far outside it when it is not in view.
+pub fn copy_cursor(v: CopyView, snap: vt.Snapshot) -> (u64, u64) {
+    let top = snap.scroll.scrollback_len.saturating_sub(snap.scroll.viewport_offset)
+    if v.row < top { return (1_000_000, 1_000_000) }
+    (v.col, v.row - top)
+}
+
+pub fn copy_note(v: CopyView) -> str {
+    if v.typing is .Some(text) { return if v.backward { "?${text}_" } else { "/${text}_" } }
+    if v.anchor is .Some(_) { return "copy: y to copy, esc to stop selecting" }
+    "copy: v select, y copy, / search, q leave"
+}
+
+/// 0 for a blank cell, 1 for part of a word, 2 for anything else.
+priv fn class_at(t: vt.Terminal, abs_row: u64, col: u64) -> u8 {
+    let top = view_top(t)
+    if abs_row < top { return 0 }
+    let cell = t.cell(abs_row - top, col)
+    if cell.tag_bits() == vt.TAG_GRAPHEME { return 1 }
+    // The right half of a wide character belongs to its left half.
+    if cell.width() == .WideTail { return 1 }
+    let c = cell.codepoint()
+    if c <= 32 { return 0 }
+    let word = c >= 128 || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+    if word { 1 } else { 2 }
+}
+
+/// The columns of the word at a cell of the view, both ends included.
+pub fn word_at(t: vt.Terminal, abs_row: u64, col: u64, cols: u64) -> (u64, u64) {
+    let kind = class_at(t, abs_row, col)
+    let from = col
+    let to = col
+    // A path or an address is one word to someone double-clicking it.
+    while from > 0 && joins(t, abs_row, from - 1, kind) { from -= 1 }
+    while to + 1 < cols && joins(t, abs_row, to + 1, kind) { to += 1 }
+    (from, to)
+}
+
+priv fn joins(t: vt.Terminal, abs_row: u64, col: u64, kind: u8) -> bool {
+    if kind == 0 { return false }
+    let here = class_at(t, abs_row, col)
+    if here == 0 { return false }
+    if here == 1 { return true }
+    let c = t.cell(abs_row - view_top(t), col).codepoint()
+    c == '/' || c == '.' || c == '-' || c == '~' || c == ':' || c == '@'
+}
+
+priv fn step_word(mut t: vt.Terminal, mut v: CopyView, cols: u64, ahead: bool) {
+    let last = t.total_rows() - 1
+    let was = class_at(t, v.row, v.col)
+    let left_it = false
+    // A word is never further away than this many cells in practice; the bound keeps one key cheap.
+    for _ in 0..cols * 200 {
+        if ahead {
+            if v.col + 1 < cols {
+                v.col += 1
+            } else {
+                if v.row == last { return }
+                v.row += 1
+                v.col = 0
+                left_it = true
+            }
+        } else if v.col > 0 {
+            v.col -= 1
+        } else {
+            if v.row == 0 { return }
+            v.row -= 1
+            v.col = cols - 1
+        }
+        follow(t, mut v)
+        copy_sync(mut t, mut v)
+        let here = class_at(t, v.row, v.col)
+        if ahead {
+            if here != was { left_it = true }
+            if left_it && here != 0 { return }
+        } else if here != 0 && (v.col == 0 || class_at(t, v.row, v.col - 1) != here) {
+            return
+        }
+    }
+}
+
+priv fn line_end(t: vt.Terminal, v: CopyView, cols: u64) -> u64 {
+    let c = cols
+    while c > 1 && class_at(t, v.row, c - 1) == 0 { c -= 1 }
+    c - 1
+}
+
+/// Goes to the next match, wrapping round. Returns whether there is one.
+pub fn copy_find(mut t: vt.Terminal, mut v: CopyView, backward: bool) -> bool {
+    if v.needle.len() == 0 { return false }
+    let found = if t.is_alt_screen() {
+        vt.search_find_all_icase(t.alt, v.needle)
+    } else {
+        vt.search_find_all_icase(t.primary, v.needle)
+    }
+    if found.is_empty() { return false }
+    let best = if backward { found[found.len() - 1] } else { found[0] }
+    if backward {
+        for i in 0..found.len() {
+            let m = found[found.len() - 1 - i]
+            if m.abs_row < v.row || (m.abs_row == v.row && m.start_col < v.col) {
+                best = m
+                break
+            }
+        }
+    } else {
+        for m in found {
+            if m.abs_row > v.row || (m.abs_row == v.row && m.start_col > v.col) {
+                best = m
+                break
+            }
+        }
+    }
+    v.row = best.abs_row
+    v.col = best.start_col
+    follow(t, mut v)
+    copy_sync(mut t, mut v)
+    true
+}
+
+/// One key in copy mode.
+pub fn copy_key(mut t: vt.Terminal, mut v: CopyView, k: KeyIn, cols: u64) -> CopyStep {
+    if !k.types() { return .Stay }
+    if v.typing.clone() is .Some(text) {
+        if k.code == terminal.KEY_ESCAPE || k.is_ctrl('c') {
+            v.typing = .None
+        } else if k.code == terminal.KEY_ENTER {
+            v.typing = .None
+            v.needle = text.clone()
+            let _ = copy_find(mut t, mut v, v.backward)
+        } else if k.code == terminal.KEY_BACKSPACE {
+            v.typing = .Some(drop_last(text))
+        } else if (k.held() & (terminal.MOD_CTRL | terminal.MOD_ALT)) == 0 {
+            v.typing = .Some("${text}${char_text(k.code)}")
+        }
+        return .Stay
+    }
+    let h = height(t)
+    let last = t.total_rows() - 1
+    let c = k.code
+    if k.is_ctrl('c') { return .Leave }
+    if k.is_ctrl('u') { return paged(mut t, mut v, 0 - (h / 2).to_i64()) }
+    if k.is_ctrl('d') { return paged(mut t, mut v, (h / 2).to_i64()) }
+    if k.is_ctrl('b') || c == terminal.KEY_PAGE_UP { return paged(mut t, mut v, 0 - h.to_i64()) }
+    if k.is_ctrl('f') || c == terminal.KEY_PAGE_DOWN { return paged(mut t, mut v, h.to_i64()) }
+    if k.is_ctrl('v') {
+        mark(mut v, .Block)
+        return .Stay
+    }
+    if (k.held() & (terminal.MOD_CTRL | terminal.MOD_ALT)) != 0 { return .Stay }
+    if c == 'q' { return .Leave }
+    if c == terminal.KEY_ESCAPE {
+        if v.anchor is .None { return .Leave }
+        v.anchor = .None
+        return .Stay
+    }
+    if c == 'y' || c == terminal.KEY_ENTER {
+        if v.anchor is .None { return .Leave }
+        return .Take(copy_selected(mut t, v))
+    }
+    if c == 'h' || c == terminal.KEY_LEFT || c == terminal.KEY_BACKSPACE {
+        v.col = v.col.saturating_sub(1)
+    } else if c == 'l' || c == terminal.KEY_RIGHT {
+        v.col = std.num.min<u64>(v.col + 1, cols - 1)
+    } else if c == 'j' || c == terminal.KEY_DOWN {
+        v.row = std.num.min<u64>(v.row + 1, last)
+    } else if c == 'k' || c == terminal.KEY_UP {
+        v.row = v.row.saturating_sub(1)
+    } else if c == '0' || c == '^' || c == terminal.KEY_HOME {
+        v.col = 0
+    } else if c == '$' || c == terminal.KEY_END {
+        v.col = line_end(t, v, cols)
+    } else if c == 'g' {
+        v.row = 0
+        v.col = 0
+    } else if c == 'G' {
+        v.row = last
+        v.col = 0
+    } else if c == 'H' {
+        v.row = v.top
+    } else if c == 'M' {
+        v.row = v.top + h / 2
+    } else if c == 'L' {
+        v.row = v.top + h - 1
+    } else if c == 'w' {
+        step_word(mut t, mut v, cols, true)
+    } else if c == 'b' {
+        step_word(mut t, mut v, cols, false)
+    } else if c == 'v' || c == ' ' {
+        mark(mut v, .Char)
+    } else if c == 'V' {
+        mark(mut v, .Line)
+    } else if c == '/' || c == '?' {
+        v.typing = .Some("")
+        v.backward = c == '?'
+    } else if c == 'n' {
+        let _ = copy_find(mut t, mut v, v.backward)
+    } else if c == 'N' {
+        let _ = copy_find(mut t, mut v, !v.backward)
+    }
+    follow(t, mut v)
+    copy_sync(mut t, mut v)
+    .Stay
+}
+
+priv fn paged(mut t: vt.Terminal, mut v: CopyView, lines: i64) -> CopyStep {
+    let last = (t.total_rows() - 1).to_i64()
+    let row = std.num.clamp<i64>(v.row.to_i64() + lines, 0, last).to_u64()
+    copy_scroll(mut v, lines, t.scrollback_len(), height(t))
+    v.row = row
+    follow(t, mut v)
+    copy_sync(mut t, mut v)
+    .Stay
+}
+
+/// Starts selecting at the cursor, changes the kind, or stops when it is that kind already.
+priv fn mark(mut v: CopyView, kind: vt.SelectionKind) {
+    if v.anchor is .None {
+        v.anchor = .Some(vt.AbsPoint.new(v.row, v.col))
+    } else if v.kind == kind {
+        v.anchor = .None
+    }
+    v.kind = kind
+}
+
+pub fn drop_last(text: str) -> str {
+    let end = text.len()
+    while end > 0 {
+        end -= 1
+        if (text.byte(end) & 0xc0) != 0x80 { break }
+    }
+    text[0..end].clone()
+}

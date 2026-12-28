@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Drives a built plasmux in a real pseudo-terminal, as a person and as a script would.
+
+usage: python3 e2e/drive.py out/plasmux
+
+Needs only Python's standard library. Uses its own sockets and state, so it never touches a
+session you have open.
+"""
+
+import base64
+import fcntl
+import json
+import os
+import pty
+import re
+import select
+import shutil
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+
+BINARY = os.path.abspath(sys.argv[1])
+HOME = tempfile.mkdtemp(prefix="plasmux-e2e-", dir="/tmp")
+os.chmod(HOME, 0o700)
+ENV = {k: v for k, v in os.environ.items() if not k.startswith("PLASMUX")}
+ENV.update(
+    HOME=HOME,
+    SHELL="/bin/sh",
+    PS1="$ ",
+    TERM="xterm-256color",
+    PLASMUX_SOCKET_DIR=HOME + "/run",
+    XDG_STATE_HOME=HOME + "/state",
+    # Over SSH plasmux leaves the clipboard of the Mac it runs on alone, and so must a test.
+    SSH_CONNECTION="test",
+)
+PREFIX = b"\x02"
+failures = []
+
+
+def check(name, ok, detail=""):
+    print(("ok    " if ok else "FAIL  ") + name, flush=True)
+    if not ok:
+        failures.append(name)
+        print("      " + repr(detail)[:1500], flush=True)
+
+
+class Terminal:
+    """A terminal with plasmux attached to it."""
+
+    def __init__(self, cols=120, rows=30):
+        self.pid, self.fd = pty.fork()
+        if self.pid == 0:
+            time.sleep(0.1)
+            os.execve(BINARY, [BINARY], ENV)
+        self.size(cols, rows)
+        self.seen = b""
+
+    def size(self, cols, rows):
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def read(self, seconds=0.3):
+        end = time.time() + seconds
+        while (left := end - time.time()) > 0:
+            if select.select([self.fd], [], [], left)[0]:
+                try:
+                    data = os.read(self.fd, 65536)
+                except OSError:
+                    return
+                if not data:
+                    return
+                self.seen += data
+
+    def send(self, data, seconds=0.3):
+        os.write(self.fd, data)
+        self.read(seconds)
+
+    def until(self, test, seconds=8):
+        end = time.time() + seconds
+        while time.time() < end:
+            if test():
+                return True
+            self.read(0.05)
+        return bool(test())
+
+
+def run(*args, env=None):
+    r = subprocess.run(
+        [BINARY, *args], capture_output=True, text=True, env={**ENV, **(env or {})}, timeout=30
+    )
+    return r.returncode, r.stdout, r.stderr
+
+
+def panes():
+    code, out, _ = run("list", "--json")
+    return json.loads(out) if code == 0 else []
+
+
+def active():
+    return next((p for p in panes() if p["active"]), None)
+
+
+def screen(pane, lines=None):
+    return run("read", str(pane), *(["--lines", str(lines)] if lines else []))[1]
+
+
+def copied(raw):
+    found = re.findall(rb"\x1b\]52;c;([^\x07\x1b]*)", raw)
+    return base64.b64decode(found[-1]).decode() if found else None
+
+
+def main():
+    t = Terminal()
+    check("starts and shows one pane", t.until(lambda: len(panes()) == 1), t.seen[-500:])
+    t.send(b"echo m$((40+2))k\r")
+    check("a typed command runs", t.until(lambda: "m42k" in screen(1)), screen(1))
+
+    t.send(b"sleep 1; echo la$((1))ter\r", 0.2)
+    t.send(PREFIX + b"d", 0.5)
+    check("detaches", b"detached from main" in t.seen, t.seen[-300:])
+    t = Terminal()
+    check("programs run on while detached", t.until(lambda: "la1ter" in screen(1)), screen(1))
+
+    t.send(PREFIX + b"%")
+    check("splits", t.until(lambda: len(panes()) == 2), panes())
+    right = active()["id"]
+    t.send(PREFIX + b"\x1b[D")
+    check("moves between panes", t.until(lambda: active()["id"] == 1), panes())
+    width = active()["cols"]
+    t.send(PREFIX + b"z")
+    check("zooms", t.until(lambda: active()["cols"] > width), panes())
+    t.send(PREFIX + b"z")
+    t.send(PREFIX + b"\x1b[1;5C")
+    check("resizes by key", t.until(lambda: active()["cols"] == width + 3), panes())
+    t.send(PREFIX + b"c")
+    check("opens a tab", t.until(lambda: len(panes()) == 3 and active()["tab"] == 2), panes())
+    t.send(PREFIX + b"1")
+    check("goes back to a tab", t.until(lambda: active()["id"] == 1), panes())
+    t.send(b"\x1b[<0;110;5M\x1b[<0;110;5m")
+    check("a click moves the focus", t.until(lambda: active()["id"] == right), panes())
+    t.send(PREFIX + b";")
+    check("goes back to the last pane", t.until(lambda: active()["id"] == 1), panes())
+    run("new", "--down", "--", "sleep", "60")
+    t.send(PREFIX + b"\x1b[B")
+    t.until(lambda: active()["id"] not in (1, right))
+    t.send(PREFIX + b"!")
+    check("moves a pane to its own tab", t.until(lambda: sum(p["tab"] == active()["tab"] for p in panes()) == 1), panes())
+    run("kill", str(active()["id"]))
+    run("focus", "1")
+
+    code, out, err = run("new", "--down", "--name", "job", "--", "sh", "-c", "echo RE''ADY; sleep 1; exit 7")
+    job = out.strip()
+    check("new prints the pane", code == 0 and job.isdigit(), (code, out, err))
+    check("new leaves the focus alone", active()["id"] == 1, panes())
+    check("waits for text", run("wait", job, "--text", "READY", "--timeout", "10")[0] == 0)
+    check("waits for the exit code", run("wait", job, "--exit", "--timeout", "10")[0] == 7)
+    left = run("new", "--tab", "--", "sh", "-c", "sleep 3 & sleep 1; exit 5")[1].strip()
+    check("sees an exit while a child holds the terminal", run("wait", left, "--exit", "--timeout", "2")[0] == 5)
+    trap = run("new", "--tab", "--", "sh", "-c", f"trap 'echo bye >{HOME}/bye; exit 9' HUP; echo UP; while :; do sleep 0.1; done")[1].strip()
+    run("wait", trap, "--text", "UP", "--timeout", "5")
+    run("kill", trap)
+    check("a closed program may tidy up", run("wait", trap, "--exit", "--timeout", "3")[0] == 9 and os.path.exists(HOME + "/bye"))
+    check("a wait times out", run("wait", "1", "--state", "done", "--timeout", "1")[0] == 124)
+    run("send", "1", "echo se$((1+1))nt", "--enter")
+    check("sends and reads", t.until(lambda: "se2nt" in screen(1)), screen(1))
+
+    inside = {"PLASMUX_PANE": str(right), "PLASMUX_SESSION": "main"}
+    run("status", "blocked", "-m", "need a key", env=inside)
+    state = next(p for p in panes() if p["id"] == right)
+    check("a pane reports its state", state["state"] == "blocked" and state["message"] == "need a key", state)
+    t.send(PREFIX + b"a")
+    check("jumps to the blocked agent", t.until(lambda: active()["id"] == right), panes())
+    run("send", str(right), "printf '\\033]7501;state=working:msg=aGk\\007'", "--enter")
+    check("hears OSC 7501", run("wait", str(right), "--state", "working", "--timeout", "5")[0] == 0, panes())
+    check("and its message", any(p["message"] == "hi" for p in panes()), panes())
+    check("status outside a session is quiet", run("status", "working") == (0, "", ""))
+
+    run("focus", "1")
+    t.send(b"seq 1 30000; echo en$((1))d\r")
+    check("keeps up with output", t.until(lambda: "en1d" in screen(1)), screen(1))
+    check("keeps history", "29500" in screen(1, 1000))
+    t.seen = b""
+    t.send(PREFIX + b"[")
+    t.send(b"?^29\x7f")
+    t.send(b"\r")
+    t.send(b"Vy")
+    check("copy mode copies a line", t.until(lambda: copied(t.seen) is not None), t.seen[-300:])
+    t.send(b"cat\r")
+    t.send(b"\x1b[200~pasted\ntext\x1b[201~\r\x04")
+    check("pastes", t.until(lambda: screen(1).count("pasted") >= 2), screen(1))
+
+    t.size(90, 24)
+    os.kill(t.pid, signal.SIGWINCH)
+    check("follows the terminal's size", t.until(lambda: sum(p["cols"] for p in panes() if p["tab"] == 1) == 87), panes())
+
+    before = [(p["tab"], p["cwd"]) for p in panes()]
+    server = int(subprocess.run(
+        ["ps", "-o", "ppid=", "-p", str(panes()[0]["pid"])], capture_output=True, text=True
+    ).stdout)
+    time.sleep(0.3)
+    os.kill(server, signal.SIGKILL)
+    check("says when the server dies", t.until(lambda: b"unexpectedly" in t.seen), t.seen[-300:])
+    run("new", "--right", "--", "sleep", "60")
+    check("a command brings the layout back too", len(panes()) == len(before) + 1, panes())
+    run("kill", str(max(p["id"] for p in panes())))
+    t = Terminal(90, 24)
+    back = lambda: [(p["tab"], p["cwd"]) for p in panes()] == before
+    check("brings the layout back", t.until(back), panes())
+
+    for junk in (b"\xff" * 64, b"\x02\0\0\0\x02x", b"\0\0\0\0", b"\x03\0\0\0\x07{}", b"\x05\0\0\0\x01\x63\0\0\0", b"\x10\0\0\0\x01"):
+        c = socket.socket(socket.AF_UNIX)
+        c.connect(HOME + "/run/main.sock")
+        c.sendall(junk)
+        c.settimeout(0.2)
+        try:
+            c.recv(4096)
+        except OSError:
+            pass
+        c.close()
+    check("bad messages do not stop the server", len(panes()) == len(before), panes())
+
+    run("stop")
+    check("stop ends the session", t.until(lambda: b"session main ended" in t.seen), t.seen[-300:])
+    check("nothing is left running", run("list")[0] == 1)
+
+
+try:
+    main()
+finally:
+    run("stop")
+    shutil.rmtree(HOME, ignore_errors=True)
+print("failed: " + ", ".join(failures) if failures else "all passed")
+sys.exit(1 if failures else 0)

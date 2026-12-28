@@ -3,7 +3,7 @@
 <p align="center"><b>A terminal multiplexer written in <a href="https://blood-lang.org">Blood</a>.</b></p>
 
 > [!WARNING]
-> plasmux is at the very start. The program only prints its help and version today. Sessions, windows and panes are not implemented yet.
+> plasmux is young and has had little use outside its own tests. Blood itself is pre-alpha. Expect rough edges.
 
 ## Goals
 
@@ -15,15 +15,59 @@ plasmux aims to compete with Rex, Orca and Herdr on:
 
 The approach follows [Blood Browser](https://github.com/context-dot-dev/blood-browser): write it from scratch in Blood, ship one small file, and publish benchmarks that anyone can run again. No numbers are claimed here until they have been measured.
 
+## What works
+
+- Tabs and split panes, with tmux's keys, the mouse, zoom and resizing.
+- Sessions run in the background. Close the terminal or detach, and everything keeps running.
+- A sidebar shows which agents are working, blocked or done. One key goes to the one that has waited longest.
+- Commands let scripts and agents open panes, read them, type into them and wait for them.
+- Copy mode with vi keys and search, 10,000 lines of history, and the system clipboard.
+- Tabs, splits and folders come back after a restart. The programs in them do not.
+
+Not there yet: a config file, a choice of themes, remote sessions, and packaged releases.
+
 ## Build from source
 
 You need Blood 0.0.25 and Clang 16 or newer, on Linux (x86-64 or arm64) or macOS 15+ with Apple silicon. See [Blood's install instructions](https://github.com/anomalyco/blood#get-started).
 
 ```sh
+blood pkg fetch
 mkdir -p out
-blood build -o out/plasmux
-./out/plasmux --help
+blood build -o out/plasmux --release
+./out/plasmux
 ```
+
+## Use
+
+Run `plasmux` to open your session and again to come back to it. `plasmux -s work` keeps a second, separate one. Inside, press `ctrl-b` and then:
+
+| Key | Does |
+| --- | --- |
+| `c`, `n`, `p`, `1` to `9` | new tab, next, previous, go to a tab |
+| `%`, `"` | split side by side, split one above the other |
+| arrows or `h` `j` `k` `l` | move between panes (`ctrl-arrows` resize) |
+| `z`, `x`, `&` | zoom, close the pane, close the tab |
+| `a` | go to the agent that has waited for you the longest |
+| `[` or page up, `]` | copy mode, paste |
+| `b`, `,` | sidebar on or off, rename the tab |
+| `o`, `;` | next pane, last pane |
+| `{`, `}`, `!` | swap with the previous or next pane, move the pane to its own tab |
+| `d`, `?` | detach, show all keys |
+
+From a script, or from an agent in a pane:
+
+```sh
+pane=$(plasmux new --right --name tests -- npm test)
+plasmux read "$pane" --lines 100
+plasmux wait "$pane" --exit --timeout 600
+plasmux list --json
+```
+
+`plasmux --help` lists every command.
+
+### Agent states
+
+Agents that report their state with OSC 7501 need no setup. For Claude Code, add what `plasmux hooks claude` prints to `~/.claude/settings.json`; the hooks do nothing outside plasmux. `plasmux skill` prints instructions that teach an agent to use other panes.
 
 ## Develop
 
@@ -31,6 +75,7 @@ blood build -o out/plasmux
 blood test     # while you work
 blood check    # before you commit
 blood lint
+python3 e2e/drive.py out/plasmux   # drives the built program in a terminal
 ```
 
 Blood is pre-alpha and changes without backward compatibility, so `package.blood` pins the compiler version.

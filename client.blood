@@ -1,0 +1,414 @@
+/// The side a person sees: finds or starts the session's server, passes keys to it and puts what it
+/// sends on the terminal. It keeps no state worth losing.
+namespace plasmux
+
+bundle Screen = {
+    System,
+    Native,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    std.os.ExitCleanup,
+}
+
+priv const START_TRIES: u64 = 300
+priv const START_PAUSE_MS: i64 = 10
+priv const TIMED_OUT: u8 = 124
+
+priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("plasmux: ${text}") }
+
+pub fn socket_path(session: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Refused } {
+    let dir = socket_dir()?
+    "${dir}/${session}.sock"
+}
+
+/// Connects to the session, or fails when no server answers there.
+priv fn dial(path: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(path)?
+    let mine = try { std.sys.Unix.peer(fd)?.uid() == my_uid() } catch { std.sys.IoError { .. } => false }
+    if !mine {
+        std.sys.Net.close_quiet(move fd)
+        fail std.sys.io(.Denied, path)
+    }
+    fd
+}
+
+/// Starts the server away from this terminal, so that closing it does not reach the session.
+priv fn start_server(session: str) needs { System } fails { std.sys.IoError } {
+    let me = std.sys.Process.self_path()?
+    let dir = state_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    let cmd = std.sys.command(me)
+    cmd.args = ["-s", session.clone(), "server"]
+    cmd.cwd = "/"
+    let log: std.sys.Stream = if std.sys.Fs.exists(dir) ?? false {
+        .File { path: "${dir}/${session}.log", append: false }
+    } else {
+        .Null
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: log, own_group: true, reset_sigpipe: true, detached: true,
+    })?
+    match child.detach() {
+        .Ok(_) => (),
+        .Err(e) => {
+            let std.sys.IoDetachError { child: left, .. } = move e
+            let _ = left.close()?
+        }
+    }
+}
+
+/// Connects, starting the server first when there is none.
+priv fn dial_or_start(session: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError, Refused } {
+    let path = socket_path(session)?
+    let first: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
+    if move first is .Some(fd) { return fd }
+    start_server(session)?
+    for _ in 0..START_TRIES {
+        std.time.sleep(std.time.millis(START_PAUSE_MS))
+        let again: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
+        if move again is .Some(fd) { return fd }
+    }
+    fail Refused { why: "the session did not start; ${state_dir()}/${session}.log may say why" }
+}
+
+// Attach
+
+priv fn look_of(c: terminal.Caps) -> TermLook {
+    TermLook {
+        depth: match c.color {
+            .Mono => 0,
+            .C16 => 1,
+            .C256 => 2,
+            .Truecolor => 3,
+        },
+        sync: c.sync, links: c.osc8, bce: c.bce, rep: c.rep, place_wide: c.explicit_cursor_pos,
+    }
+}
+
+/// Turns one thing the terminal said into frames for the server.
+priv fn pass_on(ev: terminal.Event, input: [u8], mut out: std.bytes.Bytes) {
+    match ev {
+        .Key { code, mods, kind, key, us_key } => {
+            put_frame(mut out, K_KEY, key_body(KeyIn { code, mods, kind, key, us_key: us_key ?? 0 }).view_of())
+        }
+        .Mouse { kind, button, col, row, mods, .. } => {
+            let m = MouseIn {
+                kind, button, mods,
+                col: std.num.min<u32>(col, 65535).to_u16(), row: std.num.min<u32>(row, 65535).to_u16(),
+            }
+            put_frame(mut out, K_MOUSE, mouse_body(m).view_of())
+        }
+        .Paste { span } => {
+            let from = span.off.to_u64()
+            let to = from + span.len.to_u64()
+            if to > from && to <= input.len() && to - from < MAX_FRAME { put_frame(mut out, K_PASTE, input[from..to]) }
+        }
+        .Focus { gained } => {
+            let on: u8 = if gained { 1 } else { 0 }
+            put_frame(mut out, K_FOCUS, [on])
+        }
+        _ => (),
+    }
+}
+
+/// Runs the terminal until the server says goodbye. Returns its last words, or nothing when the
+/// terminal itself went away.
+priv fn run_screen(fd: std.os.Fd, mut h: terminal.Host, cwd: str) -> str needs { Screen } {
+    let wake = terminal.WakeChannel.open()
+    let words = screen_loop(fd, mut h, wake, cwd)
+    wake.close()
+    words
+}
+
+priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, wake: terminal.WakeChannel, cwd: str) -> str needs { Screen } {
+    let caps = terminal.caps_from_env()
+    let look = look_of(caps)
+    // Pixel positions are of no use to panes, and text keys are easier to pass on as text.
+    let modes = terminal.Modes { kitty: 7 }
+    let stream = terminal.input_stream()
+    let input = std.bytes.Bytes.with_capacity(4096)
+    let chunk = std.Vec.filled<u8>(65536, 0)
+    let rx = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let raw = fd.borrow().raw_fd()
+    let ws = h.size()
+    put_frame(mut out, K_ATTACH, attach_body(Attach {
+        version: PROTOCOL, cols: ws.ws_col, rows: ws.ws_row, look, cwd: cwd.clone(),
+    }).view_of())
+    loop {
+        if !out.is_empty() {
+            let sent = try { std.sys.Net.send(fd, out.view_of())?; true } catch { std.sys.IoError { .. } => false }
+            // The last words may still be waiting to be read, so carry on to them.
+            if !sent && last_words(fd, mut rx) is .Some(why) { return why }
+            if !sent { return "lost" }
+            out.clear()
+        }
+        let deadline = stream.wait_deadline(0)
+        let ns: i64 = if deadline == 0 { -1 } else { deadline.saturating_sub(std.perf.now_ns()).to_i64() }
+        let bits = wake.wait_host(mut h, raw, ns)
+        if bits < 0 { return "" }
+        if (bits & terminal.WAIT_EXTRA) != 0 {
+            let n: u64 = try { std.sys.Net.recv(fd, mut rx)? } catch { std.sys.IoError { .. } => 0 }
+            let at: u64 = 0
+            loop {
+                let .Whole(f) = scan_frame(rx, at) else { break }
+                if f.kind == K_OUTPUT && !h.write(rx.view_range(f.from, f.to)) { return "" }
+                if f.kind == K_CLIP { set_clipboard(mut h, std.bytes.to_str(rx.view_range(f.from, f.to)) ?? "") }
+                if f.kind == K_BYE { return std.bytes.to_str(rx.view_range(f.from, f.to)) ?? "ended" }
+                at = f.to
+            }
+            rx.consume(at)
+            if n == 0 { return "lost" }
+        }
+        if (bits & terminal.WAIT_RESIZE) != 0 {
+            let size = h.size()
+            let _ = terminal.note_host_resize(mut stream, size)
+            put_frame(mut out, K_RESIZE, size_body(size.ws_col, size.ws_row).view_of())
+        }
+        let report = false
+        if (bits & terminal.WAIT_INPUT) != 0 {
+            let n = h.read(1, mut chunk)
+            if n < 0 { return "" }
+            report = h.last_read_was_report()
+            input.push_bytes(chunk[0..n.to_u64()])
+        }
+        let now = std.perf.now_ns()
+        loop {
+            let ev = if report {
+                terminal.decode_host_report(mut stream, input.view_of(), now)
+            } else {
+                terminal.decode(mut stream, input.view_of(), now)
+            }
+            if ev is .None { break }
+            if ev is .Resize { cols, rows, .. } {
+                if report { put_frame(mut out, K_RESIZE, size_body(cols.to_u16(), rows.to_u16()).view_of()) }
+            }
+            let _ = caps.apply_decoded(stream.cursor, ev, input.view_of())
+            if !(ev is .Mode { mode: 1016, .. }) { modes.hear(ev, stream.cursor.form) }
+            pass_on(ev, input.view_of(), mut out)
+        }
+        terminal.compact_input(mut stream, mut input)
+        if !h.apply(mut modes) { return "" }
+        let now_look = look_of(caps)
+        if now_look != look {
+            look = now_look
+            let body = std.bytes.Bytes.new()
+            put_look(mut body, look)
+            put_frame(mut out, K_LOOK, body.view_of())
+        }
+    }
+}
+
+/// Puts text on this person's clipboard. Every terminal is asked with OSC 52, which also works over
+/// SSH; Apple's Terminal does not know it, so a Mac is asked directly as well.
+priv fn set_clipboard(mut h: terminal.Host, text: str) needs { Screen } {
+    if text.len() == 0 { return }
+    let _ = h.write(terminal.clip_seq(text))
+    if !(std.os.target() is .MacOs) || std.sys.Env.var("SSH_CONNECTION") is .Some(_) { return }
+    pbcopy(text) ?? ()
+}
+
+priv fn pbcopy(text: str) needs { System } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.command("/usr/bin/pbcopy"), std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+    })?
+    let wrote = try { child.write_all(text)?; true } catch { std.sys.IoError { .. } => false }
+    child.close_stdin()
+    let _ = child.close()?
+    if !wrote { fail std.sys.io(.BrokenPipe, "pbcopy") }
+}
+
+priv fn last_words(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<str> needs { System } {
+    loop {
+        let at: u64 = 0
+        loop {
+            let .Whole(f) = scan_frame(rx, at) else { break }
+            if f.kind == K_BYE { return .Some(std.bytes.to_str(rx.view_range(f.from, f.to)) ?? "") }
+            at = f.to
+        }
+        rx.consume(at)
+        let n: u64 = try { std.sys.Net.recv(fd, mut rx)? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { return .None }
+    }
+}
+
+pub fn attach_here(session: str, here: Inside) -> u8 needs { Screen } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        say("a session needs a terminal; 'plasmux list' and the other commands work without one")
+        return 1
+    }
+    if here.pane != 0 && here.session == session {
+        say("this terminal is already inside session '${session}'")
+        return 1
+    }
+    let fd = try { dial_or_start(session)? } catch {
+        Refused { why } => { say(why); return 1 }
+        std.sys.IoError { .. } => { say("could not start session '${session}'"); return 1 }
+    }
+    let h = terminal.Host.open_options(terminal.HostOptions {})
+    if h.status() != 0 {
+        let _ = h.close()
+        std.sys.Net.close_quiet(move fd)
+        say("this terminal cannot be used")
+        return 1
+    }
+    let words = run_screen(fd, mut h, here.cwd)
+    let _ = h.close()
+    std.sys.Net.close_quiet(move fd)
+    match words {
+        "" => 1,
+        "detached" => { std.sys.Stdio.eprintln("[detached from ${session}; run plasmux to come back]"); 0 }
+        "ended" => { std.sys.Stdio.eprintln("[session ${session} ended]"); 0 }
+        "lost" => { say("the session stopped unexpectedly; ${state_dir()}/${session}.log may say why"); 1 }
+        _ => { say(words); 1 }
+    }
+}
+
+// Commands
+
+/// Sends one request and waits for its answer. `limit_ns` of 0 waits for as long as it takes;
+/// running out of time fails with `TimedOut`.
+priv fn ask(fd: std.os.Fd, r: Request, limit_ns: u64) -> Reply needs { System } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let text = std.json.encode(r)
+    put_frame(mut out, K_COMMAND, text)
+    std.sys.Net.send(fd, out.view_of())?
+    let rx = std.bytes.Bytes.new()
+    let q = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut q) ?? ()
+    std.sys.Poll.register(mut q, fd.borrow().raw_fd(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = []
+    let end = std.perf.now_ns() + limit_ns
+    loop {
+        if scan_frame(rx, 0) is .Whole(f) {
+            let body = std.bytes.to_str(rx.view_range(f.from, f.to)) ?? ""
+            if f.kind != K_REPLY { return Reply { ok: false, error: body } }
+            return std.json.decode<Reply>(body) ?? Reply { ok: false, error: "the answer was not understood" }
+        }
+        let wait: Option<u64> = if limit_ns == 0 { .None } else { .Some(end.saturating_sub(std.perf.now_ns())) }
+        let n = std.sys.Poll.wait(mut q, mut ready, wait)?
+        if n == 0 {
+            if limit_ns != 0 && std.perf.now_ns() >= end { fail std.sys.io(.TimedOut, "wait") }
+            continue
+        }
+        if std.sys.Net.recv(fd, mut rx)? == 0 { fail std.sys.io(.BrokenPipe, "session") }
+    }
+}
+
+/// Runs one request against a session. Only `new` may start the session.
+priv fn request(session: str, r: Request, limit_ns: u64) -> Result<Reply, u8> needs { System } {
+    let fd = try {
+        if r.cmd == "new" { dial_or_start(session)? } else { dial(socket_path(session)?)? }
+    } catch {
+        Refused { why } => { say(why); return .Err(1) }
+        std.sys.IoError { .. } => { say("no session '${session}' is running"); return .Err(1) }
+    }
+    let answer: Result<Reply, u8> = try { .Ok(ask(fd, r, limit_ns)?) } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .TimedOut {
+                say("timed out")
+                .Err(TIMED_OUT)
+            } else {
+                say("the session ended before it answered")
+                .Err(1)
+            }
+        }
+    }
+    std.sys.Net.close_quiet(move fd)
+    answer
+}
+
+priv fn pad(text: str, width: u64) -> str {
+    let shown = plain_label(text, width)
+    let n: u64 = 0
+    for _ in shown.chars() { n += 1 }
+    while n < width {
+        shown.push(" ")
+        n += 1
+    }
+    shown
+}
+
+pub fn list_text(panes: Vec<PaneInfo>) -> str {
+    let out = "PANE  TAB  STATE    TITLE                         DIRECTORY\n"
+    for p in panes {
+        let id = if p.active { "${p.id}*" } else { "${p.id}" }
+        let line = "${pad(id, 4)}  ${pad("${p.tab}", 3)}  ${pad(p.state, 7)}  ${pad(p.title, 28)}  ${plain_label(p.cwd, 200)}"
+        out.push(line)
+        out.push("\n")
+    }
+    out
+}
+
+pub fn run_request(session: str, r: Request, limit_ns: u64, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    let reply = match request(session, r, limit_ns) {
+        .Err(code) => return code,
+        .Ok(reply) => reply.clone(),
+    }
+    if !reply.ok {
+        say(reply.error)
+        return 1
+    }
+    match r.cmd {
+        "list" => {
+            let text = if json { "${std.json.encode(reply.panes)}\n" } else { list_text(reply.panes) }
+            std.sys.Stdio.write_out(text)?
+        }
+        "new" => std.sys.Stdio.write_out("${reply.pane}\n")?,
+        "read" => std.sys.Stdio.write_out("${reply.text.trim_end()}\n")?,
+        "wait" => {
+            if r.place == "exit" { return std.num.min<u64>(reply.code, 255).to_u8() }
+            if r.place == "state" { std.sys.Stdio.write_out("${reply.text}\n")? }
+        }
+        _ => (),
+    }
+    0
+}
+
+/// Reports a pane's state, and stays quiet when there is no session to tell: hooks call this
+/// everywhere, inside plasmux or not.
+pub fn run_status(session: str, r: Request) -> u8 needs { System } {
+    if r.pane == 0 { return 0 }
+    let fd = try { dial(socket_path(session)?)? } catch {
+        Refused { .. } => return 0,
+        std.sys.IoError { .. } => return 0,
+    }
+    let _ = try { ask(fd, r, 1_000_000_000)? } catch { std.sys.IoError { .. } => Reply { ok: false } }
+    std.sys.Net.close_quiet(move fd)
+    0
+}
+
+// Server
+
+pub fn run_server(session: str) -> u8 needs { System, Native } fails { std.sys.IoError } {
+    let dir = try { socket_dir()? } catch { Refused { why } => { say(why); return 1 } }
+    let path = "${dir}/${session}.sock"
+    // Held for as long as this server lives, so that a session never has two.
+    let lock = std.sys.Fs.open("${dir}/${session}.lock", .ReadWriteCreate)?
+    let alone = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
+    let code: u8 = if alone {
+        try { serve_at(session, path)?; 0 } catch {
+            std.sys.IoError { kind, .. } => { say("the server failed: ${kind}"); 1 }
+        }
+    } else {
+        0
+    }
+    std.sys.Fs.close_quiet(move lock)
+    code
+}
+
+priv fn serve_at(session: str, path: str) needs { System, Native } fails { std.sys.IoError } {
+    std.sys.Fs.remove(path) ?? ()
+    let listener = std.os.into_raw(std.sys.Unix.listen_with_mode(path, 64, 384)?)
+    unblock(listener)
+    let poll = std.sys.Poll.open()?
+    let s = server_new(session, path, "${state_dir()}/${session}.json", move poll)
+    let ran: Result<(), std.sys.IoError> = try { serve(mut s, listener, my_uid())?; .Ok(()) } catch { e => .Err(e) }
+    std.sys.Fs.remove(path) ?? ()
+    if s.ended {
+        std.sys.Fs.remove(s.state_file) ?? ()
+    }
+    shut_down(move s)
+    std.sys.Net.close_quiet(std.os.from_raw(listener))
+    if ran is .Err(e) { fail e }
+}

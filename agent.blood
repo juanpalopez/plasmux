@@ -1,0 +1,90 @@
+/// What the program in a pane says it is doing. plasmux never guesses: a pane that says nothing
+/// is `Unknown`.
+namespace plasmux
+
+@derive(Copy, Eq, Show)
+pub enum AgentState {
+    Unknown
+    Idle
+    Working
+    /// Waiting for a person: a permission, a question or a sign-in.
+    Blocked
+    Done
+    Failed
+}
+
+pub fn AgentState.name(s: AgentState) -> str {
+    match s {
+        .Unknown => "unknown",
+        .Idle => "idle",
+        .Working => "working",
+        .Blocked => "blocked",
+        .Done => "done",
+        .Failed => "failed",
+    }
+}
+
+pub fn agent_state(word: str) -> Option<AgentState> {
+    match word {
+        "unknown" | "clear" => .Some(.Unknown),
+        "idle" => .Some(.Idle),
+        "working" => .Some(.Working),
+        "blocked" => .Some(.Blocked),
+        "done" => .Some(.Done),
+        "failed" | "error" => .Some(.Failed),
+        _ => .None,
+    }
+}
+
+/// The state an `OSC 7501` report carries.
+pub fn state_of_report(state: vt.ProgramState) -> AgentState {
+    match state {
+        .Idle => .Idle,
+        .Working => .Working,
+        .Done => .Done,
+        .Waiting => .Blocked,
+        .Failed => .Failed,
+        .Clear => .Unknown,
+    }
+}
+
+/// How soon a person should look: higher first. A tab shows the most urgent of its panes.
+pub fn AgentState.urgency(s: AgentState) -> u64 {
+    match s {
+        .Blocked => 5,
+        .Failed => 4,
+        .Done => 3,
+        .Working => 2,
+        .Idle => 1,
+        .Unknown => 0,
+    }
+}
+
+pub fn AgentState.mark(s: AgentState) -> str {
+    match s {
+        .Unknown => " ",
+        .Idle => "○",
+        .Working => "◐",
+        .Blocked => "●",
+        .Done => "✓",
+        .Failed => "✗",
+    }
+}
+
+/// Whether `state` is one of the comma-separated states in `wanted`.
+pub fn state_matches(state: AgentState, wanted: str) -> bool {
+    for word in wanted.split(",") {
+        if agent_state(word.trim()) is .Some(w) {
+            if w == state { return true }
+        }
+    }
+    false
+}
+
+/// The first word in `wanted` that names no state.
+pub fn bad_state(wanted: str) -> Option<str> {
+    for word in wanted.split(",") {
+        if agent_state(word.trim()) is .None { return .Some(word.clone()) }
+    }
+    .None
+}

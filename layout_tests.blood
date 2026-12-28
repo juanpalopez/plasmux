@@ -1,0 +1,105 @@
+namespace plasmux
+
+priv const AREA: Rect = Rect { x: 0, y: 0, w: 81, h: 25 }
+
+priv fn rect_of(p: Placement, pane: u64) -> Rect {
+    for q in p.panes {
+        if q.pane == pane { return q.rect }
+    }
+    Rect { x: 0, y: 0, w: 0, h: 0 }
+}
+
+test "one pane takes the whole area" {
+    let l = Layout.single(1)
+    let p = l.place(AREA)
+    assert p.panes.len() == 1
+    assert rect_of(p, 1) == AREA
+    assert p.dividers.is_empty()
+}
+
+test "a split leaves one column for the line" {
+    let l = Layout.single(1)
+    assert l.split(1, .Row, 2)
+    let p = l.place(AREA)
+    assert rect_of(p, 1) == Rect { x: 0, y: 0, w: 40, h: 25 }
+    assert rect_of(p, 2) == Rect { x: 41, y: 0, w: 40, h: 25 }
+    assert p.dividers.len() == 1
+    assert p.dividers[0].rect.x == 40
+}
+
+test "removing a pane gives its room to its neighbour" {
+    let l = Layout.single(1)
+    assert l.split(1, .Row, 2)
+    assert l.split(2, .Column, 3)
+    assert l.panes() == [1u64, 2, 3]
+    assert l.remove(1)
+    let p = l.place(AREA)
+    assert rect_of(p, 2).w == 81
+    assert rect_of(p, 3).w == 81
+    assert l.remove(3)
+    assert rect_of(l.place(AREA), 2) == AREA
+    assert !l.remove(2)
+}
+
+test "freed places are used again" {
+    let l = Layout.single(1)
+    for i in 0..50 {
+        assert l.split(1, .Row, i + 2)
+        assert l.remove(i + 2)
+    }
+    assert l.nodes.len() <= 4
+}
+
+test "neighbours are found across uneven splits" {
+    let l = Layout.single(1)
+    let _ = l.split(1, .Row, 2)
+    let _ = l.split(2, .Column, 3)
+    let p = l.place(AREA)
+    assert p.neighbor(1, .Right) == .Some(2)
+    assert p.neighbor(2, .Down) == .Some(3)
+    assert p.neighbor(3, .Left) == .Some(1)
+    assert p.neighbor(1, .Left) is .None
+}
+
+test "dragging a line puts it under the pointer" {
+    let l = Layout.single(1)
+    let _ = l.split(1, .Row, 2)
+    let d = l.place(AREA).dividers[0]
+    for x in 10..70 {
+        l.drag(d, x, 0)
+        assert l.place(AREA).dividers[0].rect.x == x
+    }
+}
+
+test "nudge moves the nearest line on the right axis" {
+    let l = Layout.single(1)
+    let _ = l.split(1, .Row, 2)
+    let _ = l.split(2, .Column, 3)
+    assert l.nudge(AREA, 3, .Left, 5)
+    assert rect_of(l.place(AREA), 1).w == 35
+    assert !l.nudge(AREA, 1, .Up, 1)
+}
+
+test "tiny areas never overflow" {
+    let l = Layout.single(1)
+    let _ = l.split(1, .Row, 2)
+    let _ = l.split(2, .Column, 3)
+    let _ = l.split(3, .Row, 4)
+    for w in 0..8 {
+        for h in 0..8 {
+            let p = l.place(Rect { x: 0, y: 0, w, h })
+            for q in p.panes {
+                assert q.rect.x + q.rect.w <= w
+                assert q.rect.y + q.rect.h <= h
+            }
+        }
+    }
+}
+
+test "a layout survives being saved" {
+    let l = Layout.single(1)
+    let _ = l.split(1, .Row, 2)
+    let text = std.json.encode(l)
+    let back: Layout = std.json.decode(text)?
+    assert back == l
+}
