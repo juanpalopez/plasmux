@@ -203,6 +203,14 @@ def main():
     t.send(PREFIX + b"z")
     t.send(PREFIX + b"\x1b[1;5C")
     check("resizes by key", t.until(lambda: active()["cols"] == width + 3), panes())
+    wide = sum(p["cols"] for p in panes())
+    t.send(PREFIX + b"+")
+    check("widens the sidebar by key", t.until(lambda: sum(p["cols"] for p in panes()) == wide - 3), panes())
+    t.send(b"\x1b[<0;32;5M\x1b[<32;24;5M\x1b[<0;24;5m")
+    check("drags the sidebar", t.until(lambda: sum(p["cols"] for p in panes()) == wide + 5), panes())
+    # Left at another width than usual, so that the crash below shows that it is kept.
+    t.send(b"\x1b[<0;24;5M\x1b[<32;27;5M\x1b[<0;27;5m")
+    t.until(lambda: sum(p["cols"] for p in panes()) == wide + 2)
     t.send(PREFIX + b"c")
     check("opens a tab", t.until(lambda: len(panes()) == 3 and active()["tab"] == 2), panes())
     t.send(PREFIX + b"1")
@@ -377,11 +385,13 @@ def main():
     run("rename", str(right), "renamed")
     time.sleep(0.5)
     before_all = places()
+    room = active()["cols"]
     t.seen = b""
     os.kill(server_pid(), signal.SIGKILL)
     check("programs outlive the server", t.until(lambda: set(ids) <= set(alive_now())), (ids, panes()))
     check("the layout is as it was", places() == before_all and active()["id"] == int(full), (before_all, panes()))
     state = next(p for p in panes() if p["id"] == right)
+    check("and so is the sidebar", t.until(lambda: active()["cols"] == room), (room, active()))
     check("agents keep their state", (state["state"], state["message"]) == ("blocked", "need a key"), state)
     check("and panes their names", state["title"] == "renamed", state)
     check("an agent goes on working", next(p for p in panes() if p["id"] == int(agent))["state"] == "working", panes())

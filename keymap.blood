@@ -74,6 +74,8 @@ page-up copy
 w find
 a next-blocked
 b sidebar
++ sidebar-wider
+_ sidebar-narrower
 T next-theme
 ? help
 d detach
@@ -89,7 +91,8 @@ priv fn action_names() -> Vec<(str, Action)> {
         ("resize-left", .Resize(.Left)), ("resize-down", .Resize(.Down)), ("resize-up", .Resize(.Up)),
         ("resize-right", .Resize(.Right)), ("swap-previous", .SwapPrev), ("swap-next", .SwapNext),
         ("break-pane", .Break), ("zoom", .Zoom), ("close-pane", .ClosePane), ("copy", .Copy), ("paste", .Paste),
-        ("find", .Find), ("next-blocked", .NextBlocked), ("sidebar", .Sidebar), ("next-theme", .NextTheme),
+        ("find", .Find), ("next-blocked", .NextBlocked), ("sidebar", .Sidebar),
+        ("sidebar-wider", .SidebarBy(true)), ("sidebar-narrower", .SidebarBy(false)), ("next-theme", .NextTheme),
         ("help", .Help), ("detach", .Detach), ("none", .Unbound),
     ]
     for n in 0u64..9 { out.push(("tab-${n + 1}", .ToTab(n))) }
@@ -309,6 +312,7 @@ pub fn Keymap.help(m: Keymap) -> Vec<(str, str)> {
         ([.CloseTab, .ClosePane], "close the tab, close the pane"),
         ([.Rename], "rename the tab"),
         ([.Sidebar, .NextTheme], "sidebar on or off, next theme"),
+        ([.SidebarBy(true), .SidebarBy(false)], "wider or narrower sidebar"),
         ([.Find], "find a pane or an agent in a list"),
         ([.NextBlocked], "go to the next agent that needs you"),
         ([.Copy, .Paste], "copy mode, paste"),

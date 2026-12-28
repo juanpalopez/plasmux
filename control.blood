@@ -347,7 +347,7 @@ pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
             }
         }
         .Focus(dir) => {
-            let places = s.tabs[s.current].layout.place(regions(s.cols, s.rows, sidebar_shown(s)).panes)
+            let places = s.tabs[s.current].layout.place(regions(s.cols, s.rows, sidebar_width(s)).panes)
             if places.neighbor(pane, dir) is .Some(next) { focus_pane(mut s, next) }
         }
         .NextPane => {
@@ -388,6 +388,14 @@ pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
         .Sidebar => {
             s.sidebar = .Some(!sidebar_shown(s))
             arrange(mut s)
+        }
+        .SidebarBy(wider) => {
+            if s.areas.side.is_empty() {
+                s.note = "the sidebar is not shown"
+            } else {
+                let w = s.areas.side.w
+                size_sidebar(mut s, if wider { w + RESIZE_CELLS } else { w - RESIZE_CELLS })
+            }
         }
         .NextBlocked => {
             if next_blocked(s) is .Some(next) {
@@ -523,6 +531,14 @@ priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Native } {
             }
             return
         }
+        .Rail => {
+            if m.kind == terminal.MOUSE_DRAG {
+                size_sidebar(mut s, x)
+            } else if m.kind == terminal.MOUSE_RELEASE {
+                s.conns[c].drag = .None
+            }
+            return
+        }
         .Select { pane, moved } => return drag_select(mut s, c, m, pane, moved),
         .Program { pane } => {
             if m.kind == terminal.MOUSE_RELEASE { s.conns[c].drag = .None }
@@ -532,6 +548,10 @@ priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Native } {
     }
     let press = m.kind == terminal.MOUSE_PRESS
     if press && m.button == 0 {
+        if s.areas.rail.contains(x, y) {
+            s.conns[c].drag = .Rail
+            return
+        }
         // A title row is both: a click goes to its pane and a drag moves the line it stands on.
         let held = false
         for d in s.places.dividers {

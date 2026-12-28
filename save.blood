@@ -22,6 +22,8 @@ pub struct Saved {
     pub current: u64 = 0
     /// Never used before, so that a number a script remembers cannot come to mean another pane.
     pub next_pane: u64 = 0
+    /// The width of the sidebar.
+    pub sidebar: u64 = SIDEBAR_WIDTH
     pub panes: Vec<SavedPane>
     pub tabs: Vec<SavedTab>
 }
@@ -57,7 +59,7 @@ pub fn write_saved(s: Server) -> str {
     for p in s.panes { panes.push(SavedPane { id: p.id, cwd: p.cwd.clone(), name: p.name.clone() }) }
     let tabs: Vec<SavedTab> = []
     for t in s.tabs { tabs.push(SavedTab { name: t.name.clone(), layout: t.layout.clone(), active: t.active }) }
-    std.json.encode(Saved { current: s.current, next_pane: s.next_pane, panes, tabs })
+    std.json.encode(Saved { current: s.current, next_pane: s.next_pane, sidebar: s.side_w, panes, tabs })
 }
 
 /// Writes the session's layout when it differs from what is on disk.
@@ -91,7 +93,8 @@ pub fn restore(mut s: Server) -> bool needs { System, Native } {
         std.sys.Fs.rename(s.state_file, "${s.state_file}.damaged") ?? ()
         return false
     }
-    let area = regions(s.cols, s.rows, sidebar_shown(s)).panes
+    s.side_w = std.num.clamp<u64>(saved.sidebar, SIDEBAR_LEAST, 1000)
+    let area = regions(s.cols, s.rows, sidebar_width(s)).panes
     for t in saved.tabs {
         let layout = t.layout.clone()
         let active = t.active
@@ -143,6 +146,7 @@ pub fn resume(mut s: Server, move back: Vec<Returned>) -> bool needs { System, N
     if s.panes.is_empty() { return false }
     let saved = read_saved(std.sys.Fs.read_text(s.state_file) ?? "")
     if saved is .Some(old) {
+        s.side_w = std.num.clamp<u64>(old.sidebar, SIDEBAR_LEAST, 1000)
         if old.next_pane < NEW_IDS { s.next_pane = std.num.max<u64>(s.next_pane, old.next_pane) }
         for k in 0..old.tabs.len() {
             let t = old.tabs[k]

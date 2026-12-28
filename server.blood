@@ -124,6 +124,8 @@ pub enum Prompt {
 pub enum Drag {
     None
     Line { tab: u64, line: Divider }
+    /// The line beside the sidebar.
+    Rail
     Select { pane: u64, moved: bool }
     /// The program in the pane asked for the mouse, so it gets the whole drag.
     Program { pane: u64 }
@@ -191,6 +193,8 @@ pub struct Server {
     pub cols: u64
     pub rows: u64
     pub sidebar: Option<bool>
+    /// The width a person gave it. A small screen may show less.
+    pub side_w: u64
     pub places: Placement
     pub areas: Regions
     pub chrome_dirty: bool
@@ -236,9 +240,9 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
         session: session.clone(), socket: socket.clone(), state_file: state_file.clone(), poll,
         panes: [], tabs: [], current: 0, conns: [],
         next_pane: 1, next_tab: 1, cols: 120, rows: 40,
-        sidebar: .None,
+        sidebar: .None, side_w: SIDEBAR_WIDTH,
         places: Placement { panes: [], dividers: [] },
-        areas: regions(120, 40, false),
+        areas: regions(120, 40, 0),
         chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, echoed: false, trim: false,
         hold: no_link(), hold_call: 0, hold_starts: [], settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "",
         theme: plasma_theme(), keys: usual_keymap(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, ended: false,
@@ -817,6 +821,17 @@ priv fn after(l: Layout, pane: u64) -> Option<u64> {
 
 pub fn sidebar_shown(s: Server) -> bool { s.sidebar ?? (s.cols >= SIDEBAR_FROM) }
 
+/// 0 when it is hidden.
+pub fn sidebar_width(s: Server) -> u64 { if sidebar_shown(s) { s.side_w } else { 0 } }
+
+pub fn size_sidebar(mut s: Server, wanted: u64) needs { System, Native } {
+    let w = sidebar_fit(wanted, s.cols)
+    if w == s.side_w { return }
+    s.side_w = w
+    s.unsaved = true
+    arrange(mut s)
+}
+
 /// Whether a tab shows only its active pane: it is zoomed, or the screen is too narrow for more.
 priv fn one_shown(s: Server, t: u64) -> bool {
     s.tabs[t].zoomed || (s.cols < SPLITS_FROM && s.tabs[t].layout.panes().len() > 1)
@@ -825,7 +840,7 @@ priv fn one_shown(s: Server, t: u64) -> bool {
 /// Works out where everything goes and tells each program its new size.
 pub fn arrange(mut s: Server) needs { System, Native } {
     if s.current >= s.tabs.len() { return }
-    s.areas = regions(s.cols, s.rows, sidebar_shown(s))
+    s.areas = regions(s.cols, s.rows, sidebar_width(s))
     s.places = if one_shown(s, s.current) {
         Placement { panes: [titled(s.tabs[s.current].active, s.areas.panes)], dividers: [] }
     } else {
@@ -884,7 +899,7 @@ pub fn dir_of(p: Pane) -> str needs { System, Posix } {
 
 pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
     needs { System, Native } fails { std.sys.IoError } {
-    let area = regions(s.cols, s.rows, sidebar_shown(s)).panes
+    let area = regions(s.cols, s.rows, sidebar_width(s)).panes
     let id = open_pane(mut s, args, cwd, area.h, area.w)?
     let t = Tab { id: s.next_tab, name: "", layout: Layout.single(id), active: id, last: 0, zoomed: false }
     s.next_tab += 1
@@ -1410,7 +1425,7 @@ priv fn look_around(mut s: Server, i: u64) needs { System, Native } {
 /// Gives programs that came back their right size, in tabs that nobody looks at too.
 priv fn settle(mut s: Server) needs { System, Native } {
     s.settle_at = 0
-    let area = regions(s.cols, s.rows, sidebar_shown(s)).panes
+    let area = regions(s.cols, s.rows, sidebar_width(s)).panes
     for t in 0..s.tabs.len() {
         for q in s.tabs[t].layout.place(area).panes {
             let .Some(i) = pane_index(s, q.pane) else { continue }

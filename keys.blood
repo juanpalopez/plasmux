@@ -23,6 +23,8 @@ pub enum Action {
     Paste
     Resize(Direction)
     Sidebar
+    /// Makes it wider, or narrower.
+    SidebarBy(bool)
     /// Opens the list that finds a pane.
     Find
     NextTheme

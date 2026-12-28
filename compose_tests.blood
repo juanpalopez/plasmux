@@ -74,7 +74,7 @@ test "a selection swaps colours only where it reaches" {
 test "titles sit over their panes and the line beside the active one is lit" {
     let l = Layout.single(1)
     let _ = l.split(1, .Row, 2)
-    let reg = regions(61, 8, false)
+    let reg = regions(61, 8, 0)
     let g = terminal.new_grid(61, 8)
     let p = l.place(reg.panes)
     let hits: Vec<Hit> = []
@@ -116,6 +116,15 @@ test "the sidebar puts agents first, then tabs" {
     assert hits[3].target == .Tab(1)
 }
 
+test "a sidebar has room for names and leaves half the screen" {
+    assert regions(120, 30, 0).side.w == 0
+    assert regions(120, 30, SIDEBAR_WIDTH).side.w == SIDEBAR_WIDTH
+    assert regions(120, 30, 3).side.w == SIDEBAR_LEAST
+    assert regions(120, 30, 500).side.w == 60
+    assert regions(120, 30, 40).rail.x == 40
+    assert regions(120, 30, 40).panes.x == 41
+}
+
 test "the list keeps its bar in sight" {
     let rows: Vec<FoundRow> = []
     for i in 0..40 { rows.push(FoundRow { pane: i, name: "pane${i}", detail: "x", state: .Idle, age: "2m" }) }
@@ -137,7 +146,7 @@ test "every size of screen can be drawn in every theme" {
         for h in 1..20 {
             c.theme = themes()[w % themes().len()].theme
             let g = terminal.new_grid(w, h)
-            let r = regions(w, h, true)
+            let r = regions(w, h, 1 + w * 7 % 60)
             let hits: Vec<Hit> = []
             draw_sidebar(mut g, r.side, c, mut hits)
             let p = l.place(r.panes)

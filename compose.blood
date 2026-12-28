@@ -2,6 +2,8 @@
 namespace plasmux
 
 pub const SIDEBAR_WIDTH: u64 = 28
+/// Narrower than this its names could not be read.
+pub const SIDEBAR_LEAST: u64 = 20
 /// Below this width the sidebar would crowd the panes, so it stays hidden until asked for.
 pub const SIDEBAR_FROM: u64 = 110
 
@@ -98,8 +100,14 @@ pub struct Regions {
     pub status: Rect
 }
 
-pub fn regions(cols: u64, rows: u64, sidebar: bool) -> Regions {
-    let side_w = if sidebar && cols > SIDEBAR_WIDTH * 2 { SIDEBAR_WIDTH } else { 0 }
+/// How wide a sidebar can be on this screen, for someone who asks for `wanted`.
+pub fn sidebar_fit(wanted: u64, cols: u64) -> u64 {
+    std.num.clamp<u64>(wanted, SIDEBAR_LEAST, std.num.max<u64>(cols / 2, SIDEBAR_LEAST))
+}
+
+/// `sidebar` is the width asked for, or 0 to leave it out.
+pub fn regions(cols: u64, rows: u64, sidebar: u64) -> Regions {
+    let side_w = if sidebar > 0 && cols > SIDEBAR_WIDTH * 2 { sidebar_fit(sidebar, cols) } else { 0 }
     let rail_w: u64 = if side_w > 0 { 1 } else { 0 }
     let bar: u64 = if rows > 1 { 1 } else { 0 }
     let body = rows - bar
@@ -333,7 +341,7 @@ priv fn draw_side_row(
 
 /// Agents first, the ones that need a person on top, and then the tabs.
 pub fn draw_sidebar(mut g: terminal.Grid, r: Rect, chrome: Chrome, mut hits: Vec<Hit>) {
-    if r.w < 20 || r.h == 0 { return }
+    if r.w < SIDEBAR_LEAST || r.h == 0 { return }
     let t = chrome.theme
     terminal.push_clip(mut g, area_of(r))
     terminal.clear_rect(mut g, area_of(r), ink(t.text, t.ground))
