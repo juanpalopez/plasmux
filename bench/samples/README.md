@@ -6,7 +6,7 @@ What programs really wrote to a terminal of 160 columns and 50 rows, escape sequ
 |---|---|---|---|
 | `build.gz` | `cargo install ripgrep --version 14.1.1`, with its progress bar | 23,192 | 77 |
 | `tests.gz` | plasmux's own `blood test`, `check`, `lint` and `build`, then `e2e/drive.py` and `e2e/fuzz.py` | 17,701 | 200 |
-| `diff.gz` | `git diff --color --stat -p` of plasmux, from its first commit to 4af95c5 | 553,560 | 10,045 |
+| `diff.gz` | `git diff --color --stat -p` of plasmux, from its first commit to 4af95c5 | 553,560 | 10,046 |
 | `agent.gz` | A full-screen session of OpenCode 1.19.6: it reads files, searches, runs commands, edits a file and writes a long answer | 1,769,410 | 9 |
 
 The agent session is staged. A small local program stood in for the model with fixed answers, so no person's work, account or model output is in it. The answer it writes is plasmux's own user guide.
