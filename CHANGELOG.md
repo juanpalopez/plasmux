@@ -19,6 +19,7 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 - Commands to open, read, type into, wait for and close panes from a script or an agent.
 - `plasmux hooks install` and `remove`, for the states of OpenCode and of older versions of Claude Code. Current Claude Code and Codex need no setup.
 - An agent's state clears when the agent exits. A result that nobody has seen yet stays until someone looks.
+- `--json` on every command, and documented exit codes.
 - `plasmux skill` to teach an agent the commands.
 - Tabs, splits and folders come back after a restart.
 - Typing stays quick beside a pane that prints without pause, and memory goes back to the system once long output has settled.

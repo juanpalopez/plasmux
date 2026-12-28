@@ -10,7 +10,7 @@ pub enum Command {
     Send(Request)
     /// A request whose answer may take a while. `limit_ns` is 0 for no limit.
     Wait { request: Request, limit_ns: u64 }
-    List { json: bool }
+    List
     /// Does nothing, quietly, outside a pane.
     Status(Request)
     /// Shows the themes, or changes to the one named.
@@ -26,6 +26,8 @@ pub enum Command {
 
 pub struct Line {
     pub session: str
+    /// Answer in JSON, a failure included.
+    pub json: bool
     pub command: Command
 }
 
@@ -52,12 +54,23 @@ struct Words {
     list: Vec<str>
     at: u64
     missing: str
+    json: bool
 }
 
 priv fn Words.next(mut w: Words) -> Option<str> {
     if w.at >= w.list.len() { return .None }
     w.at += 1
     .Some(w.list[w.at - 1].clone())
+}
+
+/// The next word of a command, taking out `--json`, which every command understands. What follows
+/// `--`, and the program that `new` starts, are read with `next`, because there it is theirs.
+priv fn Words.word(mut w: Words) -> Option<str> {
+    while w.next() is .Some(a) {
+        if a != "--json" { return .Some(a) }
+        w.json = true
+    }
+    .None
 }
 
 /// The value after an option, or a note that it is missing.
@@ -68,10 +81,10 @@ priv fn Words.value(mut w: Words, option: str) -> str {
 }
 
 pub fn parse(args: Vec<str>, here: Inside) -> Line {
-    let w = Words { list: args.clone(), at: 0, missing: "" }
+    let w = Words { list: args.clone(), at: 0, missing: "", json: false }
     let session = if here.session.len() > 0 { here.session.clone() } else { "main" }
     let word = "attach"
-    while w.next() is .Some(a) {
+    while w.word() is .Some(a) {
         if a == "-s" || a == "--session" {
             session = w.value(a)
         } else {
@@ -88,8 +101,10 @@ pub fn parse(args: Vec<str>, here: Inside) -> Line {
     } else {
         parse_command(word, mut w, there)
     }
+    // What a refused command left unread may still ask for JSON.
+    while w.word() is .Some(_) {}
     if w.missing.len() > 0 { command = wrong("${w.missing} needs a value") }
-    Line { session, command }
+    Line { session, json: w.json, command }
 }
 
 priv fn wrong(why: str) -> Command { .Wrong(why.clone()) }
@@ -107,30 +122,24 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
     match word {
         "help" | "--help" | "-h" => .Help,
         "version" | "--version" | "-V" => .Version,
-        "attach" | "a" => if w.next() is .Some(more) { extra(word, more) } else { .Attach },
+        "attach" | "a" => if w.word() is .Some(more) { extra(word, more) } else { .Attach },
         "server" => .Serve,
-        "list" | "ls" => {
-            let json = false
-            while w.next() is .Some(a) {
-                if a == "--json" { json = true } else { return extra(word, a) }
-            }
-            .List { json }
-        }
-        "stop" => if w.next() is .Some(more) { extra(word, more) } else { .Send(Request { cmd: "stop" }) },
+        "list" | "ls" => if w.word() is .Some(more) { extra(word, more) } else { .List },
+        "stop" => if w.word() is .Some(more) { extra(word, more) } else { .Send(Request { cmd: "stop" }) },
         "new" => parse_new(mut w, here),
         "wait" => parse_wait(mut w, here),
         "hooks" => parse_hooks(mut w),
         "theme" => {
-            let name = w.next() ?? ""
+            let name = w.word() ?? ""
             if name.len() > 0 && theme_named(name) is .None { return wrong("there is no theme '${name}' (plasmux theme shows them)") }
-            if w.next() is .Some(more) { extra(word, more) } else { .Theme(name) }
+            if w.word() is .Some(more) { extra(word, more) } else { .Theme(name) }
         }
         "skill" => .Skill,
         "status" => {
-            let state = w.next() ?? ""
+            let state = w.word() ?? ""
             if agent_state(state) is .None { return wrong("status is one of working, blocked, done, idle, failed or clear") }
             let r = Request { cmd: "status", state, pane: here.pane }
-            while w.next() is .Some(a) {
+            while w.word() is .Some(a) {
                 if a == "-m" || a == "--message" {
                     r.text = w.value(a)
                 } else if a == "-p" || a == "--pane" {
@@ -144,7 +153,7 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
             .Status(r)
         }
         "read" | "send" | "kill" | "rename" | "focus" => {
-            let id = w.next() ?? ""
+            let id = w.word() ?? ""
             let .Some(pane) = pane_of(id, here) else {
                 return wrong("${word} needs a pane number first (plasmux list shows them)")
             }
@@ -155,14 +164,14 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
 }
 
 priv fn parse_hooks(mut w: Words) -> Command {
-    let first = w.next() ?? ""
+    let first = w.word() ?? ""
     if first.len() == 0 { return .HooksList }
     let edit = first == "install" || first == "remove"
-    let name = if edit { w.next() ?? "" } else { first }
+    let name = if edit { w.word() ?? "" } else { first }
     let .Some(agent) = agent_named(name) else {
         return wrong("hooks are for claude, codex and opencode, as in 'hooks install claude'")
     }
-    if w.next() is .Some(more) { return extra("hooks", more) }
+    if w.word() is .Some(more) { return extra("hooks", more) }
     if edit { .HooksEdit { agent, add: first == "install" } } else { .HooksShow(agent) }
 }
 
@@ -170,7 +179,7 @@ priv fn parse_on_pane(word: str, pane: u64, mut w: Words) -> Command {
     let r = Request { cmd: word.clone(), pane }
     let words: Vec<str> = []
     let plain = false
-    while w.next() is .Some(a) {
+    while (if plain { w.next() } else { w.word() }) is .Some(a) {
         if plain {
             words.push(a.clone())
         } else if a == "--" {
@@ -197,7 +206,7 @@ priv fn parse_on_pane(word: str, pane: u64, mut w: Words) -> Command {
 
 priv fn parse_new(mut w: Words, here: Inside) -> Command {
     let r = Request { cmd: "new", pane: here.pane, cwd: here.cwd.clone(), place: "tab" }
-    while w.next() is .Some(a) {
+    while w.word() is .Some(a) {
         match a {
             "--tab" => { r.place = "tab" }
             "--right" => { r.place = "right" }
@@ -219,13 +228,13 @@ priv fn parse_new(mut w: Words, here: Inside) -> Command {
 }
 
 priv fn parse_wait(mut w: Words, here: Inside) -> Command {
-    let id = w.next() ?? ""
+    let id = w.word() ?? ""
     let .Some(pane) = pane_of(id, here) else {
         return wrong("wait needs a pane number first (plasmux list shows them)")
     }
     let r = Request { cmd: "wait", pane, place: "state", state: "blocked,done,failed" }
     let limit: u64 = 0
-    while w.next() is .Some(a) {
+    while w.word() is .Some(a) {
         match a {
             "--state" => {
                 r.state = w.value(a)
@@ -253,7 +262,7 @@ pub fn help() -> str {
 usage: plasmux [-s NAME] [command]
 
   (none), attach          open the session, starting it if needed
-  list [--json]           show every pane and what its agent is doing
+  list                    show every pane and what its agent is doing
   new [--right | --down] [--cwd DIR] [--name NAME] [-- COMMAND ...]
                           open a tab, or split the current pane
   read PANE [--lines N]   print the screen, or the last N lines with history
@@ -275,8 +284,37 @@ usage: plasmux [-s NAME] [command]
   skill                   print instructions that teach an agent to use plasmux
   --version, --help
 
+Every command takes --json. A failure is then {\"ok\":false,\"error\":...} on standard output.
+In scripts, put -- before text that starts with a dash.
+
+Exit codes: 0 done, 1 it could not be done, 2 the command was not understood, 124 timed out.
+'wait PANE --exit' exits with the program's own code.
+
 Inside a session, press ctrl-b and then ? for the keys.
 "
+}
+
+/// What a command answers with `--json`. `list` answers with a list of panes, every other command
+/// with an object that has `ok`.
+pub fn answer_json(r: Request, reply: Reply) -> str {
+    if !reply.ok { return failure_json(reply.error) }
+    if r.cmd == "list" { return "${std.json.encode(reply.panes)}\n" }
+    let o = std.json.object()
+    o.push("ok", .Bool { value: true })
+    if reply.pane != 0 { o.push("pane", number(reply.pane)) }
+    if r.cmd == "read" { o.push("text", .Str { value: reply.text.trim_end().clone() }) }
+    if r.cmd == "wait" && r.place == "state" { o.push("state", .Str { value: reply.text.clone() }) }
+    if r.cmd == "wait" && r.place == "exit" { o.push("code", number(reply.code)) }
+    "${std.json.encode((move o).finish())}\n"
+}
+
+priv fn number(n: u64) -> std.json.Value { .Number { value: std.json.Number { text: "${n}" } } }
+
+pub fn failure_json(why: str) -> str {
+    let o = std.json.object()
+    o.push("ok", .Bool { value: false })
+    o.push("error", .Str { value: why.clone() })
+    "${std.json.encode((move o).finish())}\n"
 }
 
 pub fn skill_text() -> str {
