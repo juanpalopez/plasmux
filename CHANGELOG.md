@@ -6,6 +6,8 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-28
+
 ### Added
 
 - Sessions that keep running in the background, with tabs, split panes, zoom and tmux's keys.
@@ -25,5 +27,4 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 - Programs, tabs and splits survive a crash of the background server, and an open window comes back by itself. A second small process keeps the terminals open meanwhile. A program that ends after a crash reports exit code 255.
 - Tabs, splits and folders come back after a restart.
 - Typing stays quick beside a pane that prints without pause, and memory goes back to the system once long output has settled.
-- The program is about a third smaller, and a new session opens sooner.
-- On Linux, a tab that sits at its prompt takes about 0.03 MB instead of 0.27 MB.
+- An install script for Linux (x86-64 and arm64) and Apple silicon, which checks what it downloads.
