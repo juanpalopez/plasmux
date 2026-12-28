@@ -1,10 +1,64 @@
-# plasmux
+# AGENTS.md
 
-A terminal multiplexer written in Blood (`package.blood` + `.blood` files).
+Rules for AI coding agents working on plasmux: a terminal multiplexer for coding agents, written in [Blood](https://github.com/anomalyco/blood). Human contributors: see [CONTRIBUTING.md](CONTRIBUTING.md). Where this file and the repo disagree, the repo wins; fix this file.
 
-- Run `blood guide` for the language, `blood guide std` for the standard library, and `blood guide list` for all topics.
-- Run `blood test` while editing, then `blood check` and `blood lint` once at the end.
-- Tests live next to the code in `*_tests.blood`.
-- Look for an existing Blood package before writing one. `pty`, `vt`, `terminal` and `tui` in the Blood repository cover much of what a multiplexer needs.
-- Speed and footprint are goals. Measure before and after a change that claims to improve them.
-- Never put a benchmark number in the docs without the command that reproduces it.
+`CLAUDE.md` only imports this file. Add rules here, never there.
+
+## Commands
+
+Blood is pinned to the version in `package.blood`.
+
+```sh
+blood test                       # inner loop while editing
+blood check                      # types and ownership, whole package
+blood lint
+mkdir -p out && blood build -o out/plasmux
+./out/plasmux --version
+```
+
+Before every push, run all of them. CI runs the same steps on Linux x64, Linux arm64 and Apple silicon. State which platforms you tested yourself.
+
+Learn the language from the installed toolchain, not from memory, because Blood is pre-alpha and changes often: `blood guide` for the language, `blood guide std` for the standard library, `blood guide list` for all topics.
+
+## Workflow
+
+- Never commit to `main`. It is protected: work on a branch, open a pull request, wait for green CI, squash merge.
+- Branch name: `<type>/<short-kebab-description>`, for example `fix/lost-resize`. Types: `feat fix docs style refactor perf test build ci chore revert`.
+- Pull request titles and commit subjects: `<type>(<optional scope>): <subject>`, lower-case subject, no final period, `!` after the type for a breaking change. The squash merge makes the title the commit on `main`.
+- Keep a pull request to one change. Say what you verified and what you did not.
+- Planned work lives in [issues](https://github.com/juanpalopez/plasmux/issues), grouped by [milestone](https://github.com/juanpalopez/plasmux/milestones). A pull request that completes one says `Closes #N`. Each issue has a "Done when" list: meet it or say what is missing.
+- Do not merge, tag or publish a release unless the maintainer asks for it in the current session.
+- Do not weaken a check to get green: no skipped test, silenced lint or dropped CI step without saying why in the pull request.
+- Several agents may share a machine. Add files by name, never `git add -A`. Stop only processes you started, never by name pattern.
+
+## Architecture
+
+These rules describe the design to build. Most of it does not exist yet; the milestones say what comes when.
+
+- One binary, two roles: a background server owns shells, screens, layout and agent state. Clients attach, draw and detach. Closing a client never stops a program.
+- The server runs one event loop on one thread. Add threads only when a benchmark shows the need.
+- An idle server sleeps with no timers. Do not add polling.
+- Each pane gets a limited read per turn, and typed input goes first, so a noisy pane cannot delay another.
+- Hidden panes are parsed but never drawn. Send clients only the rows that changed.
+- Treat everything from a shell, a socket or a saved file as untrusted. Bad input must never stop the server, because a crash ends every session.
+- Remote access runs over the user's own `ssh`. Do not use Blood's TLS or cryptography for it; they are unaudited.
+- Agent states come from explicit signals first. When unsure, show `unknown`; do not guess.
+
+## Blood
+
+- Look for an existing Blood package before writing one. `vt`, `pty`, `terminal` and `tui` cover much of what a multiplexer needs.
+- Tests live next to the code in `*_tests.blood`. Every bug fix comes with a test that fails without it.
+- Keep layout, protocol and state logic free of I/O so tests need no real terminal.
+- Upgrade Blood in a pull request of its own.
+- State the reason for each new dependency, and for each `allow_ffi: true`, in the pull request. It runs native code with the user's full privileges.
+
+## Speed and footprint
+
+- Measure before and after any change that claims to improve speed, memory, CPU or size.
+- Never publish a number without the command that reproduces it, the machine, and the exact version of each program compared. Include results where plasmux loses.
+- Do not call plasmux faster or smaller than another program until the benchmark shows it.
+
+## Licensing and privacy
+
+- plasmux is MIT. Do not copy code from a project with no license file or an incompatible license. This includes other multiplexers written in Blood: check first.
+- Never commit real terminal recordings, agent transcripts, tokens or personal data. Test data must be synthetic or cleared for sharing.
