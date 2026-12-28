@@ -6,6 +6,10 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ## [Unreleased]
 
+### Added
+
+- The sidebar can be made wider or narrower: drag the line beside it, or use `+` and `_`. The session remembers it.
+
 ## [0.1.0] - 2026-12-28
 
 ### Added
@@ -14,7 +18,6 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 - The last pane, swapping both ways and moving a pane to its own tab, on tmux's keys. The sidebar is on `b`.
 - A title over each pane with its state, name and folder, and a sidebar with the most urgent agents first and each tab's git branch.
 - A list on `w` that finds any pane or agent, with search and a filter for each state.
-- The sidebar can be made wider or narrower: drag the line beside it, or use `+` and `_`. The session remembers it.
 - Seven themes, chosen with `plasmux theme` or `T`. One keeps your terminal's own colours.
 - One pane at a time on a screen narrower than 64 columns.
 - Mouse support, copy mode with search, 10,000 lines of history per pane, and the system clipboard.
