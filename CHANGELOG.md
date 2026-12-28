@@ -6,6 +6,8 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-28
+
 ### Added
 
 - The sidebar can be made wider or narrower: drag the line beside it, or use `+` and `_`. The session remembers it.
