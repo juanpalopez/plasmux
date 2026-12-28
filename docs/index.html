@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>plasmux: a terminal multiplexer written in Blood</title>
+<meta name="description" content="plasmux is an open source terminal multiplexer for coding agents, written from scratch in Blood.">
+<meta name="theme-color" content="#2B0610">
+<link rel="canonical" href="https://juanpalopez.github.io/plasmux/">
+<meta property="og:title" content="plasmux">
+<meta property="og:description" content="A terminal multiplexer for coding agents, written in Blood.">
+<meta property="og:url" content="https://juanpalopez.github.io/plasmux/">
+<meta property="og:image" content="https://juanpalopez.github.io/plasmux/brand/social-preview.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
+<link rel="preload" href="site/fonts/bricolage-condensed-800.woff2" as="font" type="font/woff2" crossorigin>
+<!-- Theme colours below are copied from brand/themes.json. Text that dates is marked UPDATE. -->
+<style>
+@font-face{font-family:Bricolage;src:url(site/fonts/bricolage-condensed-800.woff2) format("woff2");font-weight:800;font-display:swap}
+@font-face{font-family:Martian;src:url(site/fonts/martian-mono-400.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:Martian;src:url(site/fonts/martian-mono-700.woff2) format("woff2");font-weight:700;font-display:swap}
+:root{--plasma:#F4C54A;--clot:#2B0610;--blood:#DC1F3A;--serum:#FFF3CC;--gut:clamp(16px,3.4vw,56px)}
+[data-theme="plasma"]{--bg:#2B0610;--fg:#FFF3CC;--mu:#C2A49B;--bd:#6E2B3C;--ac:#F4C54A;--oa:#2B0610;--al:#DC1F3A;--ol:#FFFFFF;--dr:#DC1F3A;--li:#F4C54A}
+[data-theme="artery"]{--bg:#1F0407;--fg:#FFE8E3;--mu:#C79A96;--bd:#6A1F28;--ac:#FF6B78;--oa:#1F0407;--al:#F4C54A;--ol:#1F0407;--dr:#FF6B78;--li:#FFE8E3}
+[data-theme="horseshoe"]{--bg:#06142B;--fg:#DDEBFF;--mu:#93A8C8;--bd:#25466F;--ac:#62B5FF;--oa:#06142B;--al:#FF7A6B;--ol:#06142B;--dr:#62B5FF;--li:#DDEBFF}
+[data-theme="skink"]{--bg:#07190D;--fg:#E6F6D6;--mu:#98B397;--bd:#27522F;--ac:#9BE564;--oa:#07190D;--al:#FF8A5C;--ol:#07190D;--dr:#9BE564;--li:#E6F6D6}
+[data-theme="peanut-worm"]{--bg:#190A2B;--fg:#F2E6FF;--mu:#B3A0C9;--bd:#4A2C6E;--ac:#CB98FF;--oa:#190A2B;--al:#FFB84A;--ol:#190A2B;--dr:#CB98FF;--li:#F2E6FF}
+[data-theme="icefish"]{--bg:#F2F7F9;--fg:#10222B;--mu:#4C626D;--bd:#A9BDC6;--ac:#0A6A85;--oa:#FFFFFF;--al:#B3162F;--ol:#FFFFFF;--dr:#A9BDC6;--li:#0A6A85}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%;scroll-behavior:smooth;scroll-padding-top:64px}
+body{margin:0;background:var(--plasma);color:var(--clot);font:400 15px/1.65 Martian,ui-monospace,Menlo,monospace;overflow-wrap:break-word}
+h1,h2,.name{font-family:Bricolage,"Arial Narrow",Impact,sans-serif;font-weight:800;line-height:.95;margin:0;text-wrap:balance}
+p{margin:0;max-width:62ch}
+a{color:inherit;text-underline-offset:3px}
+code,pre{font:inherit}
+:focus-visible{outline:3px solid var(--clot);outline-offset:3px}
+.skip{position:absolute;left:-9999px}.skip:focus{left:8px;top:8px;background:var(--serum);padding:8px;z-index:9}
+
+/* status bar */
+.bar{position:sticky;top:0;z-index:5;background:var(--clot);color:var(--serum);display:flex;align-items:center;gap:4px;padding:0 var(--gut);min-height:52px}
+.bar .name{display:flex;align-items:center;gap:10px;font-size:26px;text-decoration:none;margin-right:20px}
+.bar svg{height:30px;display:block}
+.d{fill:var(--dr,#DC1F3A)}.l{fill:var(--li,#F4C54A)}
+.bar a:not(.name){padding:14px 14px;text-decoration:none}
+.bar a:not(.name):hover{background:var(--plasma);color:var(--clot)}
+.bar :focus-visible{outline-color:var(--plasma);outline-offset:-3px}
+.chip{background:var(--blood);color:#fff;font-weight:700;padding:3px 10px;margin-left:auto;white-space:nowrap}
+
+/* hero */
+.hero{padding:clamp(28px,3.4vw,52px) var(--gut) clamp(48px,6vw,88px)}
+h1{font-size:12.3vw;letter-spacing:-.01em;line-height:.86;white-space:nowrap;margin-left:-.02em}
+.under{display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,2.5fr);gap:clamp(28px,4vw,64px);margin-top:clamp(28px,3.4vw,56px);align-items:start}
+.lead{font-size:17px;line-height:1.6}
+.say{display:flex;flex-direction:column;gap:22px}
+.btns{display:flex;flex-wrap:wrap;gap:12px}
+.btn{display:inline-block;padding:13px 20px;font-weight:700;text-decoration:none;border:2px solid var(--clot)}
+.btn.main{background:var(--clot);color:var(--serum)}
+.btn:hover{background:var(--serum);color:var(--clot)}
+
+/* preview: every size is relative to the frame, so it keeps the desktop shape on a phone */
+#preview{container-type:inline-size;min-width:0}
+.pv{background:var(--bg);color:var(--fg);font-size:min(13px,1.5cqw);--ln:max(1px,0.154em);line-height:1.6;min-width:0;position:relative;border:3px solid var(--clot)}
+.pv :focus-visible,.pv:focus-visible{outline-color:var(--ac)}
+.top{display:flex;justify-content:space-between;gap:0.923em;padding:0.769em 1.077em;color:var(--mu);border-bottom:max(1px,0.154em) solid var(--bd)}
+.top b{color:var(--oa);background:var(--ac);padding:0 0.615em}
+.mid{display:flex;height:33.846em}
+.side{width:17.5em;flex:none;border-right:var(--ln) solid var(--bd);padding:0.6em 0;overflow:hidden}
+.side p{padding:0 1em 0.5em;color:var(--mu)}
+.side ul+p{padding-top:1em}
+.side ul{list-style:none;margin:0;padding:0}
+.side li{padding:0.25em 1em;margin-bottom:0.6em;display:grid;grid-template-columns:1.9em 1fr auto;align-items:center;line-height:1.5}
+.side li>.mu:last-child{grid-column:2/-1}
+.side .sel{background:color-mix(in srgb,var(--bd) 55%,var(--bg))}
+.side .sel .mu{color:var(--fg)}
+b{font-weight:700}.mu{color:var(--mu)}.ac{color:var(--ac)}
+.al{background:var(--al);color:var(--ol);font-weight:700;padding:0 0.462em}
+/* state marks: a shape as well as a colour */
+.m{display:inline-block;width:0.72em;height:0.72em;flex:none}
+.m.work{background:currentColor;border-radius:50%;color:var(--ac)}
+.m.idle{border:max(1px,0.12em) solid var(--mu);border-radius:50%}
+.m.done{width:0.42em;height:0.8em;border:solid var(--fg);border-width:0 max(1px,0.16em) max(1px,0.16em) 0;transform:translate(0.15em,-0.1em) rotate(40deg)}
+.m.stop{width:1.25em;height:1.5em;margin-left:-0.27em;background:var(--al);color:var(--ol);font-weight:700;line-height:1.5;text-align:center}
+.m.stop::before{content:"!"}
+#panes{flex:1;min-width:0;display:flex;overflow:hidden;outline-offset:-0.231em}
+.split{display:flex;flex:1 1 0;min-width:0;min-height:0;gap:var(--ln);background:var(--bd)}
+.split.col{flex-direction:column;gap:0}
+.pane{flex:1 1 0;min-width:0;min-height:0;display:flex;flex-direction:column;position:relative;background:var(--bg);cursor:pointer}
+.pane>span{display:flex;align-items:center;gap:0.6em;flex:none;padding:0 0.8em;white-space:nowrap;overflow:hidden;background:color-mix(in srgb,var(--bd) 55%,var(--bg))}
+.pane>span i:last-child{color:var(--fg)}
+.pane pre{margin:0;padding:1em 1.4em 0.6em;white-space:pre-wrap;flex:1;min-height:0;overflow:hidden}
+.pane.on{z-index:1;box-shadow:var(--ln) 0 var(--ac),calc(-1*var(--ln)) 0 var(--ac)}
+.pane.on>span{background:var(--ac)}.pane.on>span,.pane.on>span i:last-child,.pane.on .work{color:var(--oa)}
+#panes>.pane>span{display:none}
+.pane.on pre::after{content:"";display:inline-block;width:0.692em;height:1.308em;background:var(--ac);vertical-align:-0.231em}
+.foot{display:flex;align-items:center;gap:1.077em;white-space:nowrap;background:var(--ac);color:var(--oa);padding:0.3em 1.077em;font-weight:700}
+.foot .tab{background:var(--bg);color:var(--fg);padding:0 0.7em;display:flex;gap:0.8em}.foot .tab .stop{margin:0 -0.7em 0 0;height:1.6em;line-height:1.6}
+.foot .al:last-child{margin-left:auto}
+.ctl{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
+.ctl button{font:inherit;font-size:13px;color:var(--clot);background:none;border:2px solid var(--clot);padding:9px 14px;min-height:44px;cursor:pointer}
+.ctl button:hover{background:var(--serum)}
+.keys{font-size:13px;margin-top:10px;max-width:none}
+.touch{display:none}
+@media(hover:none){.touch{display:inline}.mouse{display:none}}
+.themes{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:8px;margin-top:26px}
+.themes button{font:inherit;font-size:13px;line-height:1.3;background:var(--bg);color:var(--fg);border:0;padding:14px 6px 12px;cursor:pointer;display:flex;flex-direction:column;align-items:center;gap:10px}
+.themes svg{height:52px}
+.themes button[aria-pressed=true]{outline:3px solid var(--clot);outline-offset:3px}
+.themes button:focus-visible{outline:3px dashed var(--clot);outline-offset:3px}
+#cap{margin-top:16px;min-height:3.3em}
+
+/* tiled page: the shape of the mark */
+.tiles{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:clamp(22px,2vw,30px) clamp(12px,1.2vw,20px);padding:0 var(--gut) clamp(56px,7vw,104px)}
+.tile{border:3px solid var(--clot);padding:clamp(30px,3.4vw,52px) clamp(18px,2.6vw,40px) clamp(24px,3vw,44px);position:relative;min-width:0}
+.tile>h2{font-size:clamp(34px,3.6vw,56px);margin-bottom:22px}
+.tall{grid-row:span 2;background:var(--clot);color:var(--serum)}
+.tall :focus-visible{outline-color:var(--plasma)}
+.led{list-style:none;margin:0 0 28px;padding:0}
+.led li{padding:9px 0 9px 34px;position:relative;border-top:2px solid #6E2B3C}
+.led li::before{content:"";position:absolute;left:4px;top:15px;width:14px;height:14px;border:2px solid var(--plasma)}
+.led.ok li::before{background:var(--plasma)}
+h3{font-size:15px;margin:0 0 10px;color:var(--plasma)}
+table{border-collapse:collapse;width:100%}
+th,td{text-align:left;padding:9px 0;border-top:2px solid var(--clot);vertical-align:top;font-weight:400}
+td{font-weight:700;padding-left:14px;text-align:right}
+caption{text-align:left;padding-bottom:16px}
+
+/* build */
+.build{background:var(--serum);padding:clamp(48px,6vw,96px) var(--gut);display:grid;grid-template-columns:minmax(260px,1fr) minmax(0,2fr);gap:clamp(28px,5vw,88px)}
+.build h2{font-size:clamp(48px,6vw,96px);margin-bottom:20px}
+.build section+section{margin-top:36px}
+.build h3{color:var(--clot);font-size:17px}
+.code{background:var(--clot);color:var(--serum);display:flex;align-items:flex-start}
+.code pre{margin:0;padding:16px 18px;overflow-x:auto;flex:1;min-width:0}
+.code pre.wrap{white-space:pre-wrap}
+.code button{font:inherit;font-weight:700;min-height:44px;border:0;padding:10px 16px;background:var(--plasma);color:var(--clot);cursor:pointer}
+.code :focus-visible{outline-color:var(--plasma);outline-offset:-3px}
+.build p+.code,.build .code+p{margin-top:12px}
+
+footer{background:var(--clot);color:var(--serum);padding:clamp(40px,5vw,72px) var(--gut);display:flex;flex-wrap:wrap;gap:32px 64px;align-items:flex-end}
+footer svg{height:120px}
+footer ul{list-style:none;margin:0;padding:0;display:flex;flex-wrap:wrap;gap:4px 28px}
+footer li a{display:inline-block;padding:8px 0}
+footer :focus-visible{outline-color:var(--plasma)}
+footer>div{flex:1 1 300px}
+
+@media(max-width:1000px){.under,.build{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:760px){
+.tiles{grid-template-columns:minmax(0,1fr)}
+.pv{margin:0 calc(-1*var(--gut));font-size:calc(1.5*(100vw - 6px)/100);border-width:3px 0}
+.themes{grid-template-columns:repeat(3,minmax(0,1fr))}
+.bar{font-size:13px}.bar .name{margin-right:6px}.chip{display:none}
+.bar{gap:0;overflow-x:auto}.bar a:not(.name){padding:15px 8px}
+h1{font-size:22vw;white-space:normal}
+.bar a{white-space:nowrap}.bar a:last-of-type{display:none}
+.code{flex-direction:column}.code pre{width:100%}.code button{width:100%}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+i{font-style:normal}
+</style>
+</head>
+<body>
+<a class="skip" href="#today">Skip to what works today</a>
+<nav class="bar" aria-label="Page">
+<a class="name" href="#top"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg>plasmux</a>
+<a href="#preview">1 preview</a><a href="#today">2 today</a><a href="#build">3 build</a><a href="https://github.com/juanpalopez/plasmux">GitHub</a>
+<span class="chip">pre-alpha</span>
+</nav>
+
+<main id="top">
+<header class="hero">
+<h1>A pane for every agent</h1>
+<div class="under">
+<div class="say">
+<!-- UPDATE: what the program does today -->
+<p class="lead">plasmux is a terminal multiplexer for coding agents, written from scratch in <a href="https://blood-lang.org">Blood</a>. Your agents keep working when you close the terminal, and the ones that need you are one key away.</p>
+<!-- /UPDATE -->
+<div class="btns"><a class="btn main" href="#build">Build from source</a><a class="btn" href="https://github.com/juanpalopez/plasmux">View on GitHub</a></div>
+<p>Free and open source under the MIT license.</p>
+</div>
+
+<section id="preview" aria-labelledby="pvt">
+<div class="pv" id="pv" data-theme="plasma">
+<div class="top"><span id="pvt">plasmux</span><b>Design preview, not the app</b></div>
+<div class="mid">
+<div class="side"><p>Agents</p><ul>
+<li><i class="m stop"></i><b>codex</b><span class="al">blocked</span><span class="mu">plasmux / build</span></li>
+<li><i class="m done"></i><b>opencode</b><span class="">done</span><span class="mu">docs / site</span></li>
+<li class="sel"><i class="m work"></i><b>claude</b><span class="ac">working</span><span class="mu">plasmux / build</span></li>
+<li><i class="m idle"></i><b>claude</b><span class="mu">idle</span><span class="mu">api / tests</span></li>
+</ul><p>Workspaces</p><ul>
+<li class="sel"><i class="m stop"></i><b>plasmux</b><span></span><span class="mu">fix/split-ratio</span></li>
+<li><i class="m done"></i><b>docs</b><span></span><span class="mu">main</span></li>
+</ul></div>
+<div id="panes" tabindex="0" role="group" aria-label="Preview panes" aria-describedby="keys">
+<div class="split row">
+<div class="pane on"><span><i class="m work"></i><b>claude</b> <i>~/plasmux</i></span><pre><i class="mu">&gt; keep the split ratio when the window resizes</i>
+
+The layout stores widths in cells, so each resize rounds and the panes drift. I will store a ratio instead.
+
+<i class="ac">Edit</i> layout.blood
+
+&gt; </pre></div>
+<div class="split col">
+<div class="pane"><span><i class="m stop"></i><b>codex</b> <i>~/plasmux</i></span><pre>Ready to push <i class="ac">pty-resize</i>.
+
+<i class="al">Allow git push?</i>
+1. Yes, once
+2. No
+</pre></div>
+<div class="pane"><span><b>shell</b> <i>~/plasmux</i></span><pre><i class="ac">~/plasmux $</i> git status
+On branch main
+nothing to commit
+
+<i class="ac">~/plasmux $</i> </pre></div>
+</div></div></div></div>
+<div class="foot"><span>plasmux</span><span class="tab">1 build<i class="m stop"></i></span><span>2 logs</span><span>3 notes</span><span class="al">1 needs you</span></div>
+</div>
+<div id="js" hidden>
+<div class="ctl"><button type="button" data-do="right">Split right</button><button type="button" data-do="down">Split down</button><button type="button" data-do="close">Close pane</button><button type="button" data-do="reset">Reset</button></div>
+<p class="keys" id="keys"><span class="mouse">Click a pane to select it, then use % and " to split, arrows to move, x to close. Esc leaves the preview.</span><span class="touch">Tap a pane to select it, then split or close it.</span></p>
+<div class="themes" role="group" aria-label="Planned themes">
+<button type="button" data-theme="plasma" data-set="plasma" data-caption="Human plasma is pale yellow. It carries everything else in the blood." aria-pressed="true"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Plasma</span></button>
+<button type="button" data-theme="artery" data-set="artery" data-caption="Human blood turns bright red when it picks up oxygen." aria-pressed="false"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Artery</span></button>
+<button type="button" data-theme="horseshoe" data-set="horseshoe" data-caption="Horseshoe crab blood carries oxygen with copper, which turns it blue." aria-pressed="false"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Horseshoe</span></button>
+<button type="button" data-theme="skink" data-set="skink" data-caption="Some skinks in New Guinea have green blood, coloured by a bile pigment." aria-pressed="false"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Skink</span></button>
+<button type="button" data-theme="peanut-worm" data-set="peanut-worm" data-caption="Peanut worms carry oxygen with a purple, iron-rich pigment." aria-pressed="false"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Peanut worm</span></button>
+<button type="button" data-theme="icefish" data-set="icefish" data-caption="Antarctic icefish have no haemoglobin, so their blood has no red in it." aria-pressed="false"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><span>Icefish</span></button>
+</div>
+<p id="cap" aria-live="polite">Human plasma is pale yellow. It carries everything else in the blood.</p>
+</div>
+<p id="say" class="skip" aria-live="polite"></p>
+</section>
+</div>
+</header>
+
+<div class="tiles">
+<section class="tile tall" id="today">
+<!-- UPDATE: ledger -->
+<h2>What works today</h2>
+<h3>Working</h3>
+<ul class="led ok"><li>Tabs and split panes, with tmux’s keys and the mouse</li><li>Sessions that keep running after you detach</li><li>Agent states in a sidebar, and a key that jumps to the one that has waited longest</li><li>Commands that let scripts and agents open, read and type into panes</li><li>Copy mode with search, and 10,000 lines of history</li></ul>
+<h3>Not yet</h3>
+<ul class="led"><li>The new look shown above</li><li>A choice of themes, and a config file</li><li>Remote sessions</li><li>Release downloads</li></ul>
+<!-- /UPDATE -->
+<p>plasmux is young and has had little use outside its own tests, so expect rough edges. <a href="https://github.com/juanpalopez/plasmux/milestones">Follow the milestones</a></p>
+</section>
+<section class="tile">
+<h2>Targets for 0.1</h2>
+<table><caption>These are goals. Results will be published with the commands to repeat them.</caption>
+<tr><th scope="row">Program size</th><td>3 MB or less</td></tr>
+<tr><th scope="row">Memory, one idle pane</th><td>8 MB or less</td></tr>
+<tr><th scope="row">Added typing delay</th><td>under 5 ms</td></tr>
+<tr><th scope="row">CPU wakeups when idle</th><td>none</td></tr></table>
+</section>
+<section class="tile">
+<h2>Written in Blood</h2>
+<p>Blood is a new language with memory safety and no garbage collector. plasmux follows <a href="https://github.com/context-dot-dev/blood-browser">Blood Browser</a>: write it from scratch, ship one file, and measure it in public.</p>
+</section>
+</div>
+
+<div class="build" id="build">
+<div><h2>Build from source</h2>
+<!-- UPDATE: release status -->
+<p>There is no release yet. <a href="https://github.com/juanpalopez/plasmux">Watch the repo</a> to hear about the first one.</p></div>
+<!-- /UPDATE -->
+<div>
+<section><h3>With your coding agent</h3><p>Paste this into Claude Code, Codex or another agent.</p>
+<div class="code"><pre class="wrap">Clone https://github.com/juanpalopez/plasmux, read its README, build it, and tell me how to start it.</pre><button type="button" data-copy hidden>Copy</button></div></section>
+<section><h3>By hand</h3><p>You need <a href="https://github.com/anomalyco/blood#get-started">Blood 0.0.25</a> and Clang 16 or newer, on Linux or on macOS 15 or later with Apple silicon.</p>
+<div class="code"><pre>git clone https://github.com/juanpalopez/plasmux
+cd plasmux
+blood pkg fetch
+mkdir -p out
+blood build -o out/plasmux --release
+./out/plasmux</pre><button type="button" data-copy hidden>Copy</button></div></section>
+</div></div>
+</main>
+
+<footer><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><div><ul>
+<li><a href="https://github.com/juanpalopez/plasmux">GitHub</a></li><li><a href="https://github.com/juanpalopez/plasmux/issues">Report a bug</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/CONTRIBUTING.md">Contribute</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/docs/brand/BRAND.md">Brand files</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/LICENSE">MIT license</a></li></ul>
+<p>This page is about 52 KB, fonts included, with no framework and no tracking. Fonts: Bricolage Grotesque and Martian Mono, under the <a href="site/fonts/OFL-Martian-Mono.txt">Open Font License</a>.</p></div></footer>
+
+<script>
+(() => {
+  const $ = (s, el = document) => el.querySelector(s), all = (s, el = document) => [...el.querySelectorAll(s)];
+  const pv = $('#pv'), root = $('#panes'), first = root.innerHTML, MAX = 6;
+  const say = t => { $('#say').textContent = t };
+  const bodies = [
+    ['shell', '<i class="ac">~/plasmux $</i> '],
+    ['tests', '<i class="ac">~/plasmux $</i> blood test\n\n<i class="ac">~/plasmux $</i> '],
+    ['notes', 'Split it again, or pick\nanother theme below.\n\n']
+  ];
+  let made = 0;
+  $('#js').hidden = false;
+  const on = () => $('.pane.on', root);
+  const select = p => { all('.pane.on', root).forEach(x => x.classList.remove('on')); p.classList.add('on') };
+  const name = p => $('span b', p).textContent;
+
+  function split(col) {
+    const p = on(), r = p.getBoundingClientRect(), em = parseFloat(getComputedStyle(root).fontSize);
+    if (all('.pane', root).length >= MAX || (col ? r.height < 11.5 * em : r.width < 20 * em)) return say('No room to split this pane');
+    const box = document.createElement('div'), n = document.createElement('div'), b = bodies[made++ % bodies.length];
+    box.className = 'split ' + (col ? 'col' : 'row');
+    n.className = 'pane';
+    n.innerHTML = `<span><b>${b[0]}</b> <i>~/plasmux</i></span><pre>${b[1]}</pre>`;
+    p.replaceWith(box);
+    box.append(p, n);
+    select(n);
+    say(`New ${b[0]} pane`);
+  }
+  function close() {
+    const p = on(), box = p.parentElement;
+    if (all('.pane', root).length < 2) return say('This is the last pane');
+    const gone = name(p), left = [...box.children].find(c => c !== p);
+    p.remove();
+    box.replaceWith(left);
+    const next = left.matches('.pane') ? left : $('.pane', left);
+    select(next);
+    say(`Closed ${gone}. ${name(next)} is selected`);
+  }
+  function move(dx, dy) {
+    const c = el => { const r = el.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2] };
+    const [x, y] = c(on());
+    const best = all('.pane:not(.on)', root).map(p => {
+      const [a, b] = c(p), along = (a - x) * dx + (b - y) * dy, off = Math.abs((a - x) * dy) + Math.abs((b - y) * dx);
+      return { p, along, score: along + 2 * off };
+    }).filter(o => o.along > 4).sort((a, b) => a.score - b.score)[0];
+    if (best) { select(best.p); say(name(best.p) + ' is selected') }
+  }
+  const acts = { right: () => split(false), down: () => split(true), close, reset: () => { root.innerHTML = first; made = 0; say('Preview reset') } };
+  const keys = { '%': acts.right, '"': acts.down, x: close, ArrowLeft: () => move(-1, 0), ArrowRight: () => move(1, 0), ArrowUp: () => move(0, -1), ArrowDown: () => move(0, 1), Escape: () => root.blur() };
+
+  root.addEventListener('click', e => { const p = e.target.closest('.pane'); if (p) select(p) });
+  root.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey || e.altKey || !keys[e.key]) return;
+    e.preventDefault();
+    keys[e.key]();
+  });
+  all('[data-do]').forEach(b => b.addEventListener('click', () => acts[b.dataset.do]()));
+  all('[data-set]').forEach(b => b.addEventListener('click', () => {
+    pv.dataset.theme = b.dataset.set;
+    all('[data-set]').forEach(x => x.setAttribute('aria-pressed', x === b));
+    $('#cap').textContent = b.dataset.caption;
+  }));
+  all('[data-copy]').forEach(b => {
+    b.hidden = false;
+    b.addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(b.previousElementSibling.textContent); b.textContent = 'Copied' }
+      catch { b.textContent = 'Press Ctrl+C'; getSelection().selectAllChildren(b.previousElementSibling) }
+      setTimeout(() => { b.textContent = 'Copy' }, 2000);
+    });
+  });
+})();
+</script>
+</body>
+</html>

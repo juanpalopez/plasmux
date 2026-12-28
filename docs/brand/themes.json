@@ -1,0 +1,11 @@
+{
+  "default": "plasma",
+  "themes": {
+    "plasma": { "name": "Plasma", "mode": "dark", "background": "#2B0610", "foreground": "#FFF3CC", "muted": "#C2A49B", "border": "#6E2B3C", "accent": "#F4C54A", "onAccent": "#2B0610", "alert": "#DC1F3A", "onAlert": "#FFFFFF", "drop": "#DC1F3A", "dropLit": "#F4C54A" },
+    "artery": { "name": "Artery", "mode": "dark", "background": "#1F0407", "foreground": "#FFE8E3", "muted": "#C79A96", "border": "#6A1F28", "accent": "#FF6B78", "onAccent": "#1F0407", "alert": "#F4C54A", "onAlert": "#1F0407", "drop": "#FF6B78", "dropLit": "#FFE8E3" },
+    "horseshoe": { "name": "Horseshoe", "mode": "dark", "background": "#06142B", "foreground": "#DDEBFF", "muted": "#93A8C8", "border": "#25466F", "accent": "#62B5FF", "onAccent": "#06142B", "alert": "#FF7A6B", "onAlert": "#06142B", "drop": "#62B5FF", "dropLit": "#DDEBFF" },
+    "skink": { "name": "Skink", "mode": "dark", "background": "#07190D", "foreground": "#E6F6D6", "muted": "#98B397", "border": "#27522F", "accent": "#9BE564", "onAccent": "#07190D", "alert": "#FF8A5C", "onAlert": "#07190D", "drop": "#9BE564", "dropLit": "#E6F6D6" },
+    "peanut-worm": { "name": "Peanut worm", "mode": "dark", "background": "#190A2B", "foreground": "#F2E6FF", "muted": "#B3A0C9", "border": "#4A2C6E", "accent": "#CB98FF", "onAccent": "#190A2B", "alert": "#FFB84A", "onAlert": "#190A2B", "drop": "#CB98FF", "dropLit": "#F2E6FF" },
+    "icefish": { "name": "Icefish", "mode": "light", "background": "#F2F7F9", "foreground": "#10222B", "muted": "#4C626D", "border": "#A9BDC6", "accent": "#0A6A85", "onAccent": "#FFFFFF", "alert": "#B3162F", "onAlert": "#FFFFFF", "drop": "#A9BDC6", "dropLit": "#0A6A85" }
+  }
+}
