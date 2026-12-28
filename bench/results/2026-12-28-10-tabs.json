@@ -1,0 +1,283 @@
+{
+ "date": "2026-12-28",
+ "tabs": 10,
+ "rounds": 3,
+ "machine": {
+  "cpu": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "cores": 4,
+  "system": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "memory_gb": 16
+ },
+ "programs": {
+  "plasmux": {
+   "version": "plasmux 0.0.1, commit 1631d16",
+   "rounds": [
+    {
+     "processes": 3,
+     "server_mb": 2.1376953125,
+     "client_mb": 0.9599609375,
+     "idle_cpu_ms_s": 0.0,
+     "idle_wakes_s": 0.0,
+     "many_mb": 2.201171875,
+     "per_tab_mb": 0.007052951388888889,
+     "many_cpu_ms_s": 0.0,
+     "many_wakes_s": 0.0,
+     "size_mb": 1.835632
+    },
+    {
+     "processes": 3,
+     "server_mb": 2.1494140625,
+     "client_mb": 0.8876953125,
+     "idle_cpu_ms_s": 0.0,
+     "idle_wakes_s": 0.0,
+     "many_mb": 2.2099609375,
+     "per_tab_mb": 0.006727430555555556,
+     "many_cpu_ms_s": 0.0,
+     "many_wakes_s": 0.0,
+     "size_mb": 1.835632
+    },
+    {
+     "processes": 3,
+     "server_mb": 2.1611328125,
+     "client_mb": 0.8876953125,
+     "idle_cpu_ms_s": 0.0,
+     "idle_wakes_s": 0.0,
+     "many_mb": 2.2255859375,
+     "per_tab_mb": 0.007161458333333333,
+     "many_cpu_ms_s": 0.0,
+     "many_wakes_s": 0.0,
+     "size_mb": 1.835632
+    }
+   ],
+   "median": {
+    "processes": 3,
+    "server_mb": 2.1494140625,
+    "client_mb": 0.8876953125,
+    "idle_cpu_ms_s": 0.0,
+    "idle_wakes_s": 0.0,
+    "many_mb": 2.2099609375,
+    "per_tab_mb": 0.007052951388888889,
+    "many_cpu_ms_s": 0.0,
+    "many_wakes_s": 0.0,
+    "size_mb": 1.835632
+   },
+   "spread": {
+    "processes": 0,
+    "server_mb": 0.0234375,
+    "client_mb": 0.072265625,
+    "idle_cpu_ms_s": 0.0,
+    "idle_wakes_s": 0.0,
+    "many_mb": 0.0244140625,
+    "per_tab_mb": 0.0004340277777777771,
+    "many_cpu_ms_s": 0.0,
+    "many_wakes_s": 0.0,
+    "size_mb": 0.0
+   }
+  },
+  "tmux": {
+   "version": "tmux 3.4",
+   "rounds": [
+    {
+     "processes": 2,
+     "server_mb": 2.220703125,
+     "client_mb": 2.1953125,
+     "idle_cpu_ms_s": 0.0,
+     "idle_wakes_s": 0.0,
+     "many_mb": 2.3037109375,
+     "per_tab_mb": 0.009223090277777778,
+     "many_cpu_ms_s": 0.0,
+     "many_wakes_s": 0.0,
+     "size_mb": 1.102608
+    },
+    {
+     "processes": 2,
+     "server_mb": 2.2421875,
+     "client_mb": 2.181640625,
+     "idle_cpu_ms_s": 0.0,
+     "idle_wakes_s": 0.0,
+     "many_mb": 2.3251953125,
+     "per_tab_mb": 0.009223090277777778,
+     "many_cpu_ms_s": 0.0,
+     "many_wakes_s": 0.0,
+     "size_mb": 1.102608
+    },
+    {
+     "processes": 2,
+     "server_mb": 2.2578125,
+     "client_mb": 2.150390625,
+     "idle_cpu_ms_s": 0.0,
+     "idle_wakes_s": 0.0,
+     "many_mb": 2.3369140625,
+     "per_tab_mb": 0.0087890625,
+     "many_cpu_ms_s": 0.0,
+     "many_wakes_s": 0.0,
+     "size_mb": 1.102608
+    }
+   ],
+   "median": {
+    "processes": 2,
+    "server_mb": 2.2421875,
+    "client_mb": 2.181640625,
+    "idle_cpu_ms_s": 0.0,
+    "idle_wakes_s": 0.0,
+    "many_mb": 2.3251953125,
+    "per_tab_mb": 0.009223090277777778,
+    "many_cpu_ms_s": 0.0,
+    "many_wakes_s": 0.0,
+    "size_mb": 1.102608
+   },
+   "spread": {
+    "processes": 0,
+    "server_mb": 0.037109375,
+    "client_mb": 0.044921875,
+    "idle_cpu_ms_s": 0.0,
+    "idle_wakes_s": 0.0,
+    "many_mb": 0.033203125,
+    "per_tab_mb": 0.00043402777777777797,
+    "many_cpu_ms_s": 0.0,
+    "many_wakes_s": 0.0,
+    "size_mb": 0.0
+   }
+  },
+  "herdr": {
+   "version": "herdr 0.9.5",
+   "rounds": [
+    {
+     "processes": 2,
+     "server_mb": 14.060546875,
+     "client_mb": 7.736328125,
+     "idle_cpu_ms_s": 3.7606397999999985,
+     "idle_wakes_s": 60.6,
+     "many_mb": 15.302734375,
+     "per_tab_mb": 0.13802083333333334,
+     "many_cpu_ms_s": 5.487119799999999,
+     "many_wakes_s": 90.4,
+     "size_mb": 30.285672
+    },
+    {
+     "processes": 2,
+     "server_mb": 14.060546875,
+     "client_mb": 7.802734375,
+     "idle_cpu_ms_s": 3.664801999999998,
+     "idle_wakes_s": 60.0,
+     "many_mb": 15.32421875,
+     "per_tab_mb": 0.1404079861111111,
+     "many_cpu_ms_s": 5.423961800000001,
+     "many_wakes_s": 89.0,
+     "size_mb": 30.285672
+    },
+    {
+     "processes": 2,
+     "server_mb": 14.068359375,
+     "client_mb": 7.748046875,
+     "idle_cpu_ms_s": 3.798474399999999,
+     "idle_wakes_s": 60.0,
+     "many_mb": 15.328125,
+     "per_tab_mb": 0.13997395833333334,
+     "many_cpu_ms_s": 5.614226800000003,
+     "many_wakes_s": 92.0,
+     "size_mb": 30.285672
+    }
+   ],
+   "median": {
+    "processes": 2,
+    "server_mb": 14.060546875,
+    "client_mb": 7.748046875,
+    "idle_cpu_ms_s": 3.7606397999999985,
+    "idle_wakes_s": 60.0,
+    "many_mb": 15.32421875,
+    "per_tab_mb": 0.13997395833333334,
+    "many_cpu_ms_s": 5.487119799999999,
+    "many_wakes_s": 90.4,
+    "size_mb": 30.285672
+   },
+   "spread": {
+    "processes": 0,
+    "server_mb": 0.0078125,
+    "client_mb": 0.06640625,
+    "idle_cpu_ms_s": 0.1336724000000009,
+    "idle_wakes_s": 0.6000000000000014,
+    "many_mb": 0.025390625,
+    "per_tab_mb": 0.0023871527777777624,
+    "many_cpu_ms_s": 0.1902650000000019,
+    "many_wakes_s": 3.0,
+    "size_mb": 0.0
+   }
+  },
+  "zellij": {
+   "version": "zellij 0.46.2",
+   "rounds": [
+    {
+     "processes": 2,
+     "server_mb": 33.15625,
+     "client_mb": 14.4921875,
+     "idle_cpu_ms_s": 1.6600210000000026,
+     "idle_wakes_s": 23.0,
+     "many_mb": 36.1328125,
+     "per_tab_mb": 0.3307291666666667,
+     "many_cpu_ms_s": 2.548950199999997,
+     "many_wakes_s": 23.6,
+     "size_mb": 84.107824
+    },
+    {
+     "processes": 2,
+     "server_mb": 32.8515625,
+     "client_mb": 14.51171875,
+     "idle_cpu_ms_s": 1.6520597999999993,
+     "idle_wakes_s": 22.6,
+     "many_mb": 35.7265625,
+     "per_tab_mb": 0.3194444444444444,
+     "many_cpu_ms_s": 2.4136172,
+     "many_wakes_s": 22.4,
+     "size_mb": 84.107824
+    },
+    {
+     "processes": 2,
+     "server_mb": 33.0703125,
+     "client_mb": 14.49609375,
+     "idle_cpu_ms_s": 1.7569871999999953,
+     "idle_wakes_s": 22.0,
+     "many_mb": 35.984375,
+     "per_tab_mb": 0.3237847222222222,
+     "many_cpu_ms_s": 2.502510999999994,
+     "many_wakes_s": 23.2,
+     "size_mb": 84.107824
+    }
+   ],
+   "median": {
+    "processes": 2,
+    "server_mb": 33.0703125,
+    "client_mb": 14.49609375,
+    "idle_cpu_ms_s": 1.6600210000000026,
+    "idle_wakes_s": 22.6,
+    "many_mb": 35.984375,
+    "per_tab_mb": 0.3237847222222222,
+    "many_cpu_ms_s": 2.502510999999994,
+    "many_wakes_s": 23.2,
+    "size_mb": 84.107824
+   },
+   "spread": {
+    "processes": 0,
+    "server_mb": 0.3046875,
+    "client_mb": 0.01953125,
+    "idle_cpu_ms_s": 0.10492739999999601,
+    "idle_wakes_s": 1.0,
+    "many_mb": 0.40625,
+    "per_tab_mb": 0.011284722222222265,
+    "many_cpu_ms_s": 0.13533299999999704,
+    "many_wakes_s": 1.2000000000000028,
+    "size_mb": 0.0
+   }
+  },
+  "direct": {
+   "version": "sh on a bare terminal",
+   "rounds": [
+    {},
+    {},
+    {}
+   ],
+   "median": {},
+   "spread": {}
+  }
+ }
+}
