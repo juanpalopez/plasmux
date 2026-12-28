@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Throws nonsense at a built plasmux and fails when its server crashes.
+"""Throws nonsense at a built plasmux and fails when its server or holder crashes.
 
 usage: python3 e2e/fuzz.py out/plasmux [--seconds N] [--seed N]
 
@@ -49,6 +49,7 @@ ENV.update(
     SSH_CONNECTION="test",
 )
 SOCKET = HOME + "/run/main.sock"
+HOLDER = HOME + "/run/main.hold"
 rnd = random.Random(args.seed)
 steps = []
 
@@ -121,6 +122,8 @@ class Person:
         self.pid, self.fd = pty.fork()
         if self.pid == 0:
             time.sleep(0.05)
+            # Shells get some of the nonsense, and may write files where they are.
+            os.chdir(HOME)
             os.execve(BINARY, [BINARY], ENV)
         self.resize(30, 120)
 
@@ -151,17 +154,31 @@ class Person:
         os.waitpid(self.pid, 0)
 
 
-def server():
-    """The process that answers on the socket, or 0."""
+def answers(path):
+    """The process that answers on a socket, or 0."""
     with socket.socket(socket.AF_UNIX) as s:
         s.settimeout(5)
         try:
-            s.connect(SOCKET)
+            s.connect(path)
             if sys.platform == "darwin":
                 return struct.unpack("i", s.getsockopt(0, 2, 4))[0]  # SOL_LOCAL, LOCAL_PEERPID
             return struct.unpack("3i", s.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))[0]
         except OSError:
             return 0
+
+
+def both():
+    """The server and the holder."""
+    return answers(SOCKET), answers(HOLDER)
+
+
+def both_started():
+    end = time.monotonic() + 5
+    while not all(pids := both()):
+        if time.monotonic() > end:
+            crashed(f"the server and the holder did not start: {pids}")
+        time.sleep(0.05)
+    return pids
 
 
 def print_noise():
@@ -211,6 +228,22 @@ def send_frame():
     return kind, length, body[:200]
 
 
+def call_holder():
+    """A damaged or senseless frame. Never a right greeting, which would make this the server."""
+    kind = rnd.choice([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 255])
+    body = b"\xff" * 2 + noise(60)
+    length = rnd.choice([len(body) + 9] * 5 + [len(body) + 10, 0, 1, 8, 2**24 + 1, 2**32 - 1])
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(0.05)
+        try:
+            s.connect(HOLDER)
+            s.sendall(struct.pack("<IBQ", length, kind, rnd.choice(NUMBERS[:-1])) + body)
+            s.recv(100)
+        except OSError:
+            pass
+    return kind, length, body
+
+
 def crashed(why):
     print(f"CRASH: {why}\nseed {args.seed}, after {len(steps)} steps, the last of them:")
     for step in steps[-12:]:
@@ -226,13 +259,11 @@ def crashed(why):
 
 person = Person()
 person.read(0.8)
-running = server()
-if not running:
-    crashed("the server did not start")
+running = both_started()
 ends = 0
 finish = time.monotonic() + args.seconds
 while time.monotonic() < finish:
-    act = rnd.choice([print_noise] * 4 + [press_keys] * 4 + [move_mouse] * 2 + [resize, send_frame, send_frame])
+    act = rnd.choice([print_noise] * 4 + [press_keys] * 4 + [move_mouse] * 2 + [resize, send_frame, send_frame, call_holder])
     try:
         steps.append((act.__name__, act()))
     except subprocess.TimeoutExpired:
@@ -248,18 +279,18 @@ while time.monotonic() < finish:
         ends += 1
         person = Person()
         person.read(0.5)
-        running = server() or crashed("the server did not start again")
-    elif server() != running:
+        running = both_started()
+    elif (now := both()) != running:
         # It may have ended a moment ago, with the screen about to close.
         drawn, still_open = person.read(0.5)
         if still_open:
-            crashed("another server has taken over")
+            crashed(f"the server and the holder were {running} and are {now}")
         person.leave()
         if b" ended]" not in drawn[-200:]:
             crashed("the server is gone: " + repr(drawn[-300:]))
         person = Person()
         person.read(0.5)
-        running = server() or crashed("the server did not start again")
+        running = both_started()
 
 subprocess.run([BINARY, "stop"], env=ENV, capture_output=True)
 person.leave()
