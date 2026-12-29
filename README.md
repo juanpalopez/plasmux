@@ -36,9 +36,9 @@ On Linux (x86-64 or arm64) or macOS 15+ with Apple silicon:
 curl -fsSL https://juanpalopez.github.io/plasmux/install.sh | sh
 ```
 
-It puts `plasmux` in `~/.local/bin`, after checking the download's SHA-256. Run it again to update. Before it, `export PLASMUX_VERSION=0.1.0` picks a version and `export PLASMUX_INSTALL_DIR=...` another directory. You can also [read the script](docs/install.sh) first, or take a file from the [releases](https://github.com/juanpalopez/plasmux/releases). [What it needs](docs/RELEASING.md#what-the-programs-need).
+It puts `plasmux` in `~/.local/bin`, after checking the download's SHA-256. Before it, `export PLASMUX_VERSION=0.1.0` picks a version and `export PLASMUX_INSTALL_DIR=...` another directory. You can also [read the script](docs/install.sh) first, or take a file from the [releases](https://github.com/juanpalopez/plasmux/releases). [What it needs](docs/RELEASING.md#what-the-programs-need).
 
-An open session keeps the version it started with until you run `plasmux stop`, which ends its programs.
+`plasmux upgrade` installs the latest release and moves open sessions to it, with their programs still running. It needs 0.3 or later: from 0.2.0, run the command above again, and `plasmux stop` when its programs may end.
 
 ## Build from source
 

@@ -136,3 +136,12 @@ test "keys are shown or loaded" {
     assert line(["keys", "load"]) is .Keys { load: true }
     assert line(["keys", "x"]) is .Wrong(_)
 }
+
+test "an upgrade may leave the download out" {
+    assert line(["upgrade"]) is .Upgrade { sessions_only: false }
+    assert line(["upgrade", "--sessions", "--json"]) is .Upgrade { sessions_only: true }
+    assert line(["upgrade", "0.3.0"]) is .Wrong(_)
+    assert line(["upgrade", "--sessions", "x"]) is .Wrong(_)
+    assert line(["server", "--over", "{}"]) is .Serve { again: false, over: "{}" }
+    assert line(["server", "--again"]) is .Serve { again: true, over: "" }
+}

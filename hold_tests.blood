@@ -17,7 +17,7 @@ priv fn some_fd() -> i32 needs { Holding } fails { std.sys.IoError } {
 test "the holder keeps what it is given and gives it back" {
     provide { Holding } {
         let (server, end) = two_ends()?
-        let h = Holder { held: [], ended: false }
+        let h = Holder { held: [], ended: false, moving: false }
         let one = some_fd()?
         let two = some_fd()?
         link_put_term(mut server, 5, 100, one)
@@ -66,7 +66,7 @@ test "the holder keeps what it is given and gives it back" {
 test "a screen bigger than the socket's room goes through in parts, terminals in their place" {
     provide { Holding } {
         let (server, end) = two_ends()?
-        let h = Holder { held: [], ended: false }
+        let h = Holder { held: [], ended: false, moving: false }
         let fd = some_fd()?
         let big = std.Vec.filled<u8>(3_000_000, 'x')
         for id in 1..4u64 {
@@ -87,6 +87,46 @@ test "a screen bigger than the socket's room goes through in parts, terminals in
     }
 }
 
+test "the holder says when it has everything from a server that becomes another" {
+    provide { Holding } {
+        let (server, end) = two_ends()?
+        let h = Holder { held: [], ended: false, moving: false }
+        let fd = some_fd()?
+        link_put_term(mut server, 1, 100, fd)
+        link_put(mut server, H_SCREEN, 1, b"all of it")
+        link_put(mut server, H_MOVE, 0, [])
+        link_flush(mut server)
+        link_read(mut end)
+        hear_server(mut h, mut end)
+        link_flush(mut end)
+        link_read(mut server)
+        let told = link_next(mut server, 0)
+        assert told is .Some(t) && t.kind == H_DONE
+        assert h.moving && !h.ended && h.held.len() == 1 && h.held[0].screen.view_of() == b"all of it"
+        link_close(mut server)
+        link_close(mut end)
+        std.os.close_quiet(move std.os.from_raw(fd))
+    }
+}
+
+test "only the longest histories are cut, and only when all are too long" {
+    assert fair_share([1, 2, 3], 100) == 100
+    assert fair_share([], 100) == 100
+    assert fair_share([1, 90, 1, 90], 100) == 49
+    assert fair_share([50, 50, 50, 50], 100) == 25
+}
+
+test "the history under a full-screen program is found" {
+    let t = vt.Terminal.new(4, 40)
+    for i in 0..50u64 { t.feed_str("line ${i}.\r\n") }
+    let plain = t.format_plain(100)
+    t.feed_str("\x1b[?1049h\x1b[Hmenu")
+    let back = vt.Terminal.new(4, 40)
+    back.feed(screen_under(t, 1000).view_of())
+    assert back.format_plain(100) == plain && plain.contains("line 0.")
+    assert t.is_alt_screen() && t.row_text(0) == "menu"
+}
+
 test "nonsense ends the connection and nothing else" {
     provide { Holding } {
         let junk: Vec<Vec<u8>> = [
@@ -99,7 +139,7 @@ test "nonsense ends the connection and nothing else" {
         ]
         for bytes in junk {
             let (server, end) = two_ends()?
-            let h = Holder { held: [Held { pane: 1, pid: 2, fd: -1, note: std.bytes.Bytes.new(), screen: std.bytes.Bytes.new(), over: std.bytes.Bytes.new() }], ended: false }
+            let h = Holder { held: [Held { pane: 1, pid: 2, fd: -1, note: std.bytes.Bytes.new(), screen: std.bytes.Bytes.new(), over: std.bytes.Bytes.new() }], ended: false, moving: false }
             end.rx.push_bytes(bytes)
             hear_server(mut h, mut end)
             assert end.gone && h.held.len() == 1 && !h.ended

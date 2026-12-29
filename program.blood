@@ -9,16 +9,22 @@ pub struct Program {
     priv pid: u32
     priv eof: bool
     priv ended: bool
+    /// How a returned one ended, when that could be heard.
+    priv status: pty.ExitStatus
+    priv heard: bool
 }
+
+/// How many milliseconds a program may take to end once it has to.
+pub const ENDING_MS: u64 = 500
 
 pub fn Program.started(move child: pty.Pty) -> Program {
     let fd = child.wait_handle().as_raw_fd() ?? -1
     let pid = child.process_id().raw()
-    Program { own: [move child], fd, pid, eof: false, ended: false }
+    Program { own: [move child], fd, pid, eof: false, ended: false, status: .Unknown, heard: false }
 }
 
 /// Takes ownership of `fd`.
-pub fn Program.returned(fd: i32, pid: u32) -> Program { Program { own: [], fd, pid, eof: false, ended: false } }
+pub fn Program.returned(fd: i32, pid: u32) -> Program { Program { own: [], fd, pid, eof: false, ended: false, status: .Unknown, heard: false } }
 
 pub fn Program.is_returned(p: Program) -> bool { p.own.is_empty() }
 
@@ -57,11 +63,21 @@ pub fn Program.resize(p: Program, rows: u64, cols: u64) needs { pty.PtySys, Hand
 /// The system said that its first process has ended.
 pub fn Program.has_ended(mut p: Program) { p.ended = true }
 
-/// How it ended, once it has. Only its parent hears that, so for a returned one it is `Unknown`.
-pub fn Program.try_wait(mut p: Program) -> Option<pty.ExitStatus> needs { pty.PtySys, Handoff, std.sys.Fs } {
+/// How it ended, once it has. Only its parent hears that, so it is `Unknown` for one that outlived
+/// the server that started it.
+pub fn Program.try_wait(mut p: Program) -> Option<pty.ExitStatus> needs { pty.PtySys, Handoff, std.sys.Fs, std.sys.Clock } {
     if !p.own.is_empty() { return p.own[0].try_wait() }
     if !p.ended { p.ended = has_ended(p.pid) }
-    if p.ended { .Some(.Unknown) } else { .None }
+    if !p.ended { return .None }
+    p.hear()
+    .Some(p.status)
+}
+
+/// Takes note of how a returned one ended, if this server is its parent. Call once it has.
+priv fn Program.hear(mut p: Program) needs { Handoff, std.sys.Clock } {
+    if p.heard { return }
+    p.heard = true
+    if reap_soon(p.pid, ENDING_MS) is .Ended { status } { p.status = status }
 }
 
 /// Asks it to end, as closing a terminal does.
@@ -71,14 +87,15 @@ pub fn Program.hang_up(mut p: Program) needs { pty.PtySys, Handoff, std.sys.Fs }
 }
 
 /// Closes the terminal, and ends what is left of the program.
-pub fn Program.finish(move p: Program) -> pty.ExitStatus needs { pty.PtySys, Handoff, std.sys.Fs, std.os.Libc } {
-    let Program { own, fd, pid, ended, .. } = move p
-    if own.is_empty() {
+pub fn Program.finish(move p: Program) -> pty.ExitStatus needs { pty.PtySys, Handoff, std.sys.Fs, std.os.Libc, std.sys.Clock } {
+    if p.own.is_empty() {
         // What a program leaves running when it ends by itself may stay.
-        if !ended { signal_session(pid, 9) }
-        std.os.close_quiet(move std.os.from_raw(fd))
+        if !p.ended { signal_session(p.pid, 9) }
+        // Its parent has to hear of it, or the system keeps its number for ever.
+        p.hear()
+        std.os.close_quiet(move std.os.from_raw(p.fd))
     }
-    let status: pty.ExitStatus = .Unknown
+    let Program { own, status, .. } = move p
     for child in move own { status = child.kill_and_close() }
     status
 }

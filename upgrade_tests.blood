@@ -1,0 +1,35 @@
+namespace plasmux
+
+test "versions are put in order" {
+    assert is_newer("0.3.0", "0.2.9") && is_newer("0.10.0", "0.9.0") && is_newer("1.0.0", "0.99.99")
+    assert is_newer("0.3.0", "0.3.0-rc.2") && is_newer("0.3.0-rc.10", "0.3.0-rc.9") && is_newer("0.3.0-rc.1", "0.2.0")
+    assert !is_newer("0.3.0", "0.3.0") && !is_newer("0.2.0", "0.3.0")
+    for odd in ["", "0.3", "0.3.0.1", "v0.3.0", "0.3.x", "0.3.0-rc.", "0.3.0-beta", "../0.3.0"] {
+        assert !is_version(odd) && !is_newer(odd, "0.0.1") && !is_newer("0.3.0", odd)
+    }
+}
+
+test "the latest version is read from where its page is" {
+    assert version_of_address("https://github.com/juanpalopez/plasmux/releases/tag/v0.3.0\n") == "0.3.0"
+    assert version_of_address("0.3.0-rc.1") == "0.3.0-rc.1"
+    assert version_of_address("https://github.com/juanpalopez/plasmux/releases") == ""
+    assert version_of_address("https://github.com/login?next=v0.3.0") == ""
+}
+
+test "only the changes since the version before are shown" {
+    let log = "# Changelog\n\n## [Unreleased]\n\n- later\n\n## [0.4.0] - 2027-02-01\n\n### Added\n\n- four\u{1b}[31m\n\n## [0.3.0] - 2027-01-01\n\n- three\n\n## [0.2.0] - 2026-12-28\n\n- two\n"
+    let news = changes_between(log, "0.2.0", "0.4.0")
+    assert news.contains("- four") && news.contains("- three")
+    assert !news.contains("- two") && !news.contains("later") && !news.contains("\u{1b}")
+    assert !changes_between(log, "0.2.0", "0.3.0").contains("four")
+    assert changes_between("", "0.2.0", "0.3.0") == "" && changes_between(log, "0.4.0", "0.4.0") == ""
+}
+
+test "what one server tells the next is read by any version" {
+    let o = Over { lock: 5, panes: [3, 4], codes: [0, 7] }
+    assert (std.json.decode<Over>(std.json.encode(o)) ?? Over {}) == o
+    let all = o.exits()
+    assert all.len() == 2 && all[1].pane == 4 && all[1].code == 7
+    assert (std.json.decode<Over>("{}") ?? o) == Over {}
+    assert Over { panes: [1, 2], codes: [9] }.exits().len() == 1
+}

@@ -18,6 +18,7 @@ pub bundle System = {
 pub bundle Native = {
     Posix,
     Handoff,
+    std.sys.ProcSys,
     std.os.KqueueSys,
     pty.PtySys,
 }

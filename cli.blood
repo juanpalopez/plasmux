@@ -7,7 +7,10 @@ pub enum Command {
     Attach
     /// The background server itself. People do not type this one.
     /// `again` when it takes over from a server that has just ended.
-    Serve { again: bool }
+    /// `over` is what a server that becomes this one has to say, or "".
+    Serve { again: bool, over: str }
+    /// Installs the latest release, unless `sessions_only`, and moves open sessions to it.
+    Upgrade { sessions_only: bool }
     Hold
     Send(Request)
     /// A request whose answer may take a while. `limit_ns` is 0 for no limit.
@@ -129,7 +132,15 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
         "help" | "--help" | "-h" => .Help,
         "version" | "--version" | "-V" => .Version,
         "attach" | "a" => if w.word() is .Some(more) { extra(word, more) } else { .Attach },
-        "server" => .Serve { again: (w.word() ?? "") == "--again" },
+        "server" => {
+            let how = w.word() ?? ""
+            .Serve { again: how == "--again", over: if how == "--over" { w.next() ?? "" } else { "" } }
+        }
+        "upgrade" => {
+            let how = w.word() ?? ""
+            if how.len() > 0 && how != "--sessions" { return extra(word, how) }
+            if w.word() is .Some(more) { extra(word, more) } else { .Upgrade { sessions_only: how == "--sessions" } }
+        }
         "holder" => .Hold,
         "list" | "ls" => if w.word() is .Some(more) { extra(word, more) } else { .List },
         "stop" => if w.word() is .Some(more) { extra(word, more) } else { .Send(Request { cmd: "stop" }) },
@@ -325,6 +336,9 @@ usage: plasmux [-s NAME] [command]
   hooks remove AGENT      undo that; other settings stay as they are
   hooks AGENT             print the hooks, to add them by hand
   skill                   print instructions that teach an agent to use plasmux
+  upgrade                 install the latest release and move open sessions to it,
+                          with their programs still running
+  upgrade --sessions      only move open sessions to this version
   --version, --help
 
 Every command takes --json. A failure is then {\"ok\":false,\"error\":...} on standard output.

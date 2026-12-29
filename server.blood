@@ -221,6 +221,8 @@ pub struct Server {
     /// Since when a new holder is being called, or 0.
     pub hold_call: u64
     pub hold_starts: Vec<u64>
+    /// The process number of the last holder this server started, or 0.
+    pub hold_pid: u32
     /// When to give returned programs their right size again, or 0.
     pub settle_at: u64
     pub exits: Vec<Exited>
@@ -241,6 +243,11 @@ pub struct Server {
     /// What the layout file holds now.
     pub saved: str
     pub stopping: bool
+    /// The program to go on as, once nothing is in the way, and who asked. See `move_on`.
+    pub move_to: str
+    pub mover: i32
+    /// Held for as long as this server lives, so that a session never has two.
+    pub lock: i32
     /// Ended on purpose, so there is nothing to bring back next time.
     pub ended: bool
     pub scratch: std.bytes.Bytes
@@ -256,8 +263,8 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
         places: Placement { panes: [], dividers: [] },
         areas: regions(120, 40, 0),
         chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, sought_at: 0, echoed: false, trim: false,
-        hold: no_link(), hold_call: 0, hold_starts: [], settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "", alert_at: 0,
-        theme: plasma_theme(), keys: usual_keymap(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, ended: false,
+        hold: no_link(), hold_call: 0, hold_starts: [], hold_pid: 0, settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "", alert_at: 0,
+        theme: plasma_theme(), keys: usual_keymap(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, move_to: "", mover: -1, lock: -1, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }
 }
@@ -408,7 +415,10 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
 /// Takes in a pane that an earlier server had. Returns false when its program has ended.
 pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Native } {
     let Returned { pane: id, pid, fd, note, screen, over } = move r
-    if pane_index(s, id) is .Some(_) || !still_there(fd, pid) {
+    let twice = pane_index(s, id) is .Some(_)
+    if twice || !still_there(fd, pid) {
+        // Whoever waits for it hears that it ended, and how when that can be known.
+        if !twice { note_exit(mut s, id, if reap_soon(pid, ENDING_MS) is .Ended { status } { status } else { .Unknown }) }
         std.sys.Net.close_quiet(std.os.from_raw(fd))
         return false
     }
@@ -440,7 +450,7 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
         state_at: std.num.min<u64>(note.state_at, now), branch: "", moved: true, by: 0, by_fd: -1, over: note.by_ended,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
-        last_out: now, cold: true, reap: exit_fd < 0, changed_at: 0,
+        last_out: now, cold: true, reap: exit_fd < 0, changed_at: now,
         copy: [],
     }
     p.pty.resize(shown, cols)
@@ -794,7 +804,7 @@ priv fn note_exit(mut s: Server, pane: u64, status: pty.ExitStatus) {
 }
 
 /// Sees off the programs whose panes have closed. Returns when to look again, or 0.
-priv fn see_off(mut s: Server, now: u64) -> u64 needs { pty.PtySys, Handoff, std.sys.Fs, std.os.Libc } {
+priv fn see_off(mut s: Server, now: u64) -> u64 needs { pty.PtySys, Handoff, std.sys.Fs, std.os.Libc, std.sys.Clock } {
     let i: u64 = 0
     while i < s.leaving.len() {
         let done = s.leaving[i].pty.try_wait()
@@ -1562,6 +1572,59 @@ priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
     next
 }
 
+/// What a server that becomes another version of plasmux tells it. Like `PaneNote`, it is read by
+/// versions that do not exist yet: give each new field a default.
+@derive(Eq, Show, std.Json)
+pub struct Over {
+    /// The descriptor of the session's lock, which stays locked throughout.
+    pub lock: i32 = -1
+    /// The holder, when this process is its parent, or 0.
+    pub holder: u32 = 0
+    /// The panes that have closed, and their exit codes.
+    pub panes: Vec<u64> = []
+    pub codes: Vec<u64> = []
+}
+
+pub fn Over.exits(o: Over) -> Vec<Exited> {
+    let all: Vec<Exited> = []
+    for i in 0..std.num.min<u64>(o.panes.len(), o.codes.len()) { all.push(Exited { pane: o.panes[i], code: o.codes[i] }) }
+    all
+}
+
+/// Becomes the program at `move_to`, in the same process, which therefore stays the parent of what
+/// runs in the panes. The holder has the terminals meanwhile. Returns only when that cannot be done,
+/// and then goes on as before.
+priv fn move_on(mut s: Server) needs { System, Native } {
+    let to = std.mem.replace(mut s.move_to, "")
+    let why = ""
+    for i in 0..s.panes.len() {
+        flush_pane(mut s, i)
+        // What was typed or pasted cannot be taken along, and half of it would be worse.
+        if !s.panes[i].tx.is_empty() { why = "pane ${s.panes[i].id} has not read all that was typed into it" }
+    }
+    if why.len() == 0 {
+        save(mut s)
+        why = hold_all(mut s)
+    }
+    if why.len() == 0 {
+        let over = Over { lock: s.lock, holder: s.hold_pid }
+        for e in s.exits {
+            over.panes.push(e.pane)
+            over.codes.push(e.code)
+        }
+        pass_on_exec(s.lock, true)
+        try {
+            std.sys.exec_replace(to, [to.clone(), "-s", s.session.clone(), "server", "--over", std.json.encode(over)], std.sys.Env.snapshot())?
+        } catch {
+            std.os.Errno { code } => why = "could not start ${to} (error ${code})",
+        }
+        pass_on_exec(s.lock, false)
+    }
+    for i in 0..s.conns.len() {
+        if s.conns[i].fd == s.mover { send_reply(mut s.conns[i], Reply { ok: false, error: why.clone() }) }
+    }
+}
+
 /// Serves until the last pane closes or someone asks it to stop.
 pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fails { std.sys.IoError } {
     std.sys.Poll.register(mut s.poll, listener, std.sys.Token { raw: TOKEN_LISTENER }, std.sys.Interest.of(.Readable))?
@@ -1572,6 +1635,7 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fa
         if s.typed != 0 && now >= s.typed_at + ECHO_NS { s.typed = 0 }
         let next = tend(mut s, now)
         if s.stopping { break }
+        if s.move_to.len() > 0 && s.leaving.is_empty() && !s.tabs.is_empty() { move_on(mut s) }
         if s.tabs.is_empty() && s.ended && s.leaving.is_empty() { break }
         if s.tabs.is_empty() && s.conns.is_empty() && !s.ended {
             if now >= empty_end { break }
@@ -1664,6 +1728,8 @@ pub fn shut_down(move s: Server) needs { System, Native } {
     end_holder(mut s)
     for i in 0..s.conns.len() {
         if !s.conns[i].view.is_empty() { say_bye(mut s.conns[i], "ended") }
+        // Told, or they would look for a new server.
+        if !(s.conns[i].wait is .Nothing) { send_reply(mut s.conns[i], Reply { ok: false, error: "the session ended before it answered" }) }
         s.conns[i].closing = true
         flush_conn(mut s, i)
         std.sys.Net.close_quiet(std.os.from_raw(s.conns[i].fd))

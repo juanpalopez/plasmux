@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 
 HOME = tempfile.mkdtemp(prefix="plasmux-e2e-", dir="/tmp")
@@ -531,6 +532,36 @@ def main():
     run("stop")
     check("stop ends the session", t.until(lambda: b"session main ended" in t.seen), t.seen[-300:])
     check("nothing is left running", run("list")[0] == 1 and t.until(lambda: role_pid("holder") is None and role_pid("server") is None))
+
+    # The system may still take a connection for a server that has just been killed. A window has
+    # to hear an answer before it settles on one.
+    path, attach = HOME + "/run/main.sock", re.compile(rb"^....\x01", re.S)
+    if os.path.exists(path):
+        os.remove(path)
+    asked = []
+
+    def answer_nothing(dying):
+        try:
+            while len(asked) < 5:
+                c = dying.accept()[0]
+                c.settimeout(1)
+                asked.append(c.recv(4096))
+                c.close()
+        except OSError:
+            pass
+
+    with socket.socket(socket.AF_UNIX) as dying:
+        dying.bind(path)
+        dying.listen(4)
+        dying.settimeout(1)
+        # Beside the reading, because a Mac drops what a window wrote if nobody reads it in time.
+        beside = threading.Thread(target=answer_nothing, args=(dying,))
+        beside.start()
+        t = Terminal(90, 24)
+        told = t.until(lambda: b"unexpectedly" in t.seen)
+        beside.join()
+    check("a dying server is not taken for a live one", asked and attach.match(asked[0]) and not any(attach.match(a) for a in asked[1:]), asked)
+    check("and the window says so", told, t.seen[-300:])
 
 
 try:
