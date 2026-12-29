@@ -8,8 +8,19 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ### Added
 
+- Search every open pane at once, history included, with `ctrl-b` and then `f`, the key tmux uses to find text. Enter goes to the line.
+- `plasmux search TEXT` does the same for scripts and agents. Inside a pane it covers the panes of the same folder, and `--all` covers the rest.
+
+## [0.2.0] - 2026-12-28
+
+### Added
+
 - The sidebar can be made wider or narrower: drag the line beside it, or use `+` and `_`. The session remembers it.
 - A sound when an agent is done, fails or needs you, unless you are looking at it. `plasmux sound` changes it or turns it off.
+
+### Fixed
+
+- Dragging to select while the window is too small to show the pane no longer stops the server.
 
 ## [0.1.0] - 2026-12-28
 

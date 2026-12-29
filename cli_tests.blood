@@ -52,6 +52,15 @@ test "new keeps the program's own options" {
     assert sent(["new", "--cwd", "sub"]).cwd == "/work/sub"
 }
 
+test "search takes text and may cover every folder" {
+    let r = sent(["search", "connection", "refused", "--all"])
+    assert r.cmd == "search"
+    assert r.text == "connection refused"
+    assert r.place == "all"
+    assert sent(["search", "--", "--all"]).text == "--all"
+    assert line(["search"]) is .Wrong(_)
+}
+
 test "send joins its words" {
     let r = sent(["send", "3", "run", "it", "--enter"])
     assert r.pane == 3

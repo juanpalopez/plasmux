@@ -81,6 +81,8 @@ pub enum Target {
     Blocked
     /// A row of the list that finds a pane.
     Found(u64)
+    /// A line of a search, by its place in the list.
+    Line(u64)
 }
 
 /// A place on screen that answers a click.
@@ -130,8 +132,8 @@ priv fn bold(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
 
 priv fn area_of(r: Rect) -> ui.tokens.Area { terminal.rect(r.x, r.y, r.w, r.h) }
 
-priv fn color_of(c: vt.PackedColor, plain: terminal.Color) -> terminal.Color {
-    match c.to_color() {
+priv fn color_of(c: ui.tokens.PackedColor, plain: terminal.Color) -> terminal.Color {
+    match vt.Color.from_packed(c) {
         .Default => plain,
         .Indexed(i) => if i < 16 { .Ansi { idx: i } } else { .Palette { idx: i } },
         .Rgb { r, g, b } => .Rgb { r, g, b },
@@ -194,7 +196,7 @@ pub fn draw_pane(
         for b in snap.rows[i].bg_spans {
             if b.start_col >= r.w { continue }
             let w = std.num.min<u64>(b.end_col, r.w) - b.start_col
-            let bg = color_of(vt.PackedColor.from_color(b.color), theme.ground)
+            let bg = color_of(vt.Color.to_packed(b.color), theme.ground)
             terminal.clear_rect(mut g, terminal.rect(r.x + b.start_col, y, w, 1), ink(theme.text, bg))
         }
         for run in snap.rows[i].runs {
@@ -478,6 +480,72 @@ pub fn draw_found(mut g: terminal.Grid, t: Theme, area: Rect, list: FoundList, m
     }
     let keys = "enter go   / search   b d w i filter   a all   esc close"
     let _ = terminal.put_str_fit(mut g, r.x + 2, r.y + h - 2, w - 4, keys, ink(t.quiet, t.ground), .Right)
+    terminal.pop_clip(mut g)
+}
+
+/// The search of every pane, over most of the screen. It keeps its size, so that it does not jump
+/// about while someone types.
+pub fn draw_search(mut g: terminal.Grid, t: Theme, area: Rect, k: Seek, mut hits: Vec<Hit>) {
+    if area.w < FOUND_COLS || area.h < FOUND_ROWS { return }
+    let w = std.num.min<u64>(area.w, 110)
+    let h = std.num.min<u64>(area.h, 24)
+    let shown = h - 5
+    let r = Rect { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h }
+    terminal.push_clip(mut g, area_of(r))
+    terminal.clear_rect(mut g, area_of(r), ink(t.text, t.ground))
+    terminal.draw_box(mut g, area_of(r), .Single, ink(t.accent, t.ground))
+    let _ = terminal.put_str(mut g, r.x + 2, r.y, " Search all panes ", bold(t.accent, t.ground))
+    let count = if k.text.len() < LEAST_NEEDLE {
+        ""
+    } else if !k.left.is_empty() {
+        "searching"
+    } else if k.total == 1 {
+        "1 line"
+    } else if k.total > k.hits.len() {
+        "newest ${k.hits.len()} of ${k.total} lines"
+    } else {
+        "${k.total} lines"
+    }
+    // In a narrow window the number alone, so that what is typed keeps some room.
+    if count.len() + 14 > w { count = "${k.total}" }
+    let right = r.x + w - 2 - count.len()
+    let _ = terminal.put_str(mut g, right, r.y + 1, count, ink(t.quiet, t.ground))
+    let _ = terminal.put_str_fit(mut g, r.x + 2, r.y + 1, right.saturating_sub(r.x + 3), "${tail_of(k.text, w / 2)}_", bold(t.text, t.ground), .Right)
+    if k.hits.is_empty() {
+        let say = if k.text.len() < LEAST_NEEDLE { "type what to look for" } else if k.left.is_empty() { "nothing found" } else { "" }
+        let _ = terminal.put_str_fit(mut g, r.x + 2, r.y + 2, w - 4, say, ink(t.quiet, t.ground), .Right)
+    }
+    let from = (k.chosen + 1).saturating_sub(shown)
+    let name_w = std.num.min<u64>(w / 4, 20)
+    for n in 0..shown {
+        let at = from + n
+        if at >= k.hits.len() { break }
+        let hit = k.hits[at]
+        let y = r.y + 2 + n
+        let here = at == k.chosen
+        let bg = if here { t.accent } else { t.ground }
+        let fg = if here { t.on_accent } else { t.text }
+        let soft = if here { fg } else { t.quiet }
+        let line = Rect { x: r.x + 1, y, w: w - 2, h: 1 }
+        terminal.clear_rect(mut g, area_of(line), ink(fg, bg))
+        // Only where the pane changes, so that its lines read as a group.
+        if n == 0 || k.hits[at - 1].pane != hit.pane {
+            let _ = terminal.put_str_fit(mut g, line.x + 1, y, name_w, plain_label(hit.name, 80), bold(fg, bg), .Right)
+        }
+        let x = line.x + name_w + 3
+        let end = line.x + line.w - 1
+        let (before, match_text, after) = split_match(hit.text, k.text)
+        let mark = if here {
+            terminal.style_full(fg, bg, terminal.Attr { bits: terminal.ATTR_BOLD.bits | terminal.ATTR_UNDERLINE.bits })
+        } else {
+            bold(t.accent, bg)
+        }
+        x = terminal.put_str_fit(mut g, x, y, end - x, if match_text.len() > 0 { tail_of(before, (end - x) / 3) } else { before }, ink(soft, bg), .Right)
+        if x < end { x = terminal.put_str_fit(mut g, x, y, end - x, match_text, mark, .Right) }
+        if x < end { let _ = terminal.put_str_fit(mut g, x, y, end - x, after, ink(soft, bg), .Right) }
+        hits.push(Hit { rect: line, target: .Line(at) })
+    }
+    let _ = terminal.put_str_fit(mut g, r.x + 2, r.y + h - 2, w - 4, "enter go to the line   up and down choose   esc close", ink(t.quiet, t.ground), .Right)
     terminal.pop_clip(mut g)
 }
 

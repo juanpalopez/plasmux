@@ -459,6 +459,12 @@ pub fn run_request(session: str, r: Request, limit_ns: u64, json: bool) -> u8 ne
         "list" => std.sys.Stdio.write_out(list_text(reply.panes))?,
         "new" => std.sys.Stdio.write_out("${reply.pane}\n")?,
         "read" => std.sys.Stdio.write_out("${reply.text.trim_end()}\n")?,
+        "search" => {
+            let out = ""
+            for h in reply.hits { out.push("${h.pane}  ${plain_label(h.title, 24)}: ${plain_label(h.text, 300)}\n") }
+            std.sys.Stdio.write_out(out)?
+            if reply.total > reply.hits.len() { say("these are the newest; ${reply.total} lines match") }
+        }
         "wait" => if r.place == "state" { std.sys.Stdio.write_out("${reply.text}\n")? },
         _ => (),
     }

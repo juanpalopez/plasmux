@@ -28,7 +28,7 @@ pub enum CopyStep {
     Take(str)
 }
 
-priv fn evicted(t: vt.Terminal) -> u64 { if t.is_alt_screen() { 0 } else { t.primary.evicted_rows } }
+pub fn evicted(t: vt.Terminal) -> u64 { if t.is_alt_screen() { 0 } else { t.primary.evicted_rows } }
 
 priv fn view_top(t: vt.Terminal) -> u64 { t.scrollback_len().saturating_sub(t.viewport_offset()) }
 
@@ -76,6 +76,22 @@ pub fn copy_scroll(mut v: CopyView, lines: i64, history: u64, rows: u64) {
     let top = v.top.to_i64() + lines
     v.top = std.num.clamp<i64>(top, 0, history.to_i64()).to_u64()
     v.row = std.num.clamp<u64>(v.row, v.top, v.top + rows - 1)
+}
+
+/// Moves the cursor to the screen cell `x`, `y`, for a pane drawn in `r`. Past the pane's edge the
+/// text scrolls under the pointer. A pane squeezed to nothing by a small window has no cell to go to.
+pub fn copy_drag(mut v: CopyView, r: Rect, x: u64, y: u64, history: u64, rows: u64) {
+    if r.is_empty() { return }
+    if y < r.y || y == 0 {
+        copy_scroll(mut v, -1, history, rows)
+        v.row = v.top
+    } else if y >= r.y + r.h {
+        copy_scroll(mut v, 1, history, rows)
+        v.row = v.top + r.h - 1
+    } else {
+        v.row = v.top + (y - r.y)
+    }
+    v.col = std.num.clamp<u64>(x, r.x, r.x + r.w - 1) - r.x
 }
 
 pub fn CopyView.selection(v: CopyView) -> Option<vt.Selection> {

@@ -1,0 +1,164 @@
+namespace plasmux
+
+priv fn said(rows: u64, cols: u64, lines: Vec<str>) -> vt.Terminal {
+    let t = vt.Terminal.new(rows, cols)
+    for i in 0..lines.len() {
+        if i > 0 { t.feed(b"\r\n") }
+        t.feed(lines[i])
+    }
+    t
+}
+
+priv fn look_for(text: str) -> Seek { Seek { text: text.clone(), left: [], hits: [], total: 0, chosen: 0 } }
+
+priv fn viewing(t: vt.Terminal) -> CopyView {
+    let snap = vt.Snapshot.empty()
+    t.snapshot_into(mut snap)
+    copy_start(t, snap, false)
+}
+
+priv fn line_at(mut t: vt.Terminal, row: u64) -> str {
+    t.set_selection(vt.Selection { anchor: vt.AbsPoint.new(row, 0), focus: vt.AbsPoint.new(row, 0), kind: .Line })
+    let text = t.selected_text().trim()
+    t.clear_selection()
+    text
+}
+
+test "a search lists each line once, the newest first, in any case" {
+    let t = said(3, 40, ["one Error error", "fine", "two ERROR", "fine", "fine", "fine"])
+    let k = look_for("error")
+    seek_in(mut t, 7, "tests", mut k)
+    assert k.total == 2
+    assert k.hits.len() == 2
+    assert k.hits[0].text == "two ERROR"
+    assert k.hits[0].up == 4
+    assert k.hits[1].text == "one Error error"
+    assert k.hits[1].pane == 7
+}
+
+test "packed history is searched too" {
+    let lines: Vec<str> = []
+    for i in 0..3000 { lines.push("line ${i} end") }
+    let t = said(4, 30, lines)
+    let _ = t.compress_cold_scrollback(1000)
+    let k = look_for("line 17 end")
+    seek_in(mut t, 1, "a", mut k)
+    assert k.total == 1
+    assert k.hits[0].text == "line 17 end"
+}
+
+test "one noisy pane cannot fill the list" {
+    let lines: Vec<str> = []
+    for _ in 0..500 { lines.push("same") }
+    let t = said(4, 30, lines)
+    let k = look_for("same")
+    seek_in(mut t, 1, "a", mut k)
+    assert k.total == 500
+    assert k.hits.len() == PANE_HITS
+}
+
+test "a found line is shown, also after more output, and not once it has gone" {
+    let lines: Vec<str> = []
+    for i in 0..100 { lines.push("line ${i} end") }
+    let t = said(4, 30, lines)
+    let k = look_for("line 50 end")
+    seek_in(mut t, 1, "a", mut k)
+    for i in 0..30 { t.feed("\r\nmore ${i}") }
+    let v = viewing(t)
+    assert copy_to_hit(mut t, mut v, k.hits[0], "line 50 end")
+    assert line_at(mut t, v.row) == "line 50 end"
+    assert v.top <= v.row && v.row < v.top + 4
+    t.feed("\u{1b}[3J")
+    let w = viewing(t)
+    assert !copy_to_hit(mut t, mut w, k.hits[0], "line 50 end")
+}
+
+test "a found line is found again after its pane has changed width" {
+    let lines: Vec<str> = []
+    for i in 0..60 { lines.push("this is quite a long line, number ${i} of them") }
+    let t = said(4, 60, lines)
+    let k = look_for("number 20 of")
+    seek_in(mut t, 1, "a", mut k)
+    t.resize(4, 25)
+    let v = viewing(t)
+    assert copy_to_hit(mut t, mut v, k.hits[0], "number 20 of")
+    let again = look_for("number 20 of")
+    seek_in(mut t, 1, "a", mut again)
+    assert v.row == again.hits[0].row
+}
+
+test "a full-screen program's screen is searched, and forgotten when it ends" {
+    let t = said(4, 30, ["shell"])
+    t.feed("\u{1b}[?1049h\u{1b}[2Jeditor text")
+    let k = look_for("editor")
+    seek_in(mut t, 1, "a", mut k)
+    assert k.total == 1
+    t.feed("\u{1b}[?1049l")
+    let v = viewing(t)
+    assert !copy_to_hit(mut t, mut v, k.hits[0], "editor")
+}
+
+test "a match is taken out of its line" {
+    assert split_match("an ERROR here", "error") == ("an ", "ERROR", " here")
+    assert split_match("é Ünï x", "Ünï") == ("é ", "Ünï", " x")
+    assert split_match("goes on below", "belowground") == ("goes on below", "", "")
+    assert split_match("", "x") == ("", "", "")
+}
+
+test "a long start is cut from the left" {
+    assert tail_of("abcdef", 6) == "abcdef"
+    assert tail_of("abcdéf", 3) == "…éf"
+}
+
+test "a folder holds itself and what is below it" {
+    assert is_within("/a/b", "/a/b")
+    assert is_within("/a/b/c", "/a/b")
+    assert !is_within("/a/bc", "/a/b")
+    assert !is_within("/a", "/a/b")
+    assert !is_within("/a", "")
+}
+
+test "the search can be drawn at every size, and keeps its bar in sight" {
+    let k = look_for("needle")
+    for i in 0..40 {
+        k.hits.push(SeekHit {
+            pane: i / 10, name: "pane${i / 10}", text: "some text before the needle ${i} and after it, 漢字 too", row: i, col: 0, up: 1, nth: 0,
+            evicted: 0, reflow: 0, alt: false,
+        })
+    }
+    k.total = 900
+    k.chosen = 39
+    let lost: u64 = 0
+    let drawn: u64 = 0
+    for w in 1..130 {
+        for h in 1..30 {
+            let g = terminal.new_grid(w, h)
+            let hits: Vec<Hit> = []
+            draw_search(mut g, plasma_theme(), Rect { x: 0, y: 0, w, h }, k, mut hits)
+            if hits.len() > 0 && hits[hits.len() - 1].target != .Line(39) { lost += 1 }
+            if hits.len() > 0 { drawn += 1 }
+        }
+    }
+    assert lost == 0
+    assert drawn > 0
+}
+
+test "a count of any length fits in the narrowest search" {
+    let k = look_for("needle")
+    for i in 0..MOST_HITS {
+        k.hits.push(SeekHit {
+            pane: 1, name: "a", text: "needle ${i}", row: i, col: 0, up: 1, nth: 0, evicted: 0, reflow: 0, alt: false,
+        })
+    }
+    let drawn: u64 = 0
+    for total in [1000u64, 10_750, 18_446_744_073_709_551_615] {
+        k.total = total
+        for w in FOUND_COLS..60 {
+            let g = terminal.new_grid(w, FOUND_ROWS)
+            let hits: Vec<Hit> = []
+            draw_search(mut g, plasma_theme(), Rect { x: 0, y: 0, w, h: FOUND_ROWS }, k, mut hits)
+            if hits.len() > 0 { drawn += 1 }
+        }
+    }
+    assert drawn == 3 * (60 - FOUND_COLS)
+}

@@ -143,6 +143,7 @@ priv fn on_key(mut s: Server, c: u64, typed: KeyIn) needs { System, Native } {
         return
     }
     if !s.conns[c].finder.is_empty() { return on_finder(mut s, c, k) }
+    if !s.conns[c].seek.is_empty() { return on_search(mut s, c, k) }
     if !(s.conns[c].prompt is .None) { return on_prompt(mut s, c, k) }
     if s.conns[c].armed {
         if !k.types() { return }
@@ -272,6 +273,97 @@ priv fn on_finder(mut s: Server, c: u64, k: KeyIn) needs { System, Native } {
     s.conns[c].finder = [f]
     // The list may be shorter now, so what was under it has to be drawn again.
     redraw_all(mut s)
+}
+
+/// Starts looking for `text` everywhere, the pane in front first.
+priv fn seek_for(s: Server, text: str) -> Seek {
+    let left: Vec<u64> = []
+    if text.len() >= LEAST_NEEDLE {
+        let front = active_pane(s)
+        // Taken from the end.
+        for t in 0..s.tabs.len() {
+            let all = s.tabs[s.tabs.len() - 1 - t].layout.panes()
+            for p in 0..all.len() {
+                if all[all.len() - 1 - p] != front { left.push(all[all.len() - 1 - p]) }
+            }
+        }
+        left.push(front)
+    }
+    Seek { text: text.clone(), left, hits: [], total: 0, chosen: 0 }
+}
+
+priv fn on_search(mut s: Server, c: u64, k: KeyIn) needs { System, Native } {
+    if !k.types() { return }
+    if k.code == terminal.KEY_ESCAPE || k.is_ctrl('c') {
+        s.conns[c].seek.clear()
+        return redraw_all(mut s)
+    }
+    if k.code == terminal.KEY_ENTER {
+        let at = s.conns[c].seek[0].chosen
+        return go_to_line(mut s, c, at)
+    }
+    s.chrome_dirty = true
+    let last = s.conns[c].seek[0].hits.len().saturating_sub(1)
+    let at = s.conns[c].seek[0].chosen
+    if k.code == terminal.KEY_UP || k.is_ctrl('p') {
+        s.conns[c].seek[0].chosen = at.saturating_sub(1)
+    } else if k.code == terminal.KEY_DOWN || k.is_ctrl('n') {
+        s.conns[c].seek[0].chosen = std.num.min<u64>(at + 1, last)
+    } else if k.code == terminal.KEY_PAGE_UP {
+        s.conns[c].seek[0].chosen = at.saturating_sub(10)
+    } else if k.code == terminal.KEY_PAGE_DOWN {
+        s.conns[c].seek[0].chosen = std.num.min<u64>(at + 10, last)
+    } else {
+        let was = s.conns[c].seek[0].text.clone()
+        let text = if k.is_ctrl('u') {
+            ""
+        } else if k.code == terminal.KEY_BACKSPACE {
+            drop_last(was)
+        } else if (k.held() & (terminal.MOD_CTRL | terminal.MOD_ALT)) == 0 && was.len() < LONGEST_NEEDLE {
+            "${was}${char_text(k.code)}"
+        } else {
+            was.clone()
+        }
+        if text != was { s.conns[c].seek = [seek_for(s, text)] }
+    }
+}
+
+/// Closes the search and shows one of its lines in copy mode, where `n` goes on to the next.
+priv fn go_to_line(mut s: Server, c: u64, at: u64) needs { System, Native } {
+    if at >= s.conns[c].seek[0].hits.len() { return }
+    let all = std.mem.replace(mut s.conns[c].seek, [])
+    let hit = all[0].hits[at]
+    focus_pane(mut s, hit.pane)
+    redraw_all(mut s)
+    let there = false
+    if pane_index(s, hit.pane) is .Some(i) {
+        leave_copy(mut s, i)
+        enter_copy(mut s, i, false)
+        there = copy_to_hit(mut s.panes[i].term, mut s.panes[i].copy[0], hit, all[0].text)
+        if !there { leave_copy(mut s, i) }
+    }
+    if !there { s.note = "that line is gone" }
+}
+
+/// Answers once every pane has been looked at. From inside a pane it covers the panes in the same
+/// folder or below it, unless `all` is asked for.
+priv fn search_by_command(mut s: Server, c: u64, r: Request) needs { System, Native } {
+    if r.text.len() == 0 || r.text.len() > LONGEST_NEEDLE { return no(mut s, c, "search for 1 to ${LONGEST_NEEDLE} bytes of text") }
+    let left: Vec<u64> = []
+    let root = "/"
+    if r.pane != 0 && r.place != "all" {
+        let .Some(i) = pane_index(s, r.pane) else { return no(mut s, c, "there is no pane ${r.pane}") }
+        root = dir_of(s.panes[i])
+    }
+    for t in 0..s.tabs.len() {
+        let all = s.tabs[s.tabs.len() - 1 - t].layout.panes()
+        for p in 0..all.len() {
+            let id = all[all.len() - 1 - p]
+            let .Some(i) = pane_index(s, id) else { continue }
+            if root == "/" || id == r.pane || is_within(dir_of(s.panes[i]), root) { left.push(id) }
+        }
+    }
+    s.conns[c].seek = [Seek { text: r.text.clone(), left, hits: [], total: 0, chosen: 0 }]
 }
 
 priv fn on_prompt(mut s: Server, c: u64, k: KeyIn) needs { System, Native } {
@@ -414,6 +506,13 @@ pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
                 s.conns[c].finder = [Finder { chosen: pane, text: "", typing: false, only: .None }]
             }
         }
+        .Search => {
+            if s.areas.panes.w < FOUND_COLS || s.areas.panes.h < FOUND_ROWS {
+                s.note = "no room to show the search here"
+            } else {
+                s.conns[c].seek = [seek_for(s, "")]
+            }
+        }
         .NextTheme => {
             let name = theme_after(s.theme_name)
             let _ = use_theme(mut s, name)
@@ -475,6 +574,13 @@ priv fn on_paste(mut s: Server, c: u64, text: str) needs { System, Native } {
         s.conns[c].finder = f
         return redraw_all(mut s)
     }
+    if !s.conns[c].seek.is_empty() {
+        let was = s.conns[c].seek[0].text.clone()
+        let more = plain_label(text, 100)
+        if was.len() + more.len() <= LONGEST_NEEDLE { s.conns[c].seek = [seek_for(s, "${was}${more}")] }
+        s.chrome_dirty = true
+        return
+    }
     if s.conns[c].help || !(s.conns[c].prompt is .None) { return }
     if pane_index(s, active_pane(s)) is .Some(i) { paste_into(mut s, i, text) }
 }
@@ -516,6 +622,19 @@ priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Native } {
         close_finder(mut s, c)
         if pane != 0 { focus_pane(mut s, pane) }
         return
+    }
+    if !s.conns[c].seek.is_empty() {
+        let last = s.conns[c].seek[0].hits.len().saturating_sub(1)
+        let at = s.conns[c].seek[0].chosen
+        if m.kind == terminal.MOUSE_SCROLL_UP { s.conns[c].seek[0].chosen = at.saturating_sub(1) }
+        if m.kind == terminal.MOUSE_SCROLL_DOWN { s.conns[c].seek[0].chosen = std.num.min<u64>(at + 1, last) }
+        s.chrome_dirty = true
+        if m.kind != terminal.MOUSE_PRESS { return }
+        for h in s.conns[c].view[0].hits {
+            if h.rect.contains(x, y) && h.target is .Line(n) { return go_to_line(mut s, c, n) }
+        }
+        s.conns[c].seek.clear()
+        return redraw_all(mut s)
     }
     // A drag that has begun keeps going wherever the pointer is.
     match s.conns[c].drag {
@@ -567,7 +686,7 @@ priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Native } {
                 .Tab(t) => to_tab(mut s, t),
                 .Pane(p) => focus_pane(mut s, p),
                 .Blocked => act(mut s, c, .NextBlocked),
-                .Found(_) => (),
+                .Found(_) | .Line(_) => (),
             }
         }
         if held { return }
@@ -678,8 +797,6 @@ priv fn drag_select(mut s: Server, c: u64, m: MouseIn, pane: u64, moved: bool) n
         return
     }
     if m.kind != terminal.MOUSE_DRAG { return }
-    let x = std.num.clamp<u64>(m.col.to_u64(), r.x, r.x + r.w - 1) - r.x
-    let y = m.row.to_u64()
     if !moved {
         enter_copy(mut s, i, true)
         let (px, py) = s.press_at
@@ -689,17 +806,9 @@ priv fn drag_select(mut s: Server, c: u64, m: MouseIn, pane: u64, moved: bool) n
         s.conns[c].drag = .Select { pane, moved: true }
     }
     if s.panes[i].copy.is_empty() { return }
-    // Past the edge of the pane, the text scrolls under the pointer.
-    if y < r.y || y == 0 {
-        scroll_copy(mut s, i, -1)
-        s.panes[i].copy[0].row = s.panes[i].copy[0].top
-    } else if y >= r.y + r.h {
-        scroll_copy(mut s, i, 1)
-        s.panes[i].copy[0].row = s.panes[i].copy[0].top + r.h - 1
-    } else {
-        s.panes[i].copy[0].row = s.panes[i].copy[0].top + (y - r.y)
-    }
-    s.panes[i].copy[0].col = x
+    let history = s.panes[i].term.scrollback_len()
+    let rows = s.panes[i].rows
+    copy_drag(mut s.panes[i].copy[0], r, m.col.to_u64(), m.row.to_u64(), history, rows)
     sync_copy(mut s, i)
     s.panes[i].full = true
 }
@@ -758,6 +867,7 @@ priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
         redraw_all(mut s)
         return yes(mut s, c, 0)
     }
+    if r.cmd == "search" { return search_by_command(mut s, c, r) }
     if r.cmd == "new" { return new_by_command(mut s, c, r) }
     let id = if r.pane == 0 { active_pane(s) } else { r.pane }
     let found = pane_index(s, id)

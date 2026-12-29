@@ -1,7 +1,7 @@
 Package {
     name: "plasmux"
-    version: "0.1.0"
-    toolchain: "0.0.25"
+    version: "0.2.0"
+    toolchain: "0.0.26"
     entry: "plasmux.main"
     deps: [
         // The terminal emulator behind every pane.

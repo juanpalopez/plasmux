@@ -219,6 +219,21 @@ def main():
     check("a click moves the focus", t.until(lambda: active()["id"] == right), panes())
     t.send(PREFIX + b";")
     check("goes back to the last pane", t.until(lambda: active()["id"] == 1), panes())
+    # A window too short for the lower half of a split leaves that pane no rows.
+    server = server_pid()
+    upper = run("new", "--tab", "--", "sleep", "60")[1].strip()
+    run("focus", upper)
+    lower = run("new", "--down", "--", "sleep", "60")[1].strip()
+    t.send(b"\x1b[<0;60;20M")
+    t.size(120, 3)
+    t.send(b"", 0.5)
+    t.send(b"\x1b[<32;60;3M\x1b[<0;60;3m")
+    t.size(120, 30)
+    t.send(b"", 0.5)
+    check("selecting in a pane with no room is harmless", server_pid() == server, log())
+    run("kill", lower)
+    run("kill", upper)
+    run("focus", "1")
     run("new", "--down", "--", "sleep", "60")
     t.send(PREFIX + b"\x1b[B")
     t.until(lambda: active()["id"] not in (1, right))
@@ -242,6 +257,34 @@ def main():
     t.send(b"/needle")
     t.send(b"\r")
     check("goes to the pane it found", t.until(lambda: active()["id"] == right), panes())
+    # A line in the history of a pane in another tab, found from this one.
+    far = run("new", "--tab", "--name", "far", "--cwd", "/usr", "--", "sh", "-c", "echo hay''stack; seq 1 300; sleep 60")[1].strip()
+    run("wait", far, "--text", "300", "--timeout", "5")
+    run("focus", "1")
+    t.seen = b""
+    t.send(PREFIX + b"f")
+    check("opens the search", b"Search all panes" in t.seen, t.seen[-800:])
+    t.send(b"HAYstack", 0.5)
+    check("lists the line it found", b"1 line" in t.seen, t.seen[-1500:])
+    t.seen = b""
+    t.send(b"\r", 0.5)
+    check("goes to it", active()["id"] == int(far) and b"haystack" in t.seen, (panes(), t.seen[-800:]))
+    t.send(b"q")
+    code, out, err = run("search", "haystack", "--json")
+    found = json.loads(out)
+    check("searches by command", code == 0 and [h["pane"] for h in found["hits"]] == [int(far)] and found["total"] == 1, out)
+    check("says how far back a line is", "haystack" in run("read", far, "--lines", str(found["hits"][0]["lines"]))[1], out)
+    here = {"PLASMUX_PANE": str(right), "PLASMUX_SESSION": "main"}
+    check("from a pane it stays in its folder", json.loads(run("search", "haystack", "--json", env=here)[1])["total"] == 0)
+    check("unless asked for all", json.loads(run("search", "haystack", "--all", "--json", env=here)[1])["total"] == 1)
+    check("nothing found is no failure", run("search", "no such text")[:2] == (0, ""))
+    # A shell that goes elsewhere counts as there.
+    away = run("new", "--tab", "--cwd", "/usr", "--", "sh", "-c", "cd /; echo wan''derer; exec sleep 60")[1].strip()
+    run("wait", away, "--text", "wanderer", "--timeout", "5")
+    inside = {"PLASMUX_PANE": far, "PLASMUX_SESSION": "main"}
+    check("a pane that left the folder is left out", json.loads(run("search", "wanderer", "--json", env=inside)[1])["total"] == 0)
+    run("kill", away)
+    run("kill", far)
     run("focus", "1")
     t.seen = b""
     code = run("theme", "icefish")[0]
