@@ -15,6 +15,7 @@ blood lint
 mkdir -p out && blood build -o out/plasmux --release --opt z
 ./out/plasmux --version
 python3 e2e/drive.py out/plasmux  # drives the built program in a real terminal
+python3 e2e/remote.py out/plasmux # plasmux ssh against a real sshd, over a link it cuts
 python3 e2e/fuzz.py out/plasmux   # throws nonsense at it for 30 seconds
 ```
 
@@ -50,7 +51,7 @@ cd tools/homepage && npm ci && npx playwright install chromium && node check.mjs
 - Each pane gets a limited read per turn, and typed input goes first, so a noisy pane cannot delay another.
 - Hidden panes are parsed but never drawn. Send clients only the rows that changed.
 - Treat everything from a shell, a socket or a saved file as untrusted. Bad input must never stop the server, because a crash loses history and exit codes. The holder must never stop at all: keep it small, and never parse there what a pane printed.
-- Remote access runs over the user's own `ssh`. Do not use Blood's TLS or cryptography for it; they are unaudited.
+- Remote access runs over the user's own `ssh`: `far.blood` starts it here and relays bytes there, and `remote.blood` decides what the far side may do. It may only draw, ring, report its state and offer clipboard text. Never act on anything else it sends. Do not use Blood's TLS or cryptography for it; they are unaudited.
 - Agent states come from explicit signals first. When unsure, show `unknown`; do not guess.
 
 ## Blood

@@ -1,6 +1,6 @@
 # Using plasmux
 
-[Quick start](#quick-start) · [Keys](#keys) · [Mouse](#mouse) · [Copy mode](#copy-mode) · [Search](#search-every-pane) · [Agents](#agents) · [Commands](#commands) · [Settings](#settings) · [Known limits](#known-limits)
+[Quick start](#quick-start) · [Keys](#keys) · [Mouse](#mouse) · [Copy mode](#copy-mode) · [Search](#search-every-pane) · [Agents](#agents) · [Other machines](#other-machines) · [Commands](#commands) · [Settings](#settings) · [Known limits](#known-limits)
 
 ## Quick start
 
@@ -114,6 +114,26 @@ mkdir -p ~/.claude/skills/plasmux
 plasmux skill > ~/.claude/skills/plasmux/SKILL.md
 ```
 
+## Other machines
+
+`plasmux ssh HOST` opens a session on another machine, or rejoins it. HOST is any name that plain `ssh` takes, so your keys, jump hosts and `~/.ssh/config` work as they do now. Install plasmux on that machine too. If it is missing or too old there, plasmux tells you the command and leaves the rest to you.
+
+`ctrl-b` and then `d` leaves, and everything there keeps running. `plasmux -s work ssh HOST` opens a second session there.
+
+**When the link drops**, plasmux says so across the top of the screen and connects again by itself, waiting longer each time, up to half a minute. Keys go nowhere until it is back. `ctrl-c` leaves. It gives up when `ssh` would have to ask you something, because repeated wrong logins can lock you out: run the command again yourself.
+
+**In a pane**, a far session tells the sidebar here how its agents are doing: the one that needs you most. Press `ctrl-b` twice to send the prefix to the session inside.
+
+**What the other machine can do here.** plasmux opens no network port and adds no encryption of its own: everything goes through your `ssh`. What comes back is treated as untrusted. The other machine can
+
+- draw in this window, and ring or play the sound of an agent, once a second at most
+- put text on your clipboard. plasmux says so each time, and `plasmux ssh --no-clipboard HOST` turns it off
+- say what its agents are doing
+
+It cannot run commands here, read your clipboard, type, or change your terminal's title. Your folder's name is not sent.
+
+**SSH agent.** plasmux never turns on agent forwarding. If your own `ssh` settings do, new panes there use it, and still can after a reconnect. Anyone with your account on that machine can use a forwarded agent while you are connected, with or without plasmux.
+
 ## Commands
 
 Commands work from any terminal. Inside a session they are about that session, elsewhere about `main` or the one named with `-s`. `plasmux list` shows the number of each pane, and `.` means the pane the command runs in.
@@ -123,6 +143,7 @@ Commands work from any terminal. Inside a session they are about that session, e
 | `list` | shows every pane, its state and its folder |
 | `new [-- COMMAND ...]` | opens a tab and prints the pane's number. `--right` or `--down` splits instead, `--cwd DIR` and `--name NAME` set the folder and the name |
 | `read PANE` | prints its screen; `--lines N` prints the last N lines, history included |
+| `ssh HOST` | opens or rejoins a session on [another machine](#other-machines) |
 | `search TEXT` | finds lines in every open pane, history included. Inside a pane it covers only panes in the same folder or below it, so that an agent does not come across the output of your other projects. `--all` covers the rest. This guards against accidents: any program that runs as you can still `read` any pane |
 | `send PANE TEXT` | types text; `--enter` presses enter after it |
 | `wait PANE` | returns when the agent is blocked, done or failed. `--state idle,done` waits for other states, `--text TEXT` for text on the screen, `--exit` for the program to end. `--timeout SECONDS` sets a limit |
@@ -192,7 +213,7 @@ x none
 - After a crash each pane keeps only its last 200 lines of history, and a program that ends later reports exit code 255.
 - A program downloaded with a browser is not signed for macOS, which may refuse to open it. The install command avoids this.
 - It runs on Linux (x86-64 and arm64) and on macOS 15 or later with Apple silicon. Not on Windows or on Intel Macs.
-- There are no remote sessions. Run plasmux on the other machine, inside `ssh`.
+- A link to another machine that goes silent is noticed after about 20 seconds. If `ssh` needs a password, plasmux cannot reconnect by itself, and says so. If your `ssh` settings share one connection between commands (`ControlMaster`), set `ServerAliveInterval 5` there too, or a silent link goes unnoticed.
 - If two terminals show one session, both show the same tab, at the size of the one used last.
 - Images in the terminal are not shown.
 - In OpenCode 2, a preview, states do not work, because its plugins cannot tell which pane they are in.

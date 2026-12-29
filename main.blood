@@ -31,6 +31,8 @@ priv fn run() -> u8 needs { Screen } fails { std.sys.IoError } {
         .Wrong(why) => trouble(why, 2, json)?
         .Attach => attach_here(line.session, here),
         .Serve { again } => run_server(line.session, again)?,
+        .Ssh { host, clip } => attach_far(line.session, host, clip, std.sys.Env.var("PLASMUX_PANE") is .Some(_)),
+        .Relay { again } => run_relay(line.session, again),
         .Hold => run_holder(line.session)?,
         .List => run_request(line.session, Request { cmd: "list" }, 0, json)?,
         .Send(r) => run_request(line.session, r, 0, json)?,

@@ -61,6 +61,21 @@ test "search takes text and may cover every folder" {
     assert line(["search"]) is .Wrong(_)
 }
 
+test "ssh takes one machine, and nothing that ssh could take for an option" {
+    assert line(["ssh", "build"]) is .Ssh { host: "build", clip: true }
+    assert line(["ssh", "--no-clipboard", "me@build"]) is .Ssh { host: "me@build", clip: false }
+    assert line(["ssh"]) is .Wrong(_)
+    assert line(["ssh", "-oProxyCommand=x"]) is .Wrong(_)
+    assert line(["ssh", "a", "b"]) is .Wrong(_)
+}
+
+test "a session on another machine is main unless named" {
+    let here = Inside { session: "work", pane: 3, cwd: "/" }
+    assert parse(["ssh", "build"], here).session == "main"
+    assert parse(["-s", "work", "ssh", "build"], here).session == "work"
+    assert parse(["list"], here).session == "work"
+}
+
 test "send joins its words" {
     let r = sent(["send", "3", "run", "it", "--enter"])
     assert r.pane == 3

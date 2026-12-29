@@ -27,6 +27,8 @@ pub const K_BYE: u8 = 67
 pub const K_CLIP: u8 = 68
 /// An agent wants to be heard: one byte, 1 when it waits for a person or failed, 0 when it is done.
 pub const K_ALERT: u8 = 69
+/// How the whole session is doing: the state's urgency, then a few words. Older clients pass over it.
+pub const K_STATE: u8 = 70
 
 /// What the client's terminal can draw, so that the server writes only what it understands.
 @derive(Copy, Eq, Show)

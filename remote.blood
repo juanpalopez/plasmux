@@ -1,0 +1,223 @@
+/// What a session on another machine needs decided: how `ssh` is called, what the far side may say,
+/// and what to tell a person when the link is down. No I/O.
+namespace plasmux
+
+/// The first thing a relay prints. A login script may have printed something before it.
+priv const HELLO: str = "plasmux-relay "
+/// What ends the sequences that move, colour, clear, repeat and scroll.
+priv const DRAWS: str = "@ABCDEFGHJKLMPSTXZabdefmr"
+/// How much a login script may print before it.
+priv const MOST_BEFORE_HELLO: u64 = 65_536
+/// The relay's exit code when there is no session to go back to.
+pub const RELAY_NONE: u8 = 3
+priv const NOT_FOUND: u8 = 127
+priv const NOT_UNDERSTOOD: u8 = 2
+priv const SSH_FAILED: u8 = 255
+priv const INSTALL: str = "curl -fsSL https://juanpalopez.github.io/plasmux/install.sh | sh"
+
+/// Whether a word can only be the name of a machine, and never an option for `ssh`.
+pub fn is_host(word: str) -> bool {
+    if word.len() == 0 || word.len() > 255 || word.byte(0) == '-' { return false }
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if c <= ' ' || c == 127 || c == '\'' || c == '"' || c == '\\' || c == '`' || c == '$' || c == ';' || c == '|' || c == '&' || c == '<' || c == '>' || c == '(' || c == ')' {
+            return false
+        }
+    }
+    true
+}
+
+/// How to call `ssh`. `again` when a session comes back by itself: it can then ask for nothing,
+/// because the person sees the session's screen. Everything else is up to their own settings.
+pub fn ssh_words(host: str, session: str, again: bool) -> Vec<str> {
+    let words: Vec<str> = [
+        "-T",
+        // Notices a link that has gone silent within 15 seconds.
+        "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-o", "RemoteCommand=none",
+    ]
+    if again {
+        for w in ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"] { words.push(w.clone()) }
+    }
+    words.push("--")
+    words.push(host.clone())
+    // A command given to ssh often runs without the folder that the installer uses.
+    let more = if again { " --again" } else { "" }
+    words.push("sh -c 'PATH=\"$$PATH:$$HOME/.local/bin\"; export PATH; command -v plasmux >/dev/null 2>&1 || exit ${NOT_FOUND}; exec plasmux -s ${session} relay${more}'")
+    words
+}
+
+pub fn hello_line() -> str { "${HELLO}${PROTOCOL} ${VERSION}\n" }
+
+@derive(Eq, Show)
+pub enum Hello {
+    /// Not there yet.
+    Wait
+    /// Something else is talking.
+    Strange
+    Here { protocol: u32, version: str }
+}
+
+/// Looks for the relay's first line in what has come so far.
+pub fn hear_hello(rx: [u8]) -> Hello {
+    let from: u64 = 0
+    for i in 0..rx.len() {
+        if rx[i] != '\n' { continue }
+        // Text that is not UTF-8 cannot be it.
+        let line = std.bytes.to_str(rx[from..i]) ?? ""
+        from = i + 1
+        // A prompt or a colour code may stand before it on the same line.
+        let .Some(at) = find(line, HELLO) else { continue }
+        let rest = line[at + HELLO.len()..line.len()].clone()
+        let .Some(gap) = find(rest, " ") else { return .Strange }
+        let n = parse_id(rest[0..gap].clone()) ?? 0
+        if n == 0 || n > 65_535 { return .Strange }
+        return .Here { protocol: n.to_u32(), version: plain_label(rest[gap + 1..rest.len()].clone(), 20) }
+    }
+    if rx.len() > MOST_BEFORE_HELLO { .Strange } else { .Wait }
+}
+
+priv fn find(text: str, what: str) -> Option<u64> {
+    if text.len() < what.len() { return .None }
+    for at in 0..text.len() - what.len() + 1 {
+        let same = for i in 0..what.len() {
+            if text.byte(at + i) != what.byte(i) { break false }
+        } else { true }
+        if same { return .Some(at) }
+    }
+    .None
+}
+
+/// Why there is no link, and whether trying again could help.
+@derive(Eq, Show)
+pub struct NoLink {
+    pub why: str
+    pub again: bool
+}
+
+/// `code` is how `ssh` ended, `said` what it printed.
+pub fn why_no_link(host: str, code: u8, said: str) -> NoLink {
+    let last = last_line(said)
+    if code == NOT_FOUND {
+        return NoLink { why: "plasmux is not installed on ${host}. To install it there:\n  ssh ${host} '${INSTALL}'", again: false }
+    }
+    if code == NOT_UNDERSTOOD {
+        return NoLink { why: "plasmux on ${host} is too old for this. To update it:\n  ssh ${host} '${INSTALL}'", again: false }
+    }
+    if code == RELAY_NONE { return NoLink { why: "the session on ${host} has ended", again: false } }
+    if code != SSH_FAILED {
+        return NoLink { why: if last.len() > 0 { "${host}: ${last}" } else { "plasmux on ${host} stopped (exit code ${code})" }, again: false }
+    }
+    // Asking again and again can lock a person out, and a changed key is for them to judge.
+    let refused = find(said, "Permission denied") is .Some(_) || find(said, "Host key verification failed") is .Some(_)
+    NoLink { why: if last.len() > 0 { last } else { "ssh could not reach ${host}" }, again: !refused }
+}
+
+/// What to say when the two sides speak differently. Nothing is upgraded by itself.
+pub fn other_protocol(host: str, protocol: u32, version: str) -> str {
+    let older = if protocol < PROTOCOL { "the one on ${host}" } else { "this one" }
+    "plasmux ${version} on ${host} and ${VERSION} here do not understand each other; update ${older}"
+}
+
+priv fn last_line(text: str) -> str {
+    let out = ""
+    for line in text.split("\n") {
+        let clean = plain_label(line, 200)
+        if clean.len() > 0 { out = clean }
+    }
+    out
+}
+
+/// How long to wait before attempt `n`, counted from 0.
+pub fn pause_ns(n: u64) -> u64 { std.num.min<u64>(1_000_000_000 << std.num.min<u64>(n, 5), 30_000_000_000) }
+
+/// What a far server may do to this terminal: write text, move the cursor, set colours, scroll, mark
+/// links and ring the bell, which is all that drawing takes. Everything else is left out, above all
+/// setting the clipboard, the window's title and a state in the sidebar, which only this side does.
+/// A frame holds whole sequences, so one that does not end within it is left out too.
+pub fn tame(b: [u8], mut out: std.bytes.Bytes) {
+    // Bytes that are no text could still mean something to a terminal.
+    if !std.bytes.is_valid_utf8(b) { return }
+    let i: u64 = 0
+    while i < b.len() {
+        let c = b[i]
+        if c == 0x1b {
+            let end = sequence_end(b, i)
+            if end == 0 { return }
+            if is_tame(b[i..end]) { out.push_bytes(b[i..end]) }
+            i = end
+            continue
+        }
+        // Some terminals take these two bytes for the start of a sequence as well.
+        if c == 0xc2 && i + 1 < b.len() && b[i + 1] >= 0x80 && b[i + 1] < 0xa0 {
+            i += 2
+            continue
+        }
+        if (c >= ' ' && c != 0x7f) || (c >= 7 && c <= 10) || c == 13 { out.push_byte(c) }
+        i += 1
+    }
+}
+
+/// Where the sequence that starts at `at` ends, or 0 when it does not.
+priv fn sequence_end(b: [u8], at: u64) -> u64 {
+    if at + 1 >= b.len() { return 0 }
+    let c = b[at + 1]
+    if c == '[' {
+        for i in at + 2..b.len() {
+            if b[i] >= 0x40 && b[i] <= 0x7e { return i + 1 }
+            // Anything else inside would be acted on by a terminal, and hides from a reader.
+            if b[i] < 0x20 || b[i] > 0x7e { return i }
+        }
+        return 0
+    }
+    if c == ']' || c == 'P' || c == '_' || c == '^' || c == 'X' {
+        for i in at + 2..b.len() {
+            if b[i] == 7 && c == ']' { return i + 1 }
+            if b[i] == 0x1b { return if i + 1 < b.len() && b[i + 1] == '\\' { i + 2 } else { i } }
+        }
+        return 0
+    }
+    // Two bytes, or three when the second only opens it.
+    if c >= 0x20 && c <= 0x2f { return if at + 2 < b.len() { at + 3 } else { 0 } }
+    if c == 0x1b { at + 1 } else { at + 2 }
+}
+
+priv fn is_tame(s: [u8]) -> bool {
+    if s.len() < 3 { return s.len() == 2 && (s[1] == '7' || s[1] == '8') }
+    let last = s[s.len() - 1]
+    if s[1] == '[' {
+        let body = std.bytes.to_str(s[2..s.len() - 1]) ?? "?"
+        if last == 'h' || last == 'l' { return body == "?25" || body == "?2026" || body == "?7" }
+        if last == 'q' { return body.len() == 2 && body.byte(0) >= '0' && body.byte(0) <= '9' && body.byte(1) == ' ' }
+        for i in 0..body.len() {
+            let c = body.byte(i)
+            if !((c >= '0' && c <= '9') || c == ';' || c == ':') { return false }
+        }
+        for i in 0..DRAWS.len() { if DRAWS.byte(i) == last { return true } }
+        return false
+    }
+    if s[1] != ']' || s.len() < 5 || s[2] != '8' || s[3] != ';' { return false }
+    if last != 7 && last != '\\' { return false }
+    // Only plain text inside a link.
+    let end = if last == 7 { s.len() - 1 } else { s.len() - 2 }
+    for i in 4..end {
+        if s[i] < 0x20 || s[i] == 0x7f { return false }
+        if s[i] == 0xc2 && i + 1 < end && s[i + 1] < 0xa0 { return false }
+    }
+    true
+}
+
+/// The state of a whole session, for the sidebar of a session around it: one byte and a few words.
+pub fn state_body(state: AgentState, message: str) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(1 + message.len())
+    out.push_byte(state.urgency().to_u8())
+    out.push_str(message)
+    out
+}
+
+pub fn get_state(b: [u8]) -> Option<(AgentState, str)> {
+    if b.len() == 0 { return .None }
+    for s in [AgentState.Unknown, .Idle, .Working, .Done, .Failed, .Blocked] {
+        if s.urgency() == b[0].to_u64() { return .Some((s, plain_label(std.bytes.to_str(b[1..b.len()]) ?? "", 120))) }
+    }
+    .None
+}

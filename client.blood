@@ -20,7 +20,7 @@ priv const LOSSES: u64 = 4
 priv const LOSSES_NS: u64 = 60_000_000_000
 priv const TIMED_OUT: u8 = 124
 
-priv fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("plasmux: ${text}") }
+pub fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("plasmux: ${text}") }
 
 /// Says what went wrong, and returns the exit code for it.
 pub fn trouble(why: str, code: u8, json: bool) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
@@ -96,7 +96,7 @@ pub fn start_role(session: str, role: Vec<str>) needs { System } fails { std.sys
 }
 
 /// Connects, starting the server first when there is none.
-priv fn dial_or_start(session: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError, Refused } {
+pub fn dial_or_start(session: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError, Refused } {
     let path = socket_path(session)?
     let first: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
     if move first is .Some(fd) { return fd }
@@ -111,7 +111,7 @@ priv fn dial_or_start(session: str) -> std.os.Fd from {} needs { System } fails 
 
 /// Connects to a session that is running. Its programs may be waiting for a new server, which is
 /// then started.
-priv fn dial_running(session: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError, Refused } {
+pub fn dial_running(session: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError, Refused } {
     let path = socket_path(session)?
     let first: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
     if move first is .Some(fd) { return fd }
@@ -160,27 +160,37 @@ priv fn pass_on(ev: terminal.Event, input: [u8], mut out: std.bytes.Bytes) {
 }
 
 /// What the terminal has said about itself. It is asked only once, so this outlives a server.
-priv struct Heard {
-    caps: terminal.Caps
-    modes: terminal.Modes
-    stream: terminal.InputStream
+pub struct Heard {
+    pub caps: terminal.Caps
+    pub modes: terminal.Modes
+    pub stream: terminal.InputStream
+}
+
+pub fn fresh_heard() -> Heard needs { std.sys.Env } {
+    Heard {
+        caps: terminal.caps_from_env(),
+        // Pixel positions are of no use to panes, and text keys are easier to pass on as text.
+        modes: terminal.Modes { kitty: 7 },
+        stream: terminal.input_stream(),
+    }
 }
 
 /// Runs the terminal until the server says goodbye. Returns its last words, or nothing when the
-/// terminal itself went away.
-priv fn run_screen(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, cwd: str) -> str needs { Screen } {
+/// terminal itself went away. `far` holds one entry when the session is on another machine.
+pub fn run_screen(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, cwd: str, mut far: Vec<Far>) -> str needs { Screen } {
     let wake = terminal.WakeChannel.open()
-    let words = screen_loop(fd, mut h, mut heard, wake, cwd)
+    let words = screen_loop(fd, mut h, mut heard, wake, cwd, mut far)
     wake.close()
     words
 }
 
-priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, wake: terminal.WakeChannel, cwd: str) -> str needs { Screen } {
+priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, wake: terminal.WakeChannel, cwd: str, mut far: Vec<Far>) -> str needs { Screen } {
     let look = look_of(heard.caps)
     let input = std.bytes.Bytes.with_capacity(4096)
     let chunk = std.Vec.filled<u8>(65536, 0)
     let rx = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
+    let tamed = std.bytes.Bytes.new()
     let raw = fd.borrow().raw_fd()
     let ws = h.size()
     put_frame(mut out, K_ATTACH, attach_body(Attach {
@@ -195,21 +205,48 @@ priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, wake:
             out.clear()
         }
         let deadline = heard.stream.wait_deadline(0)
+        if !far.is_empty() && far[0].notice_until != 0 { deadline = soonest(deadline, far[0].notice_until) }
         let ns: i64 = if deadline == 0 { -1 } else { deadline.saturating_sub(std.perf.now_ns()).to_i64() }
         let bits = wake.wait_host(mut h, raw, ns)
         if bits < 0 { return "" }
+        if !far.is_empty() {
+            hush(far[0])
+            if far[0].notice_until != 0 && std.perf.now_ns() >= far[0].notice_until {
+                far[0].notice_until = 0
+                // The session then draws everything again, and so what the notice covered.
+                let body = std.bytes.Bytes.new()
+                put_look(mut body, look)
+                put_frame(mut out, K_LOOK, body.view_of())
+            }
+        }
         if (bits & terminal.WAIT_EXTRA) != 0 {
             let n: u64 = try { std.sys.Net.recv(fd, mut rx)? } catch { std.sys.IoError { .. } => 0 }
             let at: u64 = 0
             loop {
                 let .Whole(f) = scan_frame(rx, at) else { break }
-                if f.kind == K_OUTPUT && !h.write(rx.view_range(f.from, f.to)) { return "" }
-                if f.kind == K_CLIP { set_clipboard(mut h, std.bytes.to_str(rx.view_range(f.from, f.to)) ?? "") }
-                if f.kind == K_ALERT { sound_alert(mut h, f.to > f.from && rx.byte(f.from) == 1) }
+                if f.kind == K_OUTPUT {
+                    let whole = if far.is_empty() {
+                        h.write(rx.view_range(f.from, f.to))
+                    } else {
+                        tamed.clear()
+                        tame(rx.view_range(f.from, f.to), mut tamed)
+                        h.write(tamed.view_of())
+                    }
+                    if !whole { return "" }
+                }
+                if f.kind == K_CLIP {
+                    let text = std.bytes.to_str(rx.view_range(f.from, f.to)) ?? ""
+                    if far.is_empty() { set_clipboard(mut h, text) } else { far_clip(mut h, mut far[0], text) }
+                }
+                if f.kind == K_STATE && !far.is_empty() && get_state(rx.view_range(f.from, f.to)) is .Some(st) {
+                    far_state(mut h, far[0], st.0, st.1)
+                }
+                if f.kind == K_ALERT && (far.is_empty() || may_sound(mut far[0])) { sound_alert(mut h, f.to > f.from && rx.byte(f.from) == 1) }
                 if f.kind == K_BYE { return std.bytes.to_str(rx.view_range(f.from, f.to)) ?? "ended" }
                 at = f.to
             }
             rx.consume(at)
+            if scan_frame(rx, 0) is .Bad { return "the session sent something that makes no sense" }
             if n == 0 { return "lost" }
         }
         if (bits & terminal.WAIT_RESIZE) != 0 {
@@ -253,7 +290,7 @@ priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, wake:
 
 /// Puts text on this person's clipboard. Every terminal is asked with OSC 52, which also works over
 /// SSH; Apple's Terminal does not know it, so a Mac is asked directly as well.
-priv fn set_clipboard(mut h: terminal.Host, text: str) needs { Screen } {
+pub fn set_clipboard(mut h: terminal.Host, text: str) needs { Screen } {
     if text.len() == 0 { return }
     let _ = h.write(terminal.clip_seq(text))
     if !(std.os.target() is .MacOs) || std.sys.Env.var("SSH_CONNECTION") is .Some(_) { return }
@@ -331,13 +368,9 @@ pub fn attach_here(session: str, here: Inside) -> u8 needs { Screen } {
         say("this terminal cannot be used")
         return 1
     }
-    let heard = Heard {
-        caps: terminal.caps_from_env(),
-        // Pixel positions are of no use to panes, and text keys are easier to pass on as text.
-        modes: terminal.Modes { kitty: 7 },
-        stream: terminal.input_stream(),
-    }
-    let words = run_screen(fd, mut h, mut heard, here.cwd)
+    let heard = fresh_heard()
+    let near: Vec<Far> = []
+    let words = run_screen(fd, mut h, mut heard, here.cwd, mut near)
     std.sys.Net.close_quiet(move fd)
     let losses: Vec<u64> = []
     while words == "lost" {
@@ -352,7 +385,7 @@ pub fn attach_here(session: str, here: Inside) -> u8 needs { Screen } {
             .Some(next) => {
                 // The new server draws on an empty screen.
                 let _ = h.write("\x1b[0m\x1b[2J")
-                words = run_screen(next, mut h, mut heard, here.cwd)
+                words = run_screen(next, mut h, mut heard, here.cwd, mut near)
                 std.sys.Net.close_quiet(move next)
             }
         }

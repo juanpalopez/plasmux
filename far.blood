@@ -1,0 +1,471 @@
+/// A session on another machine, over the person's own `ssh`. This side runs `ssh` and draws; the
+/// far side runs `plasmux relay`, which only carries bytes between `ssh` and the session's socket.
+namespace plasmux
+
+priv const SOUND_NS: u64 = 1_000_000_000
+priv const NOTICE_NS: u64 = 3_000_000_000
+/// How much of what `ssh` prints is kept, to say why it failed.
+priv const MOST_SAID: u64 = 16_384
+priv const RELAY_BUFFER: u64 = 262_144
+/// How long `ssh` gets to end by itself.
+priv const LAST_NS: u64 = 300_000_000
+
+/// What this side needs to know while it shows a far session.
+pub struct Far {
+    pub host: str
+    /// Whether the far side may set the clipboard here.
+    pub clip: bool
+    /// Whether this runs in a pane, whose session then hears how the far one is doing.
+    pub nested: bool
+    /// When to take the notice off the screen, or 0.
+    pub notice_until: u64
+    /// When the far side last made a sound here.
+    pub sound_at: u64
+    /// Where `ssh` prints what it has to say.
+    pub errors: i32
+}
+
+/// A running `ssh`.
+struct SshLink {
+    sock: std.os.Fd
+    child: std.sys.IoChild
+}
+
+/// Reads what is there without waiting.
+priv fn sip(raw: i32, mut into: std.bytes.Bytes) -> u64 needs { System } {
+    if raw < 0 { return 0 }
+    let f = std.os.from_raw(raw)
+    let n: u64 = try { std.sys.Net.recv(f, mut into)? } catch { std.sys.IoError { .. } => 0 }
+    let _ = std.os.into_raw(move f)
+    n
+}
+
+/// Throws away what `ssh` prints once the session's screen is up.
+pub fn hush(far: Far) needs { System } {
+    let b = std.bytes.Bytes.new()
+    while sip(far.errors, mut b) > 0 { b.clear() }
+}
+
+/// Starts `ssh` with its input and output on one socket and its messages on another. The
+/// second never makes it wait: what does not fit is lost.
+priv fn start_ssh(mut far: Far, session: str, again: bool) -> SshLink needs { System, Posix } fails { std.sys.IoError } {
+    let (mine, its) = std.sys.Unix.pair()?
+    let pair: Result<(std.os.Fd, std.os.Fd), std.sys.IoError> = try std.sys.Unix.pair_nonblocking()
+    match move pair {
+        .Err(e) => {
+            std.sys.Net.close_quiet(move mine)
+            std.sys.Net.close_quiet(move its)
+            fail e
+        }
+        .Ok((hear, say)) => {
+            let cmd = std.sys.command("ssh")
+            cmd.args = ssh_words(far.host, session, again)
+            let started = with_stdio(its.borrow().raw_fd(), say.borrow().raw_fd(), cmd)
+            std.sys.Net.close_quiet(move its)
+            std.sys.Net.close_quiet(move say)
+            match move started {
+                .Ok(child) => {
+                    far.errors = std.os.into_raw(move hear)
+                    SshLink { sock: move mine, child: move child }
+                }
+                .Err(e) => {
+                    std.sys.Net.close_quiet(move mine)
+                    std.sys.Net.close_quiet(move hear)
+                    fail e
+                }
+            }
+        }
+    }
+}
+
+/// Blood starts a program on pipes or on this program's own streams, but `ssh` needs a socket, so
+/// that waiting for it and for the terminal is one wait. The streams are lent for that moment.
+priv fn with_stdio(io: i32, err: i32, cmd: std.sys.Command) -> Result<std.sys.IoChild, std.sys.IoError> needs { System, Posix } {
+    let kept = [keep_fd(0), keep_fd(1), keep_fd(2)]
+    let ready = kept[0] >= 0 && kept[1] >= 0 && kept[2] >= 0 && put_fd(io, 0) && put_fd(io, 1) && put_fd(err, 2)
+    let child: Result<std.sys.IoChild, std.sys.IoError> = if ready {
+        try std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+        })
+    } else {
+        .Err(std.sys.io(.Invalid, "ssh"))
+    }
+    for i in 0..3 {
+        if kept[i] < 0 { continue }
+        let _ = put_fd(kept[i], i.to_i32())
+        std.sys.Net.close_quiet(std.os.from_raw(kept[i]))
+    }
+    child
+}
+
+/// Ends `ssh` and returns its exit code. `said` gets the last of what it printed.
+priv fn end_ssh(mut far: Far, move l: SshLink, mut said: std.bytes.Bytes) -> u8 needs { System } {
+    let SshLink { sock, child } = move l
+    std.sys.Net.close_quiet(move sock)
+    let how: Option<std.sys.Exit> = try { child.wait_within(LAST_NS)? } catch { std.sys.IoError { .. } => .None }
+    while said.len() < MOST_SAID && sip(far.errors, mut said) > 0 {}
+    if far.errors >= 0 { std.sys.Net.close_quiet(std.os.from_raw(far.errors)) }
+    far.errors = -1
+    if how is .None { child.abort() } else {
+        let _ = try { child.close_exit()? } catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+    }
+    if how is .Some(.Code { code }) { code } else { 255 }
+}
+
+/// Waits for the relay to answer, showing meanwhile what `ssh` prints. `ssh` asks for passwords on
+/// the terminal by itself.
+priv fn first_hello(far: Far, l: SshLink, mut said: std.bytes.Bytes) -> Hello needs { System } {
+    let rx = std.bytes.Bytes.new()
+    let q = try { std.sys.Poll.open()? } catch { std.sys.IoError { .. } => return .Wait }
+    defer std.sys.Poll.close(mut q) ?? ()
+    let a: u8 = 0
+    let b: u8 = 0
+    watch(mut q, l.sock.borrow().raw_fd(), 1, mut a, 1)
+    watch(mut q, far.errors, 2, mut b, 1)
+    let ready: Vec<std.sys.PollEvent> = []
+    loop {
+        let _ = std.sys.Poll.wait(mut q, mut ready, .None) ?? 0
+        for ev in ready {
+            if ev.token.raw == 2 {
+                let part = std.bytes.Bytes.new()
+                if sip(far.errors, mut part) == 0 {
+                    watch(mut q, far.errors, 2, mut b, 0)
+                    continue
+                }
+                show_said(part.view_of())
+                if said.len() < MOST_SAID { said.push_bytes(part.view_of()) }
+            }
+        }
+        for ev in ready {
+            if ev.token.raw != 1 { continue }
+            let n: u64 = try { std.sys.Net.recv(l.sock, mut rx)? } catch { std.sys.IoError { .. } => 0 }
+            let h = hear_hello(rx.view_of())
+            if n == 0 || h != .Wait { return h }
+        }
+    }
+}
+
+/// Prints a message from `ssh` or the far side, without anything that could steer the terminal.
+priv fn show_said(b: [u8]) needs { System } {
+    let text = std.bytes.to_str(b) ?? ""
+    for line in text.split("\n") {
+        let clean = plain_label(line, 500)
+        if clean.len() > 0 { std.sys.Stdio.eprintln(clean) }
+    }
+}
+
+/// A line across the top of the screen, over whatever the session shows there.
+priv fn banner(mut h: terminal.Host, text: str) -> bool needs { Screen } {
+    let cols = h.size().ws_col.to_u64()
+    h.write("\x1b7\x1b[1;1H\x1b[0;7m\x1b[2K ${plain_label(text, cols.saturating_sub(2))}\x1b[0m\x1b8")
+}
+
+/// Text for the clipboard from the far side. It is said, because a program there could send some at
+/// any time.
+pub fn far_clip(mut h: terminal.Host, mut far: Far, text: str) needs { Screen } {
+    if text.len() == 0 { return }
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    let what = if n == 1 { "1 character" } else { "${n} characters" }
+    if far.clip { set_clipboard(mut h, text) }
+    let _ = banner(mut h, if far.clip { "${far.host} put ${what} on your clipboard" } else { "${far.host} tried to put ${what} on your clipboard" })
+    far.notice_until = std.perf.now_ns() + NOTICE_NS
+}
+
+/// Whether another sound from the far side may be played, so that it cannot start one after another
+/// without end.
+pub fn may_sound(mut far: Far) -> bool {
+    let now = std.perf.now_ns()
+    if far.sound_at != 0 && now - far.sound_at < SOUND_NS { return false }
+    far.sound_at = now
+    true
+}
+
+/// Tells the session around this one how the far one is doing.
+pub fn far_state(mut h: terminal.Host, far: Far, state: AgentState, message: str) needs { Screen } {
+    if !far.nested { return }
+    let out = std.bytes.Bytes.new()
+    let as_said: terminal.ProgramStatus.State = match state {
+        .Idle => .Idle,
+        .Working => .Working,
+        .Done => .Done,
+        .Blocked => .Blocked,
+        .Failed => .Error,
+        .Unknown => .Clear,
+    }
+    let more: Option<str> = if message.len() > 0 && state != .Unknown { .Some(message.clone()) } else { .None }
+    if terminal.write_program_status(mut out, terminal.ProgramStatus { state: as_said, message: more }) { let _ = h.write(out.view_of()) }
+}
+
+priv enum Back {
+    Linked(SshLink)
+    /// The person left, or their terminal went away.
+    Left
+    Over(str)
+}
+
+/// Tries to get the session back until it works, the person leaves, or trying again is no use. Keys
+/// go nowhere meanwhile, because the person cannot see what they would do.
+priv fn get_back(mut h: terminal.Host, mut heard: Heard, mut far: Far, session: str) -> Back needs { Screen, Posix } {
+    let wake = terminal.WakeChannel.open()
+    let out = try_back(mut h, mut heard, mut far, session, wake)
+    wake.close()
+    out
+}
+
+priv fn try_back(mut h: terminal.Host, mut heard: Heard, mut far: Far, session: str, wake: terminal.WakeChannel) -> Back needs { Screen, Posix } {
+    let n: u64 = 0
+    let why = ""
+    loop {
+        let more = if why.len() > 0 { " (${why})" } else { "" }
+        if !banner(mut h, "Lost the link to ${far.host}, connecting again. Keys go nowhere. ctrl-c leaves.${more}") { return .Left }
+        let started: Option<SshLink> = try { .Some(start_ssh(mut far, session, true)?) } catch { std.sys.IoError { .. } => .None }
+        match move started {
+            .None => { why = "could not start ssh" }
+            .Some(l) => {
+                let rx = std.bytes.Bytes.new()
+                let raw = l.sock.borrow().raw_fd()
+                let answer: Hello = .Wait
+                let left = false
+                loop {
+                    let bits = wake.wait_host(mut h, raw, -1)
+                    if bits < 0 || ((bits & terminal.WAIT_INPUT) != 0 && wants_out(mut h, mut heard)) {
+                        left = true
+                        break
+                    }
+                    if (bits & terminal.WAIT_RESIZE) != 0 { let _ = terminal.note_host_resize(mut heard.stream, h.size()) }
+                    if (bits & terminal.WAIT_EXTRA) == 0 { continue }
+                    let got: u64 = try { std.sys.Net.recv(l.sock, mut rx)? } catch { std.sys.IoError { .. } => 0 }
+                    answer = hear_hello(rx.view_of())
+                    if got == 0 || answer != .Wait { break }
+                }
+                if !left && answer is .Here { protocol, version } {
+                    if protocol == PROTOCOL { return .Linked(move l) }
+                    let _ = end_ssh(mut far, move l, mut rx)
+                    return .Over(other_protocol(far.host, protocol, version))
+                }
+                let said = std.bytes.Bytes.new()
+                let code = end_ssh(mut far, move l, mut said)
+                if left { return .Left }
+                let no = why_no_link(far.host, code, std.bytes.to_str(said.view_of()) ?? "")
+                if !no.again { return .Over(no.why) }
+                why = no.why
+            }
+        }
+        // Wait a while, and longer each time.
+        let until = std.perf.now_ns() + pause_ns(n)
+        n += 1
+        if !banner(mut h, "No link to ${far.host}: ${why}. Trying again soon. ctrl-c leaves.") { return .Left }
+        loop {
+            let now = std.perf.now_ns()
+            if now >= until { break }
+            let bits = wake.wait_host(mut h, -1, (until - now).to_i64())
+            if bits < 0 || ((bits & terminal.WAIT_INPUT) != 0 && wants_out(mut h, mut heard)) { return .Left }
+        }
+    }
+}
+
+/// Reads keys and forgets them, except the one that leaves.
+priv fn wants_out(mut h: terminal.Host, mut heard: Heard) -> bool needs { Screen } {
+    let chunk = std.Vec.filled<u8>(4096, 0)
+    let n = h.read(1, mut chunk)
+    if n < 0 { return true }
+    let input = std.bytes.Bytes.new()
+    input.push_bytes(chunk[0..n.to_u64()])
+    let report = h.last_read_was_report()
+    let out = false
+    loop {
+        let now = std.perf.now_ns()
+        let ev = if report {
+            terminal.decode_host_report(mut heard.stream, input.view_of(), now)
+        } else {
+            terminal.decode(mut heard.stream, input.view_of(), now)
+        }
+        if ev is .None { break }
+        if ev is .Key { code, mods, kind, key, us_key } {
+            let k = KeyIn { code, mods, kind, key, us_key: us_key ?? 0 }
+            if k.types() && k.usual().is_ctrl('c') { out = true }
+        }
+    }
+    terminal.compact_input(mut heard.stream, mut input)
+    out
+}
+
+/// Opens or rejoins a session on another machine.
+pub fn attach_far(session: str, host: str, clip: bool, nested: bool) -> u8 needs { Screen, Posix } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        say("a session needs a terminal")
+        return 1
+    }
+    let far = Far { host: host.clone(), clip, nested, notice_until: 0, sound_at: 0, errors: -1 }
+    let first: Option<SshLink> = try { .Some(start_ssh(mut far, session, false)?) } catch { std.sys.IoError { .. } => .None }
+    let .Some(l) = move first else {
+        say("could not start ssh; is it installed?")
+        return 1
+    }
+    let said = std.bytes.Bytes.new()
+    let answer = first_hello(far, l, mut said)
+    if !(answer == .Here { protocol: PROTOCOL, version: hello_version(answer) }) {
+        let shown = said.len()
+        let code = end_ssh(mut far, move l, mut said)
+        show_said(said.view_range(shown, said.len()))
+        match answer {
+            .Here { protocol, version } => say(other_protocol(host, protocol, version)),
+            .Strange => say("${host} answered with something that is not plasmux"),
+            .Wait => {
+                let no = why_no_link(host, code, std.bytes.to_str(said.view_of()) ?? "")
+                // What ssh printed is on the screen already.
+                say(if code == 255 { "no link to ${host}" } else { no.why })
+            }
+        }
+        return 1
+    }
+    let h = terminal.Host.open_options(terminal.HostOptions {})
+    if h.status() != 0 {
+        let _ = h.close()
+        let _ = end_ssh(mut far, move l, mut said)
+        say("this terminal cannot be used")
+        return 1
+    }
+    let heard = fresh_heard()
+    let fars: Vec<Far> = [move far]
+    let link = move l
+    let words = ""
+    loop {
+        words = run_screen(link.sock, mut h, mut heard, "", mut fars)
+        said.clear()
+        let _ = end_ssh(mut fars[0], move link, mut said)
+        fars[0].notice_until = 0
+        // Nobody knows how it is doing now.
+        far_state(mut h, fars[0], .Unknown, "")
+        if words != "lost" { break }
+        match get_back(mut h, mut heard, mut fars[0], session) {
+            .Linked(next) => {
+                link = move next
+                let _ = h.write("\x1b[0m\x1b[2J")
+            }
+            .Left => {
+                words = "left"
+                break
+            }
+            .Over(why) => {
+                words = why
+                break
+            }
+        }
+    }
+    let _ = h.close()
+    let named = if session == "main" { "" } else { "-s ${session} " }
+    match words {
+        "" => 1,
+        "detached" => { std.sys.Stdio.eprintln("[detached from ${session} on ${host}; run plasmux ${named}ssh ${host} to come back]"); 0 }
+        "ended" => { std.sys.Stdio.eprintln("[session ${session} on ${host} ended]"); 0 }
+        "left" => { say("no link to ${host}; the session may still run there, and plasmux ${named}ssh ${host} goes back to it"); 1 }
+        _ => {
+            for line in words.split("\n") { say(plain_label(line, 300)) }
+            1
+        }
+    }
+}
+
+priv fn hello_version(h: Hello) -> str { if h is .Here { version, .. } { version.clone() } else { "" } }
+
+// The far side
+
+/// Carries bytes between `ssh` and the session's socket, and looks at none of them. Neither side is
+/// waited for alone, or a large paste and much output could each hold up the other for good.
+pub fn run_relay(session: str, again: bool) -> u8 needs { System } {
+    if std.sys.Stdio.is_tty(0) || std.sys.Stdio.is_tty(1) {
+        say("this is started by 'plasmux ssh HOST' on another machine")
+        return 2
+    }
+    lend_agent(session)
+    let sock = try {
+        if again { dial_running(session)? } else { dial_or_start(session)? }
+    } catch {
+        Refused { why } => { say(why); return 1 }
+        std.sys.IoError { .. } => {
+            say(if again { "the session is not running" } else { "could not start session '${session}'" })
+            return if again { RELAY_NONE } else { 1 }
+        }
+    }
+    let raw = sock.borrow().raw_fd()
+    let code = carry(raw)
+    std.sys.Net.close_quiet(move sock)
+    code
+}
+
+priv fn carry(sock: i32) -> u8 needs { System } {
+    let q = try { std.sys.Poll.open()? } catch { std.sys.IoError { .. } => return 1 }
+    defer std.sys.Poll.close(mut q) ?? ()
+    for fd in [0i32, 1, sock] { unblock(fd) }
+    let up = std.bytes.Bytes.new()
+    let down = std.bytes.Bytes.new()
+    down.push_str(hello_line())
+    let watched: [u8; 3] = [0, 0, 0]
+    let ready: Vec<std.sys.PollEvent> = []
+    // Once the session has said its last, only what is left to pass on matters.
+    let ending = false
+    loop {
+        if !put_some(1, mut down) { return 0 }
+        if ending && down.is_empty() { return 0 }
+        if !put_some(sock, mut up) { up.clear() }
+        let hear_far: u8 = if up.len() < RELAY_BUFFER { 1 } else { 0 }
+        let hear_near: u8 = if down.len() < RELAY_BUFFER && !ending { 1 } else { 0 }
+        watch(mut q, 0, 0, mut watched[0], hear_far)
+        watch(mut q, 1, 1, mut watched[1], if down.is_empty() { 0 } else { 2 })
+        watch(mut q, sock, 2, mut watched[2], hear_near + (if up.is_empty() { 0 } else { 2 }))
+        let _ = std.sys.Poll.wait(mut q, mut ready, .None) ?? 0
+        for ev in ready {
+            let ended = ev.hangup || ev.error
+            if ev.token.raw == 0 && (ev.readable || ended) && !take_some(0, mut up) { return 0 }
+            if ev.token.raw == 1 && ended { return 0 }
+            if ev.token.raw == 2 && (ev.readable || ended) && !take_some(sock, mut down) { ending = true }
+        }
+    }
+}
+
+/// Reads once. Returns false at the end.
+priv fn take_some(raw: i32, mut into: std.bytes.Bytes) -> bool needs { std.os.Libc } {
+    let f = std.os.from_raw(raw)
+    let open = try { into.read_from_fd_upto(f, 65_536)? > 0 } catch {
+        std.os.Errno { code } => code == std.os.EAGAIN || code == std.os.EINTR,
+    }
+    let _ = std.os.into_raw(move f)
+    open
+}
+
+/// Writes as much as fits. Returns false when nobody reads any more.
+priv fn put_some(raw: i32, mut from: std.bytes.Bytes) -> bool needs { std.os.Libc } {
+    while !from.is_empty() {
+        let n: i64 = try { std.os.Libc.write(raw, from.view_of())? } catch {
+            std.os.Errno { code } => return code == std.os.EAGAIN || code == std.os.EINTR,
+        }
+        if n <= 0 { return false }
+        from.consume(n.to_u64())
+    }
+    true
+}
+
+/// Where panes find the `ssh` agent of whoever connected last. Each link has a socket of its own,
+/// which is gone after it.
+pub fn agent_path(session: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Refused } {
+    let dir = socket_dir()?
+    "${dir}/${session}.agent"
+}
+
+/// Points that place at the agent of this link. There is one only when the person's own `ssh`
+/// settings forward it.
+priv fn lend_agent(session: str) needs { System } {
+    let .Some(real) = std.sys.Env.var("SSH_AUTH_SOCK") else { return }
+    let path = try { agent_path(session)? } catch { Refused { .. } => return }
+    if real.len() == 0 || real == path { return }
+    let next = "${path}.${std.perf.now_ns()}"
+    let lent = try {
+        std.sys.Fs.symlink(real, next)?
+        std.sys.Fs.rename(next, path)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    // The session is worth having without it. The person sees this before the session opens.
+    if !lent { say("could not pass on the ssh agent") }
+}
