@@ -121,8 +121,11 @@ pub fn run_upgrade(sessions_only: bool, json: bool) -> u8 needs { System } fails
     if sessions_only { return move_sessions(me, json)? }
     // The install script takes the same settings, so that a mirror or one version can be chosen.
     let base = std.sys.Env.var("PLASMUX_BASE_URL") ?? ""
-    let wanted = version_of_address(std.sys.Env.var("PLASMUX_VERSION") ?? "")
+    let asked = std.sys.Env.var("PLASMUX_VERSION") ?? ""
+    let wanted = version_of_address(asked)
+    if asked.len() > 0 && wanted.len() == 0 { return trouble("PLASMUX_VERSION is '${asked}', which is not a version such as 0.3.0", 1, json)? }
     if wanted.len() == 0 {
+        if base.len() > 0 { return trouble("with PLASMUX_BASE_URL, set PLASMUX_VERSION to the version to install from there", 1, json)? }
         let address = curl(["-I", "-o", "/dev/null", "-w", "%{url_effective}", "${RELEASES}/latest"], false) ?? ""
         wanted = version_of_address(address)
         if wanted.len() == 0 { return trouble("could not find out the latest version at ${RELEASES}", 1, json)? }
@@ -180,7 +183,8 @@ priv fn move_sessions(me: str, json: bool) -> u8 needs { System } fails { std.sy
             all.push(Moved { session, moved: false, from: "", error: "it does not answer" })
             continue
         }
-        if from == VERSION { continue }
+        // Never back to an older one, which might not understand what the newer leaves for it.
+        if from.len() > 0 && !is_newer(VERSION, from) { continue }
         let m = Moved { session, moved: false, from }
         if m.from.len() == 0 {
             m.error = "it was started by a version that cannot move while programs run, so it stays as it is until 'plasmux -s ${m.session} stop', which ends them"
@@ -218,6 +222,10 @@ priv fn move_one(path: str, me: str, mut m: Moved) needs { System } {
         if version_at(path) is .Some(now) {
             m.moved = now == VERSION
             if !m.moved { m.error = "it still runs ${now}" }
+            return
+        }
+        if !is_held(m.session) && version_at(path) is .None {
+            m.error = "it ended meanwhile"
             return
         }
         std.time.sleep(std.time.millis(LOOK_MS))

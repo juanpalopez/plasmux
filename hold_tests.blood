@@ -109,6 +109,24 @@ test "the holder says when it has everything from a server that becomes another"
     }
 }
 
+test "only the longest histories are cut, and only when all are too long" {
+    assert fair_share([1, 2, 3], 100) == 100
+    assert fair_share([], 100) == 100
+    assert fair_share([1, 90, 1, 90], 100) == 49
+    assert fair_share([50, 50, 50, 50], 100) == 25
+}
+
+test "the history under a full-screen program is found" {
+    let t = vt.Terminal.new(4, 40)
+    for i in 0..50u64 { t.feed_str("line ${i}.\r\n") }
+    let plain = t.format_plain(100)
+    t.feed_str("\x1b[?1049h\x1b[Hmenu")
+    let back = vt.Terminal.new(4, 40)
+    back.feed(screen_under(t, 1000).view_of())
+    assert back.format_plain(100) == plain && plain.contains("line 0.")
+    assert t.is_alt_screen() && t.row_text(0) == "menu"
+}
+
 test "nonsense ends the connection and nothing else" {
     provide { Holding } {
         let junk: Vec<Vec<u8>> = [

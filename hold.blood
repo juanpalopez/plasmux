@@ -412,7 +412,7 @@ priv fn keep(mut h: Holder, session: str, listener: i32) needs { System, Native 
             note_crash(mut crashes)
             if recent(crashes) < MOST_CRASHES {
                 expected = std.perf.now_ns() + TAKE_NS
-                try { start_role(session, ["server", "--again"])? } catch {
+                try { let _ = start_role(session, ["server", "--again"])? } catch {
                     std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("plasmux: could not start a new server: ${kind}"),
                 }
             }
@@ -557,6 +557,39 @@ pub fn screen_text(t: vt.Terminal, lines: u64) -> std.bytes.Bytes {
     out
 }
 
+/// The same for the screen under the one that a full-screen program draws on.
+pub fn screen_under(t: vt.Terminal, lines: u64) -> std.bytes.Bytes {
+    let copy = t.clone()
+    copy.feed_str("\x1b[?1049l")
+    screen_text(copy, std.num.min<u64>(lines, copy.scrollback_len()))
+}
+
+/// As much of a pane's history, with its screen, as fits in `most` bytes.
+priv fn history_text(t: vt.Terminal, most: u64) -> std.bytes.Bytes {
+    let lines = t.scrollback_len()
+    let text = screen_text(t, lines)
+    while text.len() > most && lines > 0 {
+        // A little less than its share, as lines differ in length.
+        lines = std.num.min<u64>(lines * most / text.len() * 9 / 10, lines - 1)
+        text = screen_text(t, lines)
+    }
+    text
+}
+
+/// The most that one of `sizes` may have so that all together stay within `limit`. The small ones
+/// keep what they have.
+pub fn fair_share(sizes: Vec<u64>, limit: u64) -> u64 {
+    let order = sizes.clone()
+    order.sort()
+    let left = limit
+    for i in 0..order.len() {
+        let each = left / (order.len() - i)
+        if order[i] > each { return each }
+        left -= order[i]
+    }
+    limit
+}
+
 priv fn push_mode(mut out: std.bytes.Bytes, mode: str, on: bool) {
     out.push_str("\x1b[${mode}${if on { "h" } else { "l" }}")
 }
@@ -678,7 +711,7 @@ pub fn tend_holder(mut s: Server, now: u64) -> u64 needs { System, Native } {
     if s.hold_starts.len() >= MOST_CRASHES && now - s.hold_starts[0] < CRASH_NS { return 0 }
     if s.hold_call == 0 {
         s.hold_call = now
-        try { start_role(s.session, ["holder"])? } catch {
+        try { s.hold_pid = start_role(s.session, ["holder"])? } catch {
             std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("plasmux: could not start the holder: ${kind}"),
         }
     }
@@ -698,6 +731,11 @@ pub fn tend_holder(mut s: Server, now: u64) -> u64 needs { System, Native } {
     hello(mut s.hold, true)
     for i in 0..s.panes.len() {
         keep_term(mut s, i)
+        if s.panes[i].term.is_alt_screen() {
+            let id = s.panes[i].id
+            let under = screen_under(s.panes[i].term, KEPT_LINES)
+            if under.len() <= MOST_SCREEN { link_put(mut s.hold, H_SCREEN, id, under.view_of()) }
+        }
         if s.panes[i].changed_at == 0 { s.panes[i].changed_at = now }
     }
     now
@@ -767,23 +805,32 @@ priv fn push_all(mut l: Link, end: u64) -> bool needs { System, Native } {
     }
 }
 
+/// The history of a pane, also when a full-screen program covers it.
+priv fn full_text(t: vt.Terminal, most: u64) -> std.bytes.Bytes {
+    if !t.is_alt_screen() { return history_text(t, most) }
+    let copy = t.clone()
+    copy.feed_str("\x1b[?1049l")
+    history_text(copy, most)
+}
+
 /// Gives the holder all that is known of every pane, with as much history as fits, and waits until it
 /// has it. Returns why not, or "". Nothing may be read from a pane after this.
 pub fn hold_all(mut s: Server) -> str needs { System, Native } {
     let end = std.perf.now_ns() + GIVE_NS
     let behind = "the process that keeps this session's programs does not answer"
     if s.hold.gone { return behind }
-    let most = std.num.min<u64>(MOST_GIVEN, MOST_GIVEN_ALL / std.num.max<u64>(s.panes.len(), 1))
+    let sizes: Vec<u64> = []
+    for p in s.panes { sizes.push(full_text(p.term, MOST_GIVEN).len()) }
+    let most = std.num.min<u64>(MOST_GIVEN, fair_share(sizes, MOST_GIVEN_ALL))
     for i in 0..s.panes.len() {
         put_note(mut s, i)
-        let lines = s.panes[i].term.scrollback_len()
-        let text = screen_text(s.panes[i].term, lines)
-        while text.len() > most && lines > 0 {
-            lines = lines / 2
-            text = screen_text(s.panes[i].term, lines)
+        let id = s.panes[i].id
+        let text = full_text(s.panes[i].term, most)
+        link_put(mut s.hold, H_SCREEN, id, text.view_of())
+        if s.panes[i].term.is_alt_screen() {
+            let over = screen_text(s.panes[i].term, 0)
+            link_put(mut s.hold, H_OVER, id, over.view_of())
         }
-        let kind = if s.panes[i].term.is_alt_screen() { H_OVER } else { H_SCREEN }
-        link_put(mut s.hold, kind, s.panes[i].id, text.view_of())
         if !push_all(mut s.hold, end) { return behind }
     }
     link_put(mut s.hold, H_MOVE, 0, [])
@@ -806,7 +853,8 @@ pub fn hold_all(mut s: Server) -> str needs { System, Native } {
 /// is started the next time the server looks.
 pub fn renew_holder(mut s: Server) needs { System, Native } {
     if s.hold.gone { return }
-    let pid = other_end(s.hold.fd)
+    let pid = if s.hold_pid != 0 { s.hold_pid } else { other_end(s.hold.fd) }
+    s.hold_pid = 0
     link_put(mut s.hold, H_END, 0, [])
     let end = std.perf.now_ns() + ANSWER_NS
     if push_all(mut s.hold, end) {

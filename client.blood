@@ -64,10 +64,10 @@ priv fn server_env() -> Option<Vec<str>> needs { std.sys.Env } {
 }
 
 /// Starts the server away from this terminal, so that closing it does not reach the session.
-priv fn start_server(session: str) needs { System } fails { std.sys.IoError } { start_role(session, ["server"])? }
+priv fn start_server(session: str) needs { System } fails { std.sys.IoError } { let _ = start_role(session, ["server"])? }
 
-/// Starts this program again as one of the session's own processes.
-pub fn start_role(session: str, role: Vec<str>) needs { System } fails { std.sys.IoError } {
+/// Starts this program again as one of the session's own processes, and returns its number.
+pub fn start_role(session: str, role: Vec<str>) -> u32 needs { System } fails { std.sys.IoError } {
     let me = std.sys.Process.self_path()?
     // Linux says this of a program that has been replaced, as an upgrade does. The new one will do.
     if me.ends_with(" (deleted)") { me = me[0..me.len() - " (deleted)".len()].clone() }
@@ -87,10 +87,11 @@ pub fn start_role(session: str, role: Vec<str>) needs { System } fails { std.sys
         stdin: .Null, stdout: .Null, stderr: log, own_group: true, reset_sigpipe: true, detached: true,
     })?
     match child.detach() {
-        .Ok(_) => (),
+        .Ok(pid) => pid,
         .Err(e) => {
             let std.sys.IoDetachError { child: left, .. } = move e
             let _ = left.close()?
+            0
         }
     }
 }
@@ -720,7 +721,10 @@ priv fn serve_at(session: str, path: str, lock: i32, over: Option<Over>) needs {
     let poll = std.sys.Poll.open()?
     let s = server_new(session, path, "${state_dir()}/${session}.json", move poll)
     s.lock = lock
-    if over is .Some(o) { s.exits = o.exits() }
+    if over is .Some(o) {
+        s.exits = o.exits()
+        s.hold_pid = o.holder
+    }
     s.home = std.sys.Env.var("HOME") ?? ""
     let _ = use_theme(mut s, read_theme())
     let wrong = change_keys(mut s.keys, read_keys())

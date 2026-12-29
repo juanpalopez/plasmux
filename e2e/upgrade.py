@@ -91,7 +91,7 @@ def pids(role):
 
 
 def zombies(parent):
-    out = subprocess.run(["ps", "-axo", "ppid=,stat="], capture_output=True, text=True).stdout
+    out = subprocess.run(["ps", "-axo", "ppid=,stat=,pid=,args="], capture_output=True, text=True).stdout
     return [line for line in out.splitlines() if line.split()[0] == str(parent) and line.split()[1][0] == "Z"]
 
 
@@ -135,6 +135,10 @@ def make_release():
 COUNT = "import time\ni = 0\nwhile True:\n    i += 1\n    print('n%d.' % i, flush=True)\n    time.sleep(0.002)\n"
 
 
+# A full-screen program, with history under it.
+FULL = r"seq -f 'row %g.' 3000; printf '\033[?1049h\033[Hmenu'; read x; printf '\033[?1049l'; read x"
+
+
 def main():
     archive = make_release()
     run("new", "--name", "shell")
@@ -143,6 +147,8 @@ def main():
     ends = run("new", "--right", "--name", "ends", "--", "sh", "-c", "read x; exit 7")[1].strip()
     run("new", "--tab", "--name", "count", "--", sys.executable, "-c", COUNT)
     ended = run("new", "--tab", "--", "sh", "-c", "read x; exit 5")[1].strip()
+    under = run("new", "--tab", "--name", "under", "--", "sh", "-c", FULL)[1].strip()
+    run("wait", under, "--text", "menu", "--timeout", "10")
     run("send", ended, "", "--enter")
     check("a program ends before the upgrade", run("wait", ended, "--exit", "--timeout", "5")[0] == 5)
     subprocess.run([BINARY, "status", "working", "-p", ends], env=ENV)
@@ -193,7 +199,8 @@ def main():
     check("the new version is installed", run("--version")[1].split()[1] == NEW)
     check("and runs the session", (ask({"cmd": "version"}) or {}).get("text") == NEW)
     check("in the same process", pids("server") == server, (server, pids("server")))
-    check("tabs, splits, names and states are as they were", places() == before, (before, places()))
+    # A full-screen program has another size for a moment, so that it draws itself again.
+    check("tabs, splits, names and states are as they were", until(lambda: places() == before), (before, places()))
     check("there is a new holder", until(lambda: len(pids("holder")) == 1 and pids("holder") != holder), (holder, pids("holder")))
     check("nothing is left waiting for its parent", until(lambda: not zombies(server[0])), zombies(server[0]))
     look(1)
@@ -204,6 +211,9 @@ def main():
     run("send", "1", "echo $kept$((40+2))", "--enter")
     check("a shell keeps its variables", until(lambda: "safe42" in run("read", "1")[1]), run("read", "1")[1])
     count = next(str(p["id"]) for p in panes() if p["title"] == "count")
+    run("send", under, "", "--enter")
+    rows = lambda: run("read", under, "--lines", "9000")[1]
+    check("nor the history under a full-screen program", until(lambda: "row 1." in rows() and "row 3000." in rows()), rows()[:300])
     numbers = [int(n) for n in re.findall(r"^n(\d+)\.$", run("read", count, "--lines", "9000")[1], re.M)]
     check("no output is lost or doubled", len(numbers) > 500 and numbers == list(range(numbers[0], numbers[-1] + 1)), numbers[:5])
     check("a wait goes on", waiting.poll() is None, waiting.poll())
@@ -215,6 +225,11 @@ def main():
         locks = [p for p in os.listdir("/proc") if p.isdigit() and has_open(p, "/run/main.lock")]
         check("only the server has the lock", locks == [str(server[0])], locks)
 
+    env = {**ENV, "PLASMUX_VERSION": "0.x"}
+    r = subprocess.run([BINARY, "upgrade"], capture_output=True, text=True, env=env)
+    check("a version that makes no sense is refused", r.returncode == 1 and "not a version" in r.stderr, r.stderr)
+    check("a session is not moved to an older version", json.loads(subprocess.run([sys.argv[1], "upgrade", "--sessions", "--json"], capture_output=True, text=True, env=ENV).stdout)["sessions"] == [] and ask({"cmd": "version"})["text"] == NEW)
+    check("another protocol can still ask", ask({"cmd": "version", "version": 99}).get("text") == NEW)
     code, out, _ = run("upgrade")
     check("there is nothing more to do", code == 0 and "is not newer" in out and "Session" not in out, out)
     check("in JSON too", json.loads(run("upgrade", "--sessions", "--json")[1]) == {"ok": True, "error": "", "version": NEW, "sessions": []})
@@ -228,7 +243,10 @@ def main():
     # A program that starts and then ends at once leaves the holder to start the right one.
     check("a move to a broken program", ask({"cmd": "move", "text": shutil.which("false")}) is None)
     check("is made good", until(lambda: [p["id"] for p in panes()] == alive), (alive, panes()))
+    waiting = subprocess.Popen([BINARY, "wait", "1", "--exit"], env=ENV, stderr=subprocess.PIPE, text=True)
+    time.sleep(0.3)
     run("stop")
+    check("a wait ends with its session", waiting.wait(5) == 1 and "session ended" in waiting.stderr.read())
     check("nothing is left running", until(lambda: not pids("server") and not pids("holder")), (pids("server"), pids("holder")))
     os.close(window)
 

@@ -842,6 +842,16 @@ pub fn pane_info(s: Server, i: u64) -> PaneInfo {
 priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
     let text = std.bytes.to_str(body) ?? ""
     let r = try { std.json.decode<Request>(text)? } catch { std.json.Bad { .. } => return no(mut s, c, "the command was not understood") }
+    // First, because an upgrade must work across a change of the protocol. These two never change.
+    if r.cmd == "version" { return send_reply(mut s.conns[c], Reply { ok: true, text: VERSION }) }
+    if r.cmd == "move" {
+        // Answered only when it fails. Otherwise this connection ends with the program.
+        if !r.text.starts_with("/") { return no(mut s, c, "move needs the whole path of a program") }
+        if s.tabs.is_empty() { return no(mut s, c, "nothing runs in it") }
+        s.move_to = r.text.clone()
+        s.mover = s.conns[c].fd
+        return
+    }
     if r.version != PROTOCOL { return no(mut s, c, "this session was started by another version of plasmux") }
     if r.cmd == "list" {
         let panes: Vec<PaneInfo> = []
@@ -856,14 +866,6 @@ priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
         s.stopping = true
         s.ended = true
         return yes(mut s, c, 0)
-    }
-    if r.cmd == "version" { return send_reply(mut s.conns[c], Reply { ok: true, text: VERSION }) }
-    if r.cmd == "move" {
-        // Answered only when it fails. Otherwise this connection ends with the program.
-        if !r.text.starts_with("/") { return no(mut s, c, "move needs the whole path of a program") }
-        s.move_to = r.text.clone()
-        s.mover = s.conns[c].fd
-        return
     }
     if r.cmd == "theme" {
         if !use_theme(mut s, r.text) { return no(mut s, c, "there is no theme '${r.text}'") }
