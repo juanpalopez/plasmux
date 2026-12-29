@@ -22,6 +22,7 @@ import subprocess
 import sys
 import tempfile
 import termios
+import threading
 import time
 
 HOME = tempfile.mkdtemp(prefix="plasmux-e2e-", dir="/tmp")
@@ -538,11 +539,8 @@ def main():
     if os.path.exists(path):
         os.remove(path)
     asked = []
-    with socket.socket(socket.AF_UNIX) as dying:
-        dying.bind(path)
-        dying.listen(4)
-        dying.settimeout(1)
-        t = Terminal(90, 24)
+
+    def answer_nothing(dying):
         try:
             while len(asked) < 5:
                 c = dying.accept()[0]
@@ -551,8 +549,19 @@ def main():
                 c.close()
         except OSError:
             pass
+
+    with socket.socket(socket.AF_UNIX) as dying:
+        dying.bind(path)
+        dying.listen(4)
+        dying.settimeout(1)
+        # Beside the reading, because a Mac drops what a window wrote if nobody reads it in time.
+        beside = threading.Thread(target=answer_nothing, args=(dying,))
+        beside.start()
+        t = Terminal(90, 24)
+        told = t.until(lambda: b"unexpectedly" in t.seen)
+        beside.join()
     check("a dying server is not taken for a live one", asked and attach.match(asked[0]) and not any(attach.match(a) for a in asked[1:]), asked)
-    check("and the window says so", t.until(lambda: b"unexpectedly" in t.seen), t.seen[-300:])
+    check("and the window says so", told, t.seen[-300:])
 
 
 try:
