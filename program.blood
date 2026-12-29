@@ -49,7 +49,7 @@ pub fn Program.write_some(mut p: Program, bytes: [u8]) -> u64
     std.num.max<i64>(n, 0).to_u64()
 }
 
-pub fn Program.resize(p: Program, rows: u64, cols: u64) needs { pty.PtySys, Handoff } {
+pub fn Program.resize(p: Program, rows: u64, cols: u64) needs { pty.PtySys, Handoff, std.sys.Fs } {
     if p.own.is_empty() { return set_size(p.fd, rows, cols) }
     p.own[0].resize(pty.WinSize.new(rows.to_u16(), cols.to_u16())) ?? ()
 }
@@ -58,20 +58,20 @@ pub fn Program.resize(p: Program, rows: u64, cols: u64) needs { pty.PtySys, Hand
 pub fn Program.has_ended(mut p: Program) { p.ended = true }
 
 /// How it ended, once it has. Only its parent hears that, so for a returned one it is `Unknown`.
-pub fn Program.try_wait(mut p: Program) -> Option<pty.ExitStatus> needs { pty.PtySys, Handoff } {
+pub fn Program.try_wait(mut p: Program) -> Option<pty.ExitStatus> needs { pty.PtySys, Handoff, std.sys.Fs } {
     if !p.own.is_empty() { return p.own[0].try_wait() }
     if !p.ended { p.ended = has_ended(p.pid) }
     if p.ended { .Some(.Unknown) } else { .None }
 }
 
 /// Asks it to end, as closing a terminal does.
-pub fn Program.hang_up(mut p: Program) needs { pty.PtySys, Handoff } {
+pub fn Program.hang_up(mut p: Program) needs { pty.PtySys, Handoff, std.sys.Fs } {
     if p.own.is_empty() { return signal_session(p.pid, 1) }
     p.own[0].signal(.Hangup) ?? ()
 }
 
 /// Closes the terminal, and ends what is left of the program.
-pub fn Program.finish(move p: Program) -> pty.ExitStatus needs { pty.PtySys, Handoff, std.os.Libc } {
+pub fn Program.finish(move p: Program) -> pty.ExitStatus needs { pty.PtySys, Handoff, std.sys.Fs, std.os.Libc } {
     let Program { own, fd, pid, ended, .. } = move p
     if own.is_empty() {
         // What a program leaves running when it ends by itself may stay.

@@ -131,3 +131,26 @@ test "a terminal still works when the process that opened it has gone" {
         link_close(mut link)
     }
 }
+
+/// The start of a received message, with one descriptor header that claims `len` bytes.
+priv fn arrived(len: u64, room: u64, kind: u32) -> [u8; 128] {
+    let o = offsets()
+    let b = message_head(4096, 1, room)
+    if o.long { std.bytes.store_u64_le_slice(mut b, 80, len) } else { std.bytes.store_u32_le_slice(mut b, 80, len.to_u32()) }
+    std.bytes.store_u32_le_slice(mut b, 80 + o.cmsg_level, o.sol_socket)
+    std.bytes.store_u32_le_slice(mut b, 80 + o.cmsg_type, kind)
+    std.bytes.store_u32_le_slice(mut b, 80 + o.cmsg_data, 7)
+    std.bytes.store_u32_le_slice(mut b, 84 + o.cmsg_data, 9)
+    b
+}
+
+test "descriptors are read only from headers that make sense" {
+    let start = offsets().cmsg_data
+    assert descriptors(arrived(start + 4, 48, SCM_RIGHTS)) == [7]
+    assert descriptors(arrived(start + 8, 48, SCM_RIGHTS)) == [7, 9]
+    assert descriptors(arrived(start, 48, SCM_RIGHTS)).is_empty()
+    assert descriptors(arrived(start + 4, 48, 2)).is_empty()
+    assert descriptors(arrived(start + 4, 0, SCM_RIGHTS)).is_empty()
+    assert descriptors(arrived(0, 48, SCM_RIGHTS)).is_empty()
+    assert descriptors(arrived(0xffff_fff0, 48, SCM_RIGHTS)).is_empty()
+}
