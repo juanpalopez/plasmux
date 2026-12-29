@@ -21,7 +21,7 @@ Package {
         symbols: [
             "proc_pidinfo", "tcgetpgrp", "dup2", "syscall"
             "malloc", "free", "memcpy", "sendmsg", "recvmsg", "setsockopt", "fcntl", "close", "ioctl"
-            "getsid", "getpgid", "kill", "proc_listallpids"
+            "getsid", "getpgid", "kill", "waitpid", "proc_listallpids"
         ]
     }
 }

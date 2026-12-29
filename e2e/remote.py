@@ -186,6 +186,21 @@ def relays():
     return [pid for pid, args in ours() if args.startswith("plasmux -s") and " relay" in args or "/plasmux -s" in args and " relay" in args]
 
 
+def make_newer():
+    """Installs a newer version on the far side. Returns the old and the new number."""
+    old = run("--version", far=True)[1].split()[1]
+    new = "9" + old[1:]
+    with open(INSTALLED, "rb") as f:
+        code = f.read()
+    with open(INSTALLED + ".new", "wb") as f:
+        f.write(code.replace(old.encode(), new.encode()))
+    os.chmod(INSTALLED + ".new", 0o755)
+    if sys.platform == "darwin":
+        subprocess.run(["codesign", "-f", "-s", "-", INSTALLED + ".new"], check=True, capture_output=True)
+    os.replace(INSTALLED + ".new", INSTALLED)
+    return old, new
+
+
 def copied(raw):
     return [base64.b64decode(c) for c in re.findall(rb"\x1b\]52;[^;]*;([A-Za-z0-9+/=]+)", raw)]
 
@@ -326,6 +341,14 @@ def main():
     t.seen = b""
     check("outlives a crash of the far server", t.until(lambda: b"for keys" in t.seen, 15), t.seen[-300:])
     check("with the same shell", t.until(lambda: (t.send(b"echo st''ill\r"), "still" in far_screen())[1]), far_screen())
+
+    # The far session moves to a new version, which is this one with another number in it.
+    old, new = make_newer()
+    t.seen = b""
+    code, out, err = run("upgrade", "--sessions", far=True)
+    check("the far session moves to a new version", code == 0 and f"went from {old} to {new}" in out, (code, out, err))
+    check("and comes back here by itself", t.until(lambda: b"for keys" in t.seen, 15), t.seen[-300:])
+    check("with the same shell too", t.until(lambda: (t.send(b"echo mo''ved\r"), "moved" in far_screen())[1]) and "still" in far_screen(), far_screen())
 
     # Leaving.
     t.seen = b""

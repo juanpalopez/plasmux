@@ -206,6 +206,16 @@ x none
 | `~/.local/state/plasmux` | the tabs, splits and folders of each session, and a log. `$XDG_STATE_HOME` moves it |
 | `/tmp/plasmux-<your user id>` | the sockets of open sessions, for your user only. `$PLASMUX_SOCKET_DIR` moves it |
 
+## Upgrading
+
+`plasmux upgrade` installs the latest release with the same checks as the install command, says what changed, and moves every open session to it. You can run it inside a pane.
+
+- **What keeps going:** programs, tabs, splits, names, agent states, exit codes, a `plasmux wait` in progress, and the history. Only when all of it together is over 40 MB, or one pane's over 16 MB, the longest panes lose their oldest lines.
+- **What does not:** copy mode, an open list and a zoomed pane close. A window that was open comes back by itself, and uses the new version fully once you detach and return.
+- **If something is wrong:** a download that fails its check, or does not run on your machine, is not installed. A session that cannot move stays on its version, and the command says why and exits with 1.
+- `plasmux upgrade --sessions` only moves the open sessions, for when you installed plasmux another way. A session started by 0.2.0 or older cannot move.
+- plasmux never looks for a new version by itself.
+
 ## Known limits
 
 - plasmux is young and has had little use outside its own tests. Blood, the language it is written in, is pre-alpha.
