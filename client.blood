@@ -121,13 +121,17 @@ priv fn dial_running(session: str) -> std.os.Fd from {} needs { System } fails {
     dial(path)?
 }
 
-/// Whether a server answers, as it does before it renews its holder.
+/// Whether a server answers, as it does before it renews its holder. Connecting proves nothing: the
+/// system may still accept that for one that has just been killed.
 priv fn is_answering(session: str) -> bool needs { System } {
-    try {
-        std.sys.Net.close_quiet(dial(socket_path(session)?)?)
-        true
-    } catch { Refused { .. } | std.sys.IoError { .. } => false }
+    let fd = try { dial(socket_path(session)?)? } catch { Refused { .. } | std.sys.IoError { .. } => return false }
+    let ok = try { let _ = ask(fd, Request { cmd: "version" }, ANSWERING_NS)?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.Net.close_quiet(move fd)
+    ok
 }
+
+/// A new server may first have a lot to read.
+priv const ANSWERING_NS: u64 = 10_000_000_000
 
 // Attach
 

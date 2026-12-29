@@ -214,8 +214,10 @@ def main():
     run("send", under, "", "--enter")
     rows = lambda: run("read", under, "--lines", "9000")[1]
     check("nor the history under a full-screen program", until(lambda: "row 1." in rows() and "row 3000." in rows()), rows()[:300])
-    numbers = [int(n) for n in re.findall(r"^n(\d+)\.$", run("read", count, "--lines", "9000")[1], re.M)]
-    check("no output is lost or doubled", len(numbers) > 500 and numbers == list(range(numbers[0], numbers[-1] + 1)), numbers[:5])
+    counted = lambda: [int(n) for n in re.findall(r"^n(\d+)\.$", run("read", count, "--lines", "9000")[1], re.M)]
+    check("a busy program goes on", until(lambda: len(counted()) > 500, 20), len(counted()))
+    numbers = counted()
+    check("no output is lost or doubled", all(b == a + 1 for a, b in zip(numbers, numbers[1:])), [(a, b) for a, b in zip(numbers, numbers[1:]) if b != a + 1])
     check("a wait goes on", waiting.poll() is None, waiting.poll())
     run("send", ends, "", "--enter")
     check("and hears the program's own exit code", waiting.wait(20) == 7, waiting.returncode)
