@@ -142,3 +142,23 @@ test "the search can be drawn at every size, and keeps its bar in sight" {
     assert lost == 0
     assert drawn > 0
 }
+
+test "a count of any length fits in the narrowest search" {
+    let k = look_for("needle")
+    for i in 0..MOST_HITS {
+        k.hits.push(SeekHit {
+            pane: 1, name: "a", text: "needle ${i}", row: i, col: 0, up: 1, nth: 0, evicted: 0, reflow: 0, alt: false,
+        })
+    }
+    let drawn: u64 = 0
+    for total in [1000u64, 10_750, 18_446_744_073_709_551_615] {
+        k.total = total
+        for w in FOUND_COLS..60 {
+            let g = terminal.new_grid(w, FOUND_ROWS)
+            let hits: Vec<Hit> = []
+            draw_search(mut g, plasma_theme(), Rect { x: 0, y: 0, w, h: FOUND_ROWS }, k, mut hits)
+            if hits.len() > 0 { drawn += 1 }
+        }
+    }
+    assert drawn == 3 * (60 - FOUND_COLS)
+}

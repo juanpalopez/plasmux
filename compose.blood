@@ -506,6 +506,8 @@ pub fn draw_search(mut g: terminal.Grid, t: Theme, area: Rect, k: Seek, mut hits
     } else {
         "${k.total} lines"
     }
+    // In a narrow window the number alone, so that what is typed keeps some room.
+    if count.len() + 14 > w { count = "${k.total}" }
     let right = r.x + w - 2 - count.len()
     let _ = terminal.put_str(mut g, right, r.y + 1, count, ink(t.quiet, t.ground))
     let _ = terminal.put_str_fit(mut g, r.x + 2, r.y + 1, right.saturating_sub(r.x + 3), "${tail_of(k.text, w / 2)}_", bold(t.text, t.ground), .Right)
