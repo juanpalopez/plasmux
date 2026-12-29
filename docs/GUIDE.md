@@ -1,6 +1,6 @@
 # Using plasmux
 
-[Quick start](#quick-start) · [Keys](#keys) · [Mouse](#mouse) · [Copy mode](#copy-mode) · [Agents](#agents) · [Commands](#commands) · [Settings](#settings) · [Known limits](#known-limits)
+[Quick start](#quick-start) · [Keys](#keys) · [Mouse](#mouse) · [Copy mode](#copy-mode) · [Search](#search-every-pane) · [Agents](#agents) · [Commands](#commands) · [Settings](#settings) · [Known limits](#known-limits)
 
 ## Quick start
 
@@ -37,6 +37,7 @@ Press the prefix, `ctrl-b`, and then one of these. They are tmux's keys where tm
 | `x` | close the pane |
 | `[` or page up, `]` | copy mode, paste |
 | `w` | find a pane or an agent in a list |
+| `f` | search the text of every pane |
 | `a` | go to the agent that has waited for you the longest |
 | `b` | sidebar on or off |
 | `+`, `_` | wider or narrower sidebar |
@@ -73,6 +74,12 @@ A program that uses the mouse itself, such as an editor, gets it. Hold shift to 
 | `q` or escape | leave |
 
 Copied text goes to your computer's clipboard. Over SSH that needs a terminal that supports OSC 52, which most do and Apple's Terminal does not.
+
+## Search every pane
+
+`ctrl-b` and then `f` looks for text in all open panes, history included. Results appear as you type, for each pane the newest first. Move with the arrows or the wheel, and press enter or click to go to a line. That opens copy mode there, where `N` and `n` go to the matches after and before it. Capital letters make no difference.
+
+It lists up to 50 lines a pane and counts the rest. The list is not updated while it is open. Nothing is saved: text that has left a pane's history, or whose pane has closed, cannot be found.
 
 ## Agents
 
@@ -116,6 +123,7 @@ Commands work from any terminal. Inside a session they are about that session, e
 | `list` | shows every pane, its state and its folder |
 | `new [-- COMMAND ...]` | opens a tab and prints the pane's number. `--right` or `--down` splits instead, `--cwd DIR` and `--name NAME` set the folder and the name |
 | `read PANE` | prints its screen; `--lines N` prints the last N lines, history included |
+| `search TEXT` | finds lines in every open pane, history included. Inside a pane it covers only panes in the same folder or below it, so that an agent does not come across the output of your other projects. `--all` covers the rest. This guards against accidents: any program that runs as you can still `read` any pane |
 | `send PANE TEXT` | types text; `--enter` presses enter after it |
 | `wait PANE` | returns when the agent is blocked, done or failed. `--state idle,done` waits for other states, `--text TEXT` for text on the screen, `--exit` for the program to end. `--timeout SECONDS` sets a limit |
 | `status STATE` | says what this pane is doing: `working`, `blocked`, `done`, `idle`, `failed` or `clear`. `-m TEXT` adds a message |
@@ -133,7 +141,7 @@ echo "the tests ended with code $?"
 
 `new` starts a session if there is none. The pane closes when its program ends, so read it before that, or start a shell and `send` the command to it.
 
-**JSON.** Every command takes `--json`. `list`, `theme` and `hooks` answer with a list, and the others with an object such as `{"ok":true,"pane":3}`. A failure is `{"ok":false,"error":"there is no pane 9"}`. After `--`, words belong to the text or the program: `plasmux send 3 -- --json`.
+**JSON.** Every command takes `--json`. `search` answers with `total` and up to 1,000 `hits`, each with its `pane`, `title`, `text` and `lines`, the number to give `read --lines` to see it. `list`, `theme` and `hooks` answer with a list, and the others with an object such as `{"ok":true,"pane":3}`. A failure is `{"ok":false,"error":"there is no pane 9"}`. After `--`, words belong to the text or the program: `plasmux send 3 -- --json`.
 
 **Exit codes**
 

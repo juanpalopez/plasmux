@@ -6,6 +6,11 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ## [Unreleased]
 
+### Added
+
+- Search every open pane at once, history included, with `ctrl-b` and then `f`, the key tmux uses to find text. Enter goes to the line.
+- `plasmux search TEXT` does the same for scripts and agents. Inside a pane it covers the panes of the same folder, and `--all` covers the rest.
+
 ## [0.2.0] - 2026-12-28
 
 ### Added

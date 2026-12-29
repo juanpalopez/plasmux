@@ -27,6 +27,8 @@ pub enum Action {
     SidebarBy(bool)
     /// Opens the list that finds a pane.
     Find
+    /// Opens the search of every pane.
+    Search
     NextTheme
     NextBlocked
     Rename

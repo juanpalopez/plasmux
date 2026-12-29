@@ -21,6 +21,7 @@ The approach follows [Blood Browser](https://github.com/context-dot-dev/blood-br
 - Sessions run in the background. Close the terminal or detach, and everything keeps running.
 - A sidebar shows which agents are working, blocked or done. One key goes to the one that has waited longest.
 - Commands let scripts and agents open panes, read them, type into them and wait for them.
+- One search across every open pane and its history.
 - Copy mode with vi keys and search, 10,000 lines of history, and the system clipboard.
 - Programs keep running if the background server crashes. A new server takes over, with the last 200 lines of each pane's history.
 - Tabs, splits and folders come back after a restart of the computer. The programs in them do not.
@@ -63,6 +64,7 @@ Run `plasmux` to open your session and again to come back to it. `plasmux -s wor
 | arrows or `h` `j` `k` `l` | move between panes (`ctrl-arrows` resize) |
 | `z`, `x`, `&` | zoom, close the pane, close the tab |
 | `w` | find a pane or an agent in a list, blocked ones first |
+| `f` | search the text of every pane |
 | `a` | go to the agent that has waited for you the longest |
 | `[` or page up, `]` | copy mode, paste |
 | `b`, `T`, `,` | sidebar on or off, next theme, rename the tab |

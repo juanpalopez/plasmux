@@ -28,7 +28,7 @@ pub enum CopyStep {
     Take(str)
 }
 
-priv fn evicted(t: vt.Terminal) -> u64 { if t.is_alt_screen() { 0 } else { t.primary.evicted_rows } }
+pub fn evicted(t: vt.Terminal) -> u64 { if t.is_alt_screen() { 0 } else { t.primary.evicted_rows } }
 
 priv fn view_top(t: vt.Terminal) -> u64 { t.scrollback_len().saturating_sub(t.viewport_offset()) }
 
