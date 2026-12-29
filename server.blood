@@ -794,7 +794,7 @@ priv fn note_exit(mut s: Server, pane: u64, status: pty.ExitStatus) {
 }
 
 /// Sees off the programs whose panes have closed. Returns when to look again, or 0.
-priv fn see_off(mut s: Server, now: u64) -> u64 needs { pty.PtySys, Handoff, std.os.Libc } {
+priv fn see_off(mut s: Server, now: u64) -> u64 needs { pty.PtySys, Handoff, std.sys.Fs, std.os.Libc } {
     let i: u64 = 0
     while i < s.leaving.len() {
         let done = s.leaving[i].pty.try_wait()

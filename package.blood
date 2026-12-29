@@ -15,10 +15,12 @@ Package {
     ]
     // `proc_pidinfo` is how macOS answers which directory a shell is in; Linux has /proc for that.
     // `syscall` opens a Linux pidfd, which says when a program ends without having to ask.
-    // `plasmux_*` is handoff.c, which passes an open terminal to another process.
+    // The rest is in handoff.blood, which passes an open terminal to another process.
     ffi: Ffi {
-        symbols: ["proc_pidinfo", "tcgetpgrp", "syscall", "plasmux_*"]
-        macos: Link { c_sources: ["handoff.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"] }
-        linux: Link { c_sources: ["handoff.c"], c_flags: ["-std=c11", "-Wall", "-Wextra", "-Werror"] }
+        symbols: [
+            "proc_pidinfo", "tcgetpgrp", "syscall"
+            "malloc", "free", "memcpy", "sendmsg", "recvmsg", "setsockopt", "fcntl", "close", "ioctl"
+            "getsid", "getpgid", "kill", "proc_listallpids"
+        ]
     }
 }
