@@ -28,6 +28,10 @@ pub const H_DONE: u8 = 7
 /// draws on, over the one in `H_SCREEN`.
 pub const H_OVER: u8 = 8
 
+/// Server to holder: it is about to become another version of plasmux. The holder answers `H_DONE`
+/// once it has everything that came before. One from before 0.3 says nothing.
+pub const H_MOVE: u8 = 9
+
 /// More than any session has. Past it, terminals are not kept.
 priv const MOST_HELD: u64 = 4096
 /// A server gone this often in this time is not started again until a person asks.
@@ -220,6 +224,8 @@ pub struct Held {
 pub struct Holder {
     pub held: Vec<Held>
     pub ended: bool
+    /// The server goes on as another program, so its link will end and that is no crash.
+    pub moving: bool
 }
 
 priv fn held_index(h: Holder, pane: u64) -> Option<u64> {
@@ -262,6 +268,10 @@ pub fn hear_server(mut h: Holder, mut l: Link) needs { std.os.Libc } {
             H_OVER => if held_index(h, t.pane) is .Some(i) { h.held[i].over = copy_of(l.rx.view_range(t.from, t.to)) },
             H_FREE => if held_index(h, t.pane) is .Some(i) { let_go(mut h, i) },
             H_END => h.ended = true,
+            H_MOVE => {
+                h.moving = true
+                link_put(mut l, H_DONE, 0, [])
+            }
             _ => (),
         }
     }
@@ -306,7 +316,7 @@ priv fn keep_at(session: str, path: str) needs { System, Native } fails { std.sy
     std.sys.Fs.remove(path) ?? ()
     let listener = std.os.into_raw(std.sys.Unix.listen_with_mode(path, 8, 384)?)
     unblock(listener)
-    let h = Holder { held: [], ended: false }
+    let h = Holder { held: [], ended: false, moving: false }
     let ran: Result<(), std.sys.IoError> = try { keep(mut h, session, listener)?; .Ok(()) } catch { e => .Err(e) }
     std.sys.Fs.remove(path) ?? ()
     drop_fd(listener)
@@ -355,7 +365,8 @@ priv fn keep(mut h: Holder, session: str, listener: i32) needs { System, Native 
             met = true
             expected = 0
             // There is only ever one, so the one before has ended, even if that is not known yet.
-            if server.fd >= 0 { note_crash(mut crashes) }
+            if server.fd >= 0 && !h.moving { note_crash(mut crashes) }
+            h.moving = false
             forget_link(mut poll, mut server)
             // It is watched under another name from now on.
             let fd = callers[i].fd
@@ -389,6 +400,11 @@ priv fn keep(mut h: Holder, session: str, listener: i32) needs { System, Native 
         if lost {
             forget_link(mut poll, mut server)
             if h.held.is_empty() { break }
+        }
+        if lost && h.moving {
+            h.moving = false
+            expected = std.perf.now_ns() + TAKE_NS
+            continue
         }
         // One that ended before it could call counts as well.
         if lost || (expected != 0 && std.perf.now_ns() >= expected) {
@@ -487,6 +503,13 @@ priv const KEPT_LINES: u64 = 200
 priv const KEEP_QUIET_NS: u64 = 250_000_000
 priv const KEEP_BUSY_NS: u64 = 2_000_000_000
 priv const MOST_SCREEN: u64 = 1_048_576
+/// The same when the server becomes another version and takes the history along: for one pane, and
+/// for all together. The holder gives everything back at once, and that must fit in `LINK_BACKLOG`.
+priv const MOST_GIVEN: u64 = 16_000_000
+priv const MOST_GIVEN_ALL: u64 = 40_000_000
+/// How long the holder may take to read all that, and then to answer.
+priv const GIVE_NS: u64 = 10_000_000_000
+priv const ANSWER_NS: u64 = 2_000_000_000
 /// Between two tries to reach a holder that has just been started, and for how long.
 priv const CALL_NS: u64 = 5_000_000
 priv const CALLING_NS: u64 = 3_000_000_000
@@ -731,6 +754,72 @@ priv fn copy_panes(mut s: Server, now: u64) -> u64 needs { System, Native } {
         if text.len() <= MOST_SCREEN { link_put(mut s.hold, kind, s.panes[i].id, text.view_of()) }
     }
     next
+}
+
+/// Sends everything queued, waiting for the holder to take it. Returns false when it does not.
+priv fn push_all(mut l: Link, end: u64) -> bool needs { System, Native } {
+    loop {
+        link_flush(mut l)
+        if l.gone { return false }
+        if !link_behind(l) { return true }
+        if std.perf.now_ns() >= end { return false }
+        std.time.sleep(std.time.millis(1))
+    }
+}
+
+/// Gives the holder all that is known of every pane, with as much history as fits, and waits until it
+/// has it. Returns why not, or "". Nothing may be read from a pane after this.
+pub fn hold_all(mut s: Server) -> str needs { System, Native } {
+    let end = std.perf.now_ns() + GIVE_NS
+    let behind = "the process that keeps this session's programs does not answer"
+    if s.hold.gone { return behind }
+    let most = std.num.min<u64>(MOST_GIVEN, MOST_GIVEN_ALL / std.num.max<u64>(s.panes.len(), 1))
+    for i in 0..s.panes.len() {
+        put_note(mut s, i)
+        let lines = s.panes[i].term.scrollback_len()
+        let text = screen_text(s.panes[i].term, lines)
+        while text.len() > most && lines > 0 {
+            lines = lines / 2
+            text = screen_text(s.panes[i].term, lines)
+        }
+        let kind = if s.panes[i].term.is_alt_screen() { H_OVER } else { H_SCREEN }
+        link_put(mut s.hold, kind, s.panes[i].id, text.view_of())
+        if !push_all(mut s.hold, end) { return behind }
+    }
+    link_put(mut s.hold, H_MOVE, 0, [])
+    if !push_all(mut s.hold, end) { return behind }
+    let quiet = std.perf.now_ns() + ANSWER_NS
+    while std.perf.now_ns() < quiet {
+        link_read(mut s.hold)
+        if s.hold.gone { return behind }
+        if link_next(mut s.hold, 0) is .Some(t) {
+            link_done(mut s.hold, t.to)
+            if t.kind == H_DONE { return "" }
+        }
+        std.time.sleep(std.time.millis(1))
+    }
+    // An old one does not know the question, and has long read what came before it.
+    ""
+}
+
+/// Ends a holder that an earlier version started, now that the server has every terminal. A new one
+/// is started the next time the server looks.
+pub fn renew_holder(mut s: Server) needs { System, Native } {
+    if s.hold.gone { return }
+    let pid = other_end(s.hold.fd)
+    link_put(mut s.hold, H_END, 0, [])
+    let end = std.perf.now_ns() + ANSWER_NS
+    if push_all(mut s.hold, end) {
+        while !s.hold.gone && std.perf.now_ns() < end {
+            read_holder(mut s)
+            std.time.sleep(std.time.millis(1))
+        }
+        // A new holder needs the lock that this one has until it ends, and this process may be its
+        // parent.
+        while !has_ended(pid) && std.perf.now_ns() < end { std.time.sleep(std.time.millis(1)) }
+        let _ = reap_soon(pid, ENDING_MS)
+    }
+    link_close(mut s.hold)
 }
 
 /// Tells the holder that this session is over, so that it lets everything go.

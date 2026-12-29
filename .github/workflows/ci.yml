@@ -37,6 +37,8 @@ jobs:
           ./out/plasmux --version
       - name: Drive the built program in a real terminal
         run: python3 e2e/drive.py out/plasmux
+      - name: Upgrade it while programs run
+        run: python3 e2e/upgrade.py out/plasmux
       # Sizes, not speeds: shared runners are too noisy to time anything. The limits leave some room
       # above bench/RESULTS.md. Raise one only with the reason in the pull request.
       - name: Check size, memory and idle wakeups

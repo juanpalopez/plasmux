@@ -9,6 +9,8 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 ### Added
 
 - Search every open pane at once, history included, with `ctrl-b` and then `f`, the key tmux uses to find text. Enter goes to the line.
+- `plasmux upgrade` installs the latest release and moves open sessions to it while their programs run on, with their history and exit codes. A session that 0.2.0 or older started cannot move; it stays as it is until `plasmux stop`.
+- `plasmux wait` carries on when the background server crashes or is upgraded.
 - `plasmux search TEXT` does the same for scripts and agents. Inside a pane it covers the panes of the same folder, and `--all` covers the rest.
 
 ## [0.2.0] - 2026-12-28

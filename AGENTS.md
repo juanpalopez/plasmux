@@ -15,6 +15,7 @@ blood lint
 mkdir -p out && blood build -o out/plasmux --release --opt z
 ./out/plasmux --version
 python3 e2e/drive.py out/plasmux  # drives the built program in a real terminal
+python3 e2e/upgrade.py out/plasmux # moves an open session to a made-up new version
 python3 e2e/fuzz.py out/plasmux   # throws nonsense at it for 30 seconds
 ```
 
@@ -42,9 +43,9 @@ cd tools/homepage && npm ci && npx playwright install chromium && node check.mjs
 
 ## Architecture
 
-`client.blood` attaches a terminal, `server.blood` runs the loop, `control.blood` handles input and commands, `compose.blood` draws, `wire.blood` is the socket protocol, `hold.blood` is the holder and the server's side of it. The rest is logic without I/O.
+`client.blood` attaches a terminal, `server.blood` runs the loop, `control.blood` handles input and commands, `compose.blood` draws, `wire.blood` is the socket protocol, `hold.blood` is the holder and the server's side of it, `upgrade.blood` installs a release and moves open sessions to it. The rest is logic without I/O.
 
-- One binary, three roles: a background server owns shells, screens, layout and agent state. Clients attach, draw and detach. Closing a client never stops a program. A small holder keeps a copy of every open terminal and starts a new server if the server dies.
+- One binary, three roles: a background server owns shells, screens, layout and agent state. Clients attach, draw and detach. Closing a client never stops a program. A small holder keeps a copy of every open terminal and starts a new server if the server dies. An upgrade replaces both: the server becomes the new program in the same process, so versions must understand each other's holder frames, `PaneNote` and `Over`.
 - The server runs one event loop on one thread. Add threads only when a benchmark shows the need.
 - An idle server sleeps with no timers. Do not add polling.
 - Each pane gets a limited read per turn, and typed input goes first, so a noisy pane cannot delay another.

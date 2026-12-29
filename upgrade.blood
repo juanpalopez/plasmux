@@ -1,0 +1,226 @@
+/// `plasmux upgrade`: installs the latest release, and moves open sessions to it while their
+/// programs run on. Nothing here runs unless a person asks for it.
+namespace plasmux
+
+priv const RELEASES: str = "https://github.com/juanpalopez/plasmux/releases"
+priv const CHANGES: str = "https://raw.githubusercontent.com/juanpalopez/plasmux"
+/// How long an open session may take to say its version, and to become another one.
+priv const TELL_NS: u64 = 3_000_000_000
+priv const MOVE_NS: u64 = 20_000_000_000
+priv const LOOK_MS: i64 = 10
+
+/// The parts of a version, `X.Y.Z` or `X.Y.Z-rc.N`. A final version has the highest last part.
+priv fn version_parts(v: str) -> Option<Vec<u64>> {
+    let plain = v.clone()
+    let last = std.u64.MAX
+    let cut: Option<u64> = try { .Some(v.find("-rc.")?) } catch { NotFound {} => .None }
+    if cut is .Some(at) {
+        plain = v[0..at].clone()
+        let .Some(n) = parse_id(v[at + 4..v.len()]) else { return .None }
+        last = n
+    }
+    let all: Vec<u64> = []
+    for part in plain.split(".") {
+        let .Some(n) = parse_id(part) else { return .None }
+        all.push(n)
+    }
+    if all.len() != 3 { return .None }
+    all.push(last)
+    .Some(all)
+}
+
+pub fn is_version(v: str) -> bool { version_parts(v) is .Some(_) }
+
+/// Whether version `a` comes after `b`. False when either makes no sense.
+pub fn is_newer(a: str, b: str) -> bool {
+    let .Some(x) = version_parts(a) else { return false }
+    let .Some(y) = version_parts(b) else { return false }
+    for i in 0..4u64 {
+        if x[i] != y[i] { return x[i] > y[i] }
+    }
+    false
+}
+
+/// The version at the end of a release's address, or "".
+pub fn version_of_address(address: str) -> str {
+    let last = leaf(address.trim())
+    let v = if last.starts_with("v") { last[1..last.len()].clone() } else { last }
+    if is_version(v) { v } else { "" }
+}
+
+/// What a changelog says about the versions after `from`, up to `to`.
+pub fn changes_between(log: str, from: str, to: str) -> str {
+    let out = ""
+    let inside = false
+    for raw in log.split("\n") {
+        let line = plain_label(raw, 2000)
+        if line.starts_with("## [") {
+            let v = line[4..line.find("]") ?? line.len()]
+            inside = is_newer(v, from) && !is_newer(v, to)
+        }
+        if inside { out.push("${line}\n") }
+    }
+    out.trim_end().clone()
+}
+
+@derive(Eq, Show, std.Json)
+struct Moved {
+    session: str
+    moved: bool
+    /// The version it had, or "" for one that is too old to say.
+    from: str
+    error: str = ""
+}
+
+@derive(std.Json)
+struct Upgraded {
+    ok: bool
+    /// As every command says why it failed.
+    error: str
+    version: str
+    sessions: Vec<Moved>
+}
+
+/// This process's environment with some values changed.
+priv fn env_with(changes: Vec<(str, str)>) -> Vec<str> needs { std.sys.Env } {
+    let all: Vec<str> = []
+    for (key, value) in std.sys.Env.vars() {
+        let ours = false
+        for (k, _) in changes { if k == key { ours = true } }
+        if !ours { all.push("${key}=${value}") }
+    }
+    for (k, v) in changes { all.push("${k}=${v}") }
+    all
+}
+
+/// What curl answers for `args`, or nothing when it fails.
+priv fn curl(args: Vec<str>, quiet: bool) -> Option<str> needs { System } {
+    let cmd = std.sys.command("curl")
+    cmd.args = ["-fsSL", "--retry", "2", "--max-time", "60"]
+    for a in args { cmd.args.push(a.clone()) }
+    cmd.stderr = if quiet { .Null } else { .Inherit }
+    try { .Some(std.sys.Process.run(cmd)?.stdout) } catch {
+        std.sys.IoError { .. } => .None,
+        std.sys.Nonzero { .. } => .None,
+    }
+}
+
+/// Runs `program` where the person sees what it says, unless `quiet`. Returns its exit code.
+priv fn run_shown(program: str, args: Vec<str>, env: Vec<str>, quiet: bool) -> u8 needs { System } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.env = .Some(env.clone())
+    cmd.stdout = if quiet { .Null } else { .Inherit }
+    cmd.stderr = .Inherit
+    try { if std.sys.Process.run_status(cmd)?.status is .Code { code } { code } else { 1 } } catch { std.sys.IoError { .. } => 127 }
+}
+
+pub fn run_upgrade(sessions_only: bool, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    let me = std.sys.Process.self_path()?
+    me = std.sys.Fs.resolve(me) ?? me
+    if sessions_only { return move_sessions(me, json)? }
+    // The install script takes the same settings, so that a mirror or one version can be chosen.
+    let base = std.sys.Env.var("PLASMUX_BASE_URL") ?? ""
+    let wanted = version_of_address(std.sys.Env.var("PLASMUX_VERSION") ?? "")
+    if wanted.len() == 0 {
+        let address = curl(["-I", "-o", "/dev/null", "-w", "%{url_effective}", "${RELEASES}/latest"], false) ?? ""
+        wanted = version_of_address(address)
+        if wanted.len() == 0 { return trouble("could not find out the latest version at ${RELEASES}", 1, json)? }
+    }
+    if !is_newer(wanted, VERSION) {
+        if !json { std.sys.Stdio.write_out("plasmux ${VERSION} is installed, and ${wanted} is not newer.\n")? }
+        return move_sessions(me, json)?
+    }
+    if leaf(me) != "plasmux" { return trouble("this program is ${me}, and an upgrade replaces only one called plasmux", 1, json)? }
+    if base.len() == 0 { base = "${RELEASES}/download/v${wanted}" }
+    let script = curl(["${base}/install.sh"], false) ?? ""
+    if script.len() == 0 { return trouble("could not download ${base}/install.sh; nothing was changed", 1, json)? }
+    let dir = me[0..me.len() - "/plasmux".len()].clone()
+    let env = env_with([("PLASMUX_INSTALL_DIR", if dir.len() == 0 { "/" } else { dir }), ("PLASMUX_VERSION", wanted.clone()), ("PLASMUX_BASE_URL", base)])
+    if run_shown("sh", ["-c", script], env, json) != 0 {
+        return trouble("the install did not finish; you still have plasmux ${VERSION}", 1, json)?
+    }
+    if !json {
+        let log = curl(["${CHANGES}/v${wanted}/CHANGELOG.md"], true) ?? ""
+        let news = changes_between(log, VERSION, wanted)
+        std.sys.Stdio.write_out(if news.len() > 0 { "\n${news}\n\n" } else { "What changed: ${RELEASES}/tag/v${wanted}\n" })?
+    }
+    // The new version knows best how to take over from this one.
+    let args: Vec<str> = ["upgrade", "--sessions"]
+    if json { args.push("--json") }
+    run_shown(me, args, env_with([]), false)
+}
+
+/// The version of the server at `path`: nothing when none answers, "" when it is too old to say.
+priv fn version_at(path: str) -> Option<str> needs { System } {
+    let r = ask_at(path, Request { cmd: "version" }, TELL_NS)
+    if r is .Some(reply) { .Some(if reply.ok { reply.text } else { "" }) } else { .None }
+}
+
+priv fn ask_at(path: str, r: Request, limit_ns: u64) -> Option<Reply> needs { System } {
+    let fd = try { dial(path)? } catch { std.sys.IoError { .. } => return .None }
+    let answer: Option<Reply> = try { .Some(ask(fd, r, limit_ns)?) } catch { std.sys.IoError { .. } => .None }
+    std.sys.Net.close_quiet(move fd)
+    answer
+}
+
+/// Has every open session go on as the program `me`, which is this one.
+priv fn move_sessions(me: str, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    let dir = try { socket_dir()? } catch { Refused { why } => return trouble(why, 1, json)? }
+    let all: Vec<Moved> = []
+    for e in std.sys.Fs.list(dir)? {
+        if !e.name.ends_with(".sock") { continue }
+        let session = e.name[0..e.name.len() - ".sock".len()].clone()
+        if !is_session_name(session) { continue }
+        let path = "${dir}/${e.name}"
+        // Left behind by a session that is gone.
+        let there = try { std.sys.Net.close_quiet(dial(path)?); true } catch { std.sys.IoError { .. } => false }
+        if !there { continue }
+        let .Some(from) = version_at(path) else {
+            all.push(Moved { session, moved: false, from: "", error: "it does not answer" })
+            continue
+        }
+        if from == VERSION { continue }
+        let m = Moved { session, moved: false, from }
+        if m.from.len() == 0 {
+            m.error = "it was started by a version that cannot move while programs run, so it stays as it is until 'plasmux -s ${m.session} stop', which ends them"
+        } else {
+            move_one(path, me, mut m)
+        }
+        all.push(m)
+    }
+    let failed = false
+    let text = ""
+    for m in all {
+        if !m.moved { failed = true }
+        text.push(if m.moved {
+            "Session ${m.session} went from ${m.from} to ${VERSION}. Its programs are still running.\n"
+        } else {
+            "Session ${m.session} did not move: ${m.error}.\n"
+        })
+    }
+    if json {
+        std.sys.Stdio.write_out("${std.json.encode(Upgraded { ok: !failed, error: if failed { "not every session moved" } else { "" }, version: VERSION, sessions: all })}\n")?
+    } else {
+        std.sys.Stdio.write_out(text)?
+    }
+    if failed { 1 } else { 0 }
+}
+
+priv fn move_one(path: str, me: str, mut m: Moved) needs { System } {
+    // It answers only when it cannot.
+    if ask_at(path, Request { cmd: "move", text: me.clone() }, MOVE_NS) is .Some(reply) {
+        m.error = reply.error.clone()
+        return
+    }
+    let end = std.perf.now_ns() + MOVE_NS
+    while std.perf.now_ns() < end {
+        if version_at(path) is .Some(now) {
+            m.moved = now == VERSION
+            if !m.moved { m.error = "it still runs ${now}" }
+            return
+        }
+        std.time.sleep(std.time.millis(LOOK_MS))
+    }
+    m.error = "it does not answer; ${state_dir()}/${m.session}.log may say why"
+}

@@ -40,7 +40,7 @@ pub fn socket_path(session: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.
 }
 
 /// Connects to the session, or fails when no server answers there.
-priv fn dial(path: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError } {
+pub fn dial(path: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError } {
     let fd = std.sys.Unix.connect(path)?
     let mine = try { std.sys.Unix.peer(fd)?.uid() == my_uid() } catch { std.sys.IoError { .. } => false }
     if !mine {
@@ -115,8 +115,17 @@ priv fn dial_running(session: str) -> std.os.Fd from {} needs { System } fails {
     let path = socket_path(session)?
     let first: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
     if move first is .Some(fd) { return fd }
-    if !is_held(session) { fail std.sys.io(.NotFound, session) }
-    dial_or_start(session)?
+    if is_held(session) { return dial_or_start(session)? }
+    // It may have been changing versions, which ends with a new holder.
+    dial(path)?
+}
+
+/// Whether a server answers, as it does before it renews its holder.
+priv fn is_answering(session: str) -> bool needs { System } {
+    try {
+        std.sys.Net.close_quiet(dial(socket_path(session)?)?)
+        true
+    } catch { Refused { .. } | std.sys.IoError { .. } => false }
 }
 
 // Attach
@@ -345,7 +354,7 @@ pub fn attach_here(session: str, here: Inside) -> u8 needs { Screen } {
         losses.push(std.perf.now_ns())
         if losses.len() > LOSSES { losses.drop_front(1) }
         if losses.len() == LOSSES && losses[LOSSES - 1] - losses[0] < LOSSES_NS { break }
-        if !is_held(session) { break }
+        if !is_held(session) && !is_answering(session) { break }
         let again: Option<std.os.Fd> = try { .Some(dial_or_start(session)?) } catch { Refused { .. } | std.sys.IoError { .. } => .None }
         match move again {
             .None => break,
@@ -371,7 +380,7 @@ pub fn attach_here(session: str, here: Inside) -> u8 needs { Screen } {
 
 /// Sends one request and waits for its answer. `limit_ns` of 0 waits for as long as it takes;
 /// running out of time fails with `TimedOut`.
-priv fn ask(fd: std.os.Fd, r: Request, limit_ns: u64) -> Reply needs { System } fails { std.sys.IoError } {
+pub fn ask(fd: std.os.Fd, r: Request, limit_ns: u64) -> Reply needs { System } fails { std.sys.IoError } {
     let out = std.bytes.Bytes.new()
     let text = std.json.encode(r)
     put_frame(mut out, K_COMMAND, text)
@@ -406,18 +415,37 @@ struct Unanswered {
 
 /// Runs one request against a session. Only `new` may start the session.
 priv fn request(session: str, r: Request, limit_ns: u64) -> Reply needs { System } fails { Unanswered } {
+    // A wait goes on when its session gets a new server, as an upgrade gives it.
+    if r.cmd == "wait" { return wait_on(session, r, limit_ns)? }
+    let answer = request_once(session, r, limit_ns)?
+    answer ?? fail Unanswered { why: LOST, code: 1 }
+}
+
+priv const LOST: str = "the session ended before it answered"
+
+priv fn wait_on(session: str, r: Request, limit_ns: u64) -> Reply needs { System } fails { Unanswered } {
+    let end = std.perf.now_ns() + limit_ns
+    for _ in 0..LOSSES {
+        let left = if limit_ns == 0 { 0 } else { std.num.max<u64>(end.saturating_sub(std.perf.now_ns()), 1) }
+        if request_once(session, r, left)? is .Some(reply) { return reply }
+    }
+    fail Unanswered { why: LOST, code: 1 }
+}
+
+/// The same, or nothing when the server went away before it answered.
+priv fn request_once(session: str, r: Request, limit_ns: u64) -> Option<Reply> needs { System } fails { Unanswered } {
     let fd = try {
         if r.cmd == "new" { dial_or_start(session)? } else { dial_running(session)? }
     } catch {
         Refused { why } => fail Unanswered { why, code: 1 },
         std.sys.IoError { .. } => fail Unanswered { why: "no session '${session}' is running", code: 1 },
     }
-    let answer: Result<Reply, Unanswered> = try { .Ok(ask(fd, r, limit_ns)?) } catch {
-        std.sys.IoError { kind, .. } => .Err(if kind is .TimedOut {
-            Unanswered { why: "timed out", code: TIMED_OUT }
+    let answer: Result<Option<Reply>, Unanswered> = try { .Ok(.Some(ask(fd, r, limit_ns)?)) } catch {
+        std.sys.IoError { kind, .. } => if kind is .TimedOut {
+            .Err(Unanswered { why: "timed out", code: TIMED_OUT })
         } else {
-            Unanswered { why: "the session ended before it answered", code: 1 }
-        }),
+            .Ok(.None)
+        },
     }
     std.sys.Net.close_quiet(move fd)
     answer?
@@ -645,12 +673,25 @@ priv fn edit_hooks(agent: Agent, path: str, add: bool) needs { System } fails { 
 
 // Server
 
-pub fn run_server(session: str, again: bool) -> u8 needs { System, Native } fails { std.sys.IoError } {
+pub fn run_server(session: str, again: bool, told: str) -> u8 needs { System, Native } fails { std.sys.IoError } {
     let dir = try { socket_dir()? } catch { Refused { why } => { say(why); return 1 } }
     let path = "${dir}/${session}.sock"
     // Held for as long as this server lives, so that a session never has two.
-    let lock = std.sys.Fs.open("${dir}/${session}.lock", .ReadWriteCreate)?
+    let over = std.json.decode<Over>(told) ?? Over {}
     let alone = false
+    if over.lock > 2 {
+        // This process was the session's server until a moment ago, and still has the lock.
+        pass_on_exec(over.lock, false)
+        let kept = std.os.from_raw(over.lock)
+        alone = try { std.sys.Fs.lock(kept, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
+        if alone {
+            let code = serve_or_say(session, path, kept.borrow().raw_fd(), .Some(over))
+            std.sys.Fs.close_quiet(move kept)
+            return code
+        }
+        let _ = std.os.into_raw(move kept)
+    }
+    let lock = std.sys.Fs.open("${dir}/${session}.lock", .ReadWriteCreate)?
     // The server before this one may not be quite gone.
     for _ in 0..(if again { 100u64 } else { 1u64 }) {
         alone = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
@@ -658,9 +699,7 @@ pub fn run_server(session: str, again: bool) -> u8 needs { System, Native } fail
         std.time.sleep(std.time.millis(START_PAUSE_MS))
     }
     let code: u8 = if alone {
-        try { serve_at(session, path)?; 0 } catch {
-            std.sys.IoError { kind, .. } => { say("the server failed: ${kind}"); 1 }
-        }
+        serve_or_say(session, path, lock.borrow().raw_fd(), .None)
     } else {
         0
     }
@@ -668,12 +707,20 @@ pub fn run_server(session: str, again: bool) -> u8 needs { System, Native } fail
     code
 }
 
-priv fn serve_at(session: str, path: str) needs { System, Native } fails { std.sys.IoError } {
+priv fn serve_or_say(session: str, path: str, lock: i32, over: Option<Over>) -> u8 needs { System, Native } {
+    try { serve_at(session, path, lock, over)?; 0 } catch {
+        std.sys.IoError { kind, .. } => { say("the server failed: ${kind}"); 1 }
+    }
+}
+
+priv fn serve_at(session: str, path: str, lock: i32, over: Option<Over>) needs { System, Native } fails { std.sys.IoError } {
     std.sys.Fs.remove(path) ?? ()
     let listener = std.os.into_raw(std.sys.Unix.listen_with_mode(path, 64, 384)?)
     unblock(listener)
     let poll = std.sys.Poll.open()?
     let s = server_new(session, path, "${state_dir()}/${session}.json", move poll)
+    s.lock = lock
+    if over is .Some(o) { s.exits = o.exits() }
     s.home = std.sys.Env.var("HOME") ?? ""
     let _ = use_theme(mut s, read_theme())
     let wrong = change_keys(mut s.keys, read_keys())
@@ -692,6 +739,7 @@ priv fn serve_at(session: str, path: str) needs { System, Native } fails { std.s
         }
     }
     if back.len() > 0 { let _ = resume(mut s, move back) }
+    if over is .Some(_) { renew_holder(mut s) }
     let ran: Result<(), std.sys.IoError> = try { serve(mut s, listener, my_uid())?; .Ok(()) } catch { e => .Err(e) }
     std.sys.Fs.remove(path) ?? ()
     if s.ended {

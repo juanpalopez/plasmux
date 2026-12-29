@@ -154,3 +154,14 @@ test "descriptors are read only from headers that make sense" {
     assert descriptors(arrived(0, 48, SCM_RIGHTS)).is_empty()
     assert descriptors(arrived(0xffff_fff0, 48, SCM_RIGHTS)).is_empty()
 }
+
+test "a parent hears how a program ended, and only once" {
+    provide { Handing } {
+        let p = pty.Pty.spawn("/bin/sh", ["-c", "exit 7"], pty.SpawnOptions.new(pty.WinSize.new(24, 80)))?
+        let pid = p.process_id().raw()
+        assert reap_soon(pid, 5000) is .Ended { status } && status is .Exited(7)
+        assert reap(pid) is .NotOurs
+        assert reap(1) is .NotOurs
+        let _ = p.close()
+    }
+}

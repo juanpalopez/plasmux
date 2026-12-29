@@ -30,6 +30,7 @@ pub extern service Handoff {
     priv fn getsid(pid: i32) -> i32 fails { std.os.Errno } = "getsid";
     priv fn getpgid(pid: i32) -> i32 fails { std.os.Errno } = "getpgid";
     priv fn kill(pid: i32, sig: i32) -> i32 = "kill";
+    priv fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 fails { std.os.Errno } = "waitpid";
     @target(os: "macos")
     priv fn proc_listallpids(@ptr mut pids: [i32], bytes: i32) -> i32 = "proc_listallpids";
 }
@@ -206,6 +207,45 @@ pub fn has_ended(pid: u32) -> bool needs { Handoff, std.sys.Fs } {
     while at > 0 && stat[at - 1] != ')' { at -= 1 }
     at > 0 && at + 1 < stat.len() && (stat[at + 1] == 'Z' || stat[at + 1] == 'X')
 }
+
+priv const WNOHANG: i32 = 1
+
+pub enum Child {
+    /// This process is not its parent, or has heard already.
+    NotOurs
+    Running
+    Ended { status: pty.ExitStatus }
+}
+
+/// What has become of process `pid`, when this process is its parent. A server that has become
+/// another version of plasmux still is. The system tells how it ended only once.
+pub fn reap(pid: u32) -> Child needs { Handoff } {
+    if pid <= 1 { return .NotOurs }
+    let bits: i32 = 0
+    let got = try { Handoff.waitpid(pid.to_i32(), mut bits, WNOHANG)? } catch { std.os.Errno { .. } => return .NotOurs }
+    if got != pid.to_i32() { return .Running }
+    let status: pty.ExitStatus = match std.sys.wait_exit(bits) {
+        .Code { code } => .Exited(code.to_u32()),
+        .Signal { number } => .Signaled(number.to_u32()),
+        .Unknown => .Unknown,
+    }
+    .Ended { status }
+}
+
+/// The same for one that has ended, or is about to: waits up to `ms` milliseconds for the system to
+/// say how, which it may do a little after it says that it has.
+pub fn reap_soon(pid: u32, ms: u64) -> Child needs { Handoff, std.sys.Clock } {
+    let now = reap(pid)
+    for _ in 0..ms {
+        if !(now is .Running) { break }
+        std.time.sleep(std.time.millis(1))
+        now = reap(pid)
+    }
+    now
+}
+
+/// Whether a program that takes this one's place finds `fd` open.
+pub fn pass_on_exec(fd: i32, on: bool) needs { Handoff } { let _ = Handoff.fcntl(fd, F_SETFD, if on { 0 } else { FD_CLOEXEC }) }
 
 priv fn every_process() -> Vec<i32> needs { Handoff, std.sys.Fs } {
     let all: Vec<i32> = []

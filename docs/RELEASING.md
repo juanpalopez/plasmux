@@ -11,7 +11,7 @@ These are the public interface:
 - the signals that agent hooks send
 - saved sessions, which a newer version must still open
 
-Speed, colours, wording for people and the Blood source code are not. Neither is the protocol between client and server, which has its own number in the code. When that number changes, a running session needs a restart to use the new version, so say so in the changelog.
+Speed, colours, wording for people and the Blood source code are not. Neither is the protocol between client and server, which has its own number in the code. When that number changes, a running session needs a restart to use the new version, so say so in the changelog. Open sessions move to a new version with `plasmux upgrade`, so what a server leaves for the next one (the holder's frames, `PaneNote`, `Over` and the saved layout) must stay readable by every later version.
 
 | Change | Before 1.0 | From 1.0 |
 | --- | --- | --- |
