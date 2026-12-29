@@ -1,0 +1,136 @@
+/// Looking for text in every open pane at once. Nothing is kept: each search reads the panes'
+/// histories as they are. No I/O.
+namespace plasmux
+
+/// How many lines one pane may add to a list, the newest ones.
+pub const PANE_HITS: u64 = 50
+/// How many lines a whole search lists. It goes on counting after that.
+pub const MOST_HITS: u64 = 1000
+/// Longer than anyone looks for, and short enough that a hostile client cannot make it costly.
+pub const LONGEST_NEEDLE: u64 = 200
+/// The least text to look for while someone is still typing it.
+pub const LEAST_NEEDLE: u64 = 2
+priv const LINE_CHARS: u64 = 300
+
+/// A line that has the text, and what it takes to find it again.
+pub struct SeekHit {
+    pub pane: u64
+    pub name: str
+    pub text: str
+    pub row: u64
+    pub col: u64
+    /// How many of the pane's last lines reach back to this one.
+    pub up: u64
+    /// Its place among all the matches, counted from the last one, which stays the same when lines
+    /// wrap anew.
+    pub nth: u64
+    pub evicted: u64
+    pub reflow: u64
+    pub alt: bool
+}
+
+/// One search, by a person who has the list open or by a command that waits for the answer.
+pub struct Seek {
+    pub text: str
+    /// Panes not looked at yet, the next one last.
+    pub left: Vec<u64>
+    pub hits: Vec<SeekHit>
+    /// Every line that matched, listed or not.
+    pub total: u64
+    pub chosen: u64
+}
+
+priv fn screen_reflow(t: vt.Terminal) -> u64 { if t.is_alt_screen() { t.alt.reflow_gen } else { t.primary.reflow_gen } }
+
+priv fn matches(t: vt.Terminal, needle: str) -> Vec<vt.SearchMatch> {
+    if t.is_alt_screen() { vt.search_find_all_icase(t.alt, needle) } else { vt.search_find_all_icase(t.primary, needle) }
+}
+
+/// Adds the lines of one pane that have `needle`, the newest first, and counts them all.
+pub fn seek_in(mut t: vt.Terminal, pane: u64, name: str, mut k: Seek) {
+    if k.text.len() == 0 { return }
+    let found = matches(t, k.text)
+    let rows = t.total_rows()
+    let cols = t.cols()
+    let kept: u64 = 0
+    let last: Option<u64> = .None
+    for i in 0..found.len() {
+        let m = found[found.len() - 1 - i]
+        if last == .Some(m.abs_row) { continue }
+        last = .Some(m.abs_row)
+        k.total += 1
+        if kept >= PANE_HITS || k.hits.len() >= MOST_HITS { continue }
+        kept += 1
+        t.set_selection(vt.Selection {
+            anchor: vt.AbsPoint.new(m.abs_row, 0), focus: vt.AbsPoint.new(m.abs_row, cols - 1), kind: .Char,
+        })
+        let text = plain_label(t.selected_text(), LINE_CHARS)
+        k.hits.push(SeekHit {
+            pane, name: name.clone(), text, row: m.abs_row, col: m.start_col, up: rows - m.abs_row, nth: i,
+            evicted: evicted(t), reflow: screen_reflow(t), alt: t.is_alt_screen(),
+        })
+    }
+    if kept > 0 { t.clear_selection() }
+}
+
+/// Moves copy mode to a line that was found, with its surroundings in view. Returns whether the
+/// line is still there.
+pub fn copy_to_hit(mut t: vt.Terminal, mut v: CopyView, h: SeekHit, needle: str) -> bool {
+    v.needle = needle.clone()
+    v.backward = true
+    let row = h.row
+    let col = h.col
+    if h.alt != t.is_alt_screen() || h.reflow != screen_reflow(t) {
+        let found = matches(t, needle)
+        if h.nth >= found.len() { return false }
+        let m = found[found.len() - 1 - h.nth]
+        row = m.abs_row
+        col = m.start_col
+    } else {
+        let lost = evicted(t).saturating_sub(h.evicted)
+        if lost > row { return false }
+        row -= lost
+    }
+    v.row = row
+    v.col = col
+    v.top = row.saturating_sub((t.total_rows() - t.scrollback_len()) / 2)
+    copy_sync(mut t, mut v)
+    true
+}
+
+/// A line in three parts: before the text looked for, the text as it stands there, and the rest.
+/// All of it is in the first part when the text goes on from another line.
+pub fn split_match(line: str, needle: str) -> (str, str, str) {
+    let n = needle.len()
+    if n == 0 || line.len() < n { return (line.clone(), "", "") }
+    for at in 0..line.len() - n + 1 {
+        let same = for i in 0..n {
+            if small(line.byte(at + i)) != small(needle.byte(i)) { break false }
+        } else { true }
+        // Equal bytes begin and end where characters do, as both are valid text.
+        if same { return (line[0..at].clone(), line[at..at + n].clone(), line[at + n..line.len()].clone()) }
+    }
+    (line.clone(), "", "")
+}
+
+priv fn small(b: u8) -> u8 { if b >= 'A' && b <= 'Z' { b + 32 } else { b } }
+
+/// The end of `text`, at most `most` characters of it, for a line whose match is far to the right.
+pub fn tail_of(text: str, most: u64) -> str {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    if n <= most { return text.clone() }
+    let out = "…"
+    let i: u64 = 0
+    for ch in text.chars() {
+        i += 1
+        if i > n - most + 1 { out.push_char(ch) }
+    }
+    out
+}
+
+/// Whether `dir` is `root` or somewhere below it.
+pub fn is_within(dir: str, root: str) -> bool {
+    if root.len() == 0 { return false }
+    dir == root || root == "/" || dir.starts_with("${root}/")
+}

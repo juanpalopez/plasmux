@@ -219,6 +219,16 @@ pub struct PaneInfo {
     pub active: bool
 }
 
+/// A line that a search found.
+@derive(Eq, Show, std.Json)
+pub struct FoundLine {
+    pub pane: u64
+    pub title: str
+    /// `read --lines` with this number reaches back to it.
+    pub lines: u64
+    pub text: str
+}
+
 @derive(Eq, Show, std.Json)
 pub struct Reply {
     pub ok: bool
@@ -227,4 +237,6 @@ pub struct Reply {
     pub text: str = ""
     pub code: u64 = 0
     pub panes: Vec<PaneInfo> = []
+    pub hits: Vec<FoundLine> = []
+    pub total: u64 = 0
 }
