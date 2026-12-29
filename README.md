@@ -41,7 +41,7 @@ An open session keeps the version it started with until you run `plasmux stop`, 
 
 ## Build from source
 
-You need Blood 0.0.25 and Clang 16 or newer, on Linux (x86-64 or arm64) or macOS 15+ with Apple silicon. See [Blood's install instructions](https://github.com/anomalyco/blood#get-started).
+You need Blood 0.0.26 and Clang 16 or newer, on Linux (x86-64 or arm64) or macOS 15+ with Apple silicon. See [Blood's install instructions](https://github.com/anomalyco/blood#get-started).
 
 ```sh
 blood pkg fetch

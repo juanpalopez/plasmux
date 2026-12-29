@@ -130,8 +130,8 @@ priv fn bold(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
 
 priv fn area_of(r: Rect) -> ui.tokens.Area { terminal.rect(r.x, r.y, r.w, r.h) }
 
-priv fn color_of(c: vt.PackedColor, plain: terminal.Color) -> terminal.Color {
-    match c.to_color() {
+priv fn color_of(c: ui.tokens.PackedColor, plain: terminal.Color) -> terminal.Color {
+    match vt.Color.from_packed(c) {
         .Default => plain,
         .Indexed(i) => if i < 16 { .Ansi { idx: i } } else { .Palette { idx: i } },
         .Rgb { r, g, b } => .Rgb { r, g, b },
@@ -194,7 +194,7 @@ pub fn draw_pane(
         for b in snap.rows[i].bg_spans {
             if b.start_col >= r.w { continue }
             let w = std.num.min<u64>(b.end_col, r.w) - b.start_col
-            let bg = color_of(vt.PackedColor.from_color(b.color), theme.ground)
+            let bg = color_of(vt.Color.to_packed(b.color), theme.ground)
             terminal.clear_rect(mut g, terminal.rect(r.x + b.start_col, y, w, 1), ink(theme.text, bg))
         }
         for run in snap.rows[i].runs {
