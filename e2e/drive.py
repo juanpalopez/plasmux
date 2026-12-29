@@ -278,6 +278,12 @@ def main():
     check("from a pane it stays in its folder", json.loads(run("search", "haystack", "--json", env=here)[1])["total"] == 0)
     check("unless asked for all", json.loads(run("search", "haystack", "--all", "--json", env=here)[1])["total"] == 1)
     check("nothing found is no failure", run("search", "no such text")[:2] == (0, ""))
+    # A shell that goes elsewhere counts as there.
+    away = run("new", "--tab", "--cwd", "/usr", "--", "sh", "-c", "cd /; echo wan''derer; exec sleep 60")[1].strip()
+    run("wait", away, "--text", "wanderer", "--timeout", "5")
+    inside = {"PLASMUX_PANE": far, "PLASMUX_SESSION": "main"}
+    check("a pane that left the folder is left out", json.loads(run("search", "wanderer", "--json", env=inside)[1])["total"] == 0)
+    run("kill", away)
     run("kill", far)
     run("focus", "1")
     t.seen = b""

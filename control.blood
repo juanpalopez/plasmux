@@ -347,20 +347,20 @@ priv fn go_to_line(mut s: Server, c: u64, at: u64) needs { System, Native } {
 
 /// Answers once every pane has been looked at. From inside a pane it covers the panes in the same
 /// folder or below it, unless `all` is asked for.
-priv fn search_by_command(mut s: Server, c: u64, r: Request) {
+priv fn search_by_command(mut s: Server, c: u64, r: Request) needs { System, Native } {
     if r.text.len() == 0 || r.text.len() > LONGEST_NEEDLE { return no(mut s, c, "search for 1 to ${LONGEST_NEEDLE} bytes of text") }
     let left: Vec<u64> = []
     let root = "/"
     if r.pane != 0 && r.place != "all" {
         let .Some(i) = pane_index(s, r.pane) else { return no(mut s, c, "there is no pane ${r.pane}") }
-        root = s.panes[i].cwd.clone()
+        root = dir_of(s.panes[i])
     }
     for t in 0..s.tabs.len() {
         let all = s.tabs[s.tabs.len() - 1 - t].layout.panes()
         for p in 0..all.len() {
             let id = all[all.len() - 1 - p]
             let .Some(i) = pane_index(s, id) else { continue }
-            if root == "/" || id == r.pane || is_within(s.panes[i].cwd, root) { left.push(id) }
+            if root == "/" || id == r.pane || is_within(dir_of(s.panes[i]), root) { left.push(id) }
         }
     }
     s.conns[c].seek = [Seek { text: r.text.clone(), left, hits: [], total: 0, chosen: 0 }]
