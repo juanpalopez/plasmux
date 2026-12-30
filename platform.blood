@@ -45,8 +45,25 @@ pub extern service Posix {
     @target(os: "linux")
     priv fn pidfd_open(nr: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
     priv fn tcgetpgrp(fd: i32) -> i32 fails { std.os.Errno } = "tcgetpgrp";
+    priv fn dup2(fd: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
+    priv fn fcntl(fd: i32, cmd: i32, ...arg: i64) -> i32 fails { std.os.Errno } = "fcntl";
     @target(os: "macos")
     priv fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut out: VnodePaths, size: i32) -> i32 = "proc_pidinfo";
+}
+
+/// `F_DUPFD_CLOEXEC`, which each system numbers its own way.
+priv const DUP_LINUX: i32 = 1030
+priv const DUP_MACOS: i32 = 67
+
+/// Another number for the same file, which programs started from here do not get. -1 when refused.
+pub fn keep_fd(fd: i32) -> i32 needs { Posix } {
+    let cmd = if std.os.target() is .MacOs { DUP_MACOS } else { DUP_LINUX }
+    try { Posix.fcntl(fd, cmd, 3)? } catch { std.os.Errno { .. } => -1 }
+}
+
+/// Makes `to` another number for the same file as `fd`.
+pub fn put_fd(fd: i32, to: i32) -> bool needs { Posix } {
+    try { Posix.dup2(fd, to)? == to } catch { std.os.Errno { .. } => false }
 }
 
 priv const SYS_PIDFD_OPEN: i64 = 434

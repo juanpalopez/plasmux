@@ -8,6 +8,7 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ### Added
 
+- `plasmux ssh HOST` opens or rejoins a session on another machine, over your own `ssh`. It comes back by itself when the link drops, and in a pane it shows how the far agents are doing in the sidebar here. plasmux opens no network port for it.
 - Search every open pane at once, history included, with `ctrl-b` and then `f`, the key tmux uses to find text. Enter goes to the line.
 - `plasmux upgrade` installs the latest release and moves open sessions to it while their programs run on, with their history and exit codes. A session that 0.2.0 or older started cannot move; it stays as it is until `plasmux stop`.
 - `plasmux wait` carries on when the background server crashes or is upgraded.

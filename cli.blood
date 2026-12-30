@@ -12,6 +12,10 @@ pub enum Command {
     /// Installs the latest release, unless `sessions_only`, and moves open sessions to it.
     Upgrade { sessions_only: bool }
     Hold
+    /// Opens or rejoins a session on another machine.
+    Ssh { host: str, clip: bool }
+    /// The far end of that. People do not type this one.
+    Relay { again: bool }
     Send(Request)
     /// A request whose answer may take a while. `limit_ns` is 0 for no limit.
     Wait { request: Request, limit_ns: u64 }
@@ -93,14 +97,18 @@ pub fn parse(args: Vec<str>, here: Inside) -> Line {
     let w = Words { list: args.clone(), at: 0, missing: "", json: false }
     let session = if here.session.len() > 0 { here.session.clone() } else { "main" }
     let word = "attach"
+    let named = false
     while w.word() is .Some(a) {
         if a == "-s" || a == "--session" {
             session = w.value(a)
+            named = true
         } else {
             word = a.clone()
             break
         }
     }
+    // A session on another machine has nothing to do with the one around this program.
+    if word == "ssh" && !named { session = "main" }
     // Pane numbers belong to a session, so this one means nothing in another.
     let there = Inside { session: session.clone(), pane: if session == here.session { here.pane } else { 0 }, cwd: here.cwd.clone() }
     let command = if w.missing.len() > 0 {
@@ -142,6 +150,8 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
             if w.word() is .Some(more) { extra(word, more) } else { .Upgrade { sessions_only: how == "--sessions" } }
         }
         "holder" => .Hold,
+        "relay" => .Relay { again: (w.word() ?? "") == "--again" },
+        "ssh" => parse_ssh(mut w),
         "list" | "ls" => if w.word() is .Some(more) { extra(word, more) } else { .List },
         "stop" => if w.word() is .Some(more) { extra(word, more) } else { .Send(Request { cmd: "stop" }) },
         "search" => parse_search(mut w, here),
@@ -233,6 +243,24 @@ priv fn parse_on_pane(word: str, pane: u64, mut w: Words) -> Command {
     .Send(r)
 }
 
+priv fn parse_ssh(mut w: Words) -> Command {
+    let host = ""
+    let clip = true
+    while w.word() is .Some(a) {
+        if a == "--no-clipboard" {
+            clip = false
+        } else if host.len() > 0 {
+            return extra("ssh", a)
+        } else if !is_host(a) {
+            return wrong("'${plain_label(a, 60)}' is not the name of a machine; put options for ssh in ~/.ssh/config")
+        } else {
+            host = a.clone()
+        }
+    }
+    if host.len() == 0 { return wrong("ssh to which machine?") }
+    .Ssh { host, clip }
+}
+
 priv fn parse_search(mut w: Words, here: Inside) -> Command {
     let r = Request { cmd: "search", pane: here.pane }
     let plain = false
@@ -310,6 +338,8 @@ pub fn help() -> str {
 usage: plasmux [-s NAME] [command]
 
   (none), attach          open the session, starting it if needed
+  ssh HOST                open or rejoin a session on another machine, over your
+                          own ssh; --no-clipboard keeps it off your clipboard
   list                    show every pane and what its agent is doing
   new [--right | --down] [--cwd DIR] [--name NAME] [-- COMMAND ...]
                           open a tab, or split the current pane
