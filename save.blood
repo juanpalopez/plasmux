@@ -62,24 +62,27 @@ pub fn write_saved(s: Server) -> str {
     std.json.encode(Saved { current: s.current, next_pane: s.next_pane, sidebar: s.side_w, panes, tabs })
 }
 
-/// Writes the session's layout when it differs from what is on disk.
-pub fn save(mut s: Server) needs { System, Posix } {
+/// The session's layout as the file should have it, or nothing when it already does.
+pub fn to_save(mut s: Server) -> Option<str> needs { System, Posix } {
     s.unsaved = false
-    if s.tabs.is_empty() { return }
+    if s.tabs.is_empty() { return .None }
     // A shell that does not report its directory is asked for it here.
     for i in 0..s.panes.len() {
         let dir = dir_of(s.panes[i])
         s.panes[i].cwd = dir
     }
     let text = write_saved(s)
-    if text == s.saved { return }
+    if text == s.saved { .None } else { .Some(text) }
+}
+
+/// Puts a layout on disk. A busy disk can take half a second to replace even a small file, so this
+/// must not hold up a server that someone is typing into.
+pub fn write_layout(dir: str, path: str, text: str) -> bool needs { std.sys.Fs } {
     try {
-        std.sys.Fs.make_dir_all(state_dir())?
-        std.sys.Fs.write_atomic(s.state_file, text)?
-        s.saved = text
-    } catch {
-        std.sys.IoError { .. } => return,
-    }
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, text)?
+        true
+    } catch { std.sys.IoError { .. } => false }
 }
 
 /// Starts the shells of a saved session. Returns false when there is nothing to bring back.

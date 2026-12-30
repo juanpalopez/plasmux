@@ -711,7 +711,7 @@ priv fn edit_hooks(agent: Agent, path: str, add: bool) needs { System } fails { 
 
 // Server
 
-pub fn run_server(session: str, again: bool, told: str) -> u8 needs { System, Native } fails { std.sys.IoError } {
+pub fn run_server(session: str, again: bool, told: str) -> u8 needs { System, Native, std.tasks.Tasks } fails { std.sys.IoError } {
     let dir = try { socket_dir()? } catch { Refused { why } => { say(why); return 1 } }
     let path = "${dir}/${session}.sock"
     // Held for as long as this server lives, so that a session never has two.
@@ -745,13 +745,13 @@ pub fn run_server(session: str, again: bool, told: str) -> u8 needs { System, Na
     code
 }
 
-priv fn serve_or_say(session: str, path: str, lock: i32, over: Option<Over>) -> u8 needs { System, Native } {
+priv fn serve_or_say(session: str, path: str, lock: i32, over: Option<Over>) -> u8 needs { System, Native, std.tasks.Tasks } {
     try { serve_at(session, path, lock, over)?; 0 } catch {
         std.sys.IoError { kind, .. } => { say("the server failed: ${kind}"); 1 }
     }
 }
 
-priv fn serve_at(session: str, path: str, lock: i32, over: Option<Over>) needs { System, Native } fails { std.sys.IoError } {
+priv fn serve_at(session: str, path: str, lock: i32, over: Option<Over>) needs { System, Native, std.tasks.Tasks } fails { std.sys.IoError } {
     std.sys.Fs.remove(path) ?? ()
     let listener = std.os.into_raw(std.sys.Unix.listen_with_mode(path, 64, 384)?)
     unblock(listener)
