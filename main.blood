@@ -36,6 +36,7 @@ priv fn run() -> u8 needs { Screen } fails { std.sys.IoError } {
         .Relay { again } => run_relay(line.session, again),
         .Hold => run_holder(line.session)?,
         .List => run_request(line.session, Request { cmd: "list" }, 0, json)?,
+        .Stop { sure } => run_stop(line.session, sure, json)?,
         .Send(r) => run_request(line.session, r, 0, json)?,
         .Wait { request, limit_ns } => run_request(line.session, request, limit_ns, json)?,
         .Status(r) => run_status(line.session, r, json)?,

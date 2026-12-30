@@ -150,7 +150,7 @@ Commands work from any terminal. Inside a session they are about that session, e
 | `status STATE` | says what this pane is doing: `working`, `blocked`, `done`, `idle`, `failed` or `clear`. `-m TEXT` adds a message |
 | `focus PANE`, `rename PANE NAME`, `kill PANE` | goes to a pane, names it, closes it |
 | `theme [NAME]`, `sound [on\|bell\|off]`, `keys [load]`, `hooks`, `skill` | see [Settings](#settings) and [Agents](#agents) |
-| `stop` | ends the session and everything in it |
+| `stop` | ends the session and every program in it, and forgets its tabs, splits and folders. In a terminal it first shows what still runs and asks; `--yes` skips that. A script without a terminal, and `--json`, are not asked |
 
 This runs tests in a pane beside you and waits for the result:
 

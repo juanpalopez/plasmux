@@ -266,6 +266,19 @@ priv fn every_process() -> Vec<i32> needs { Handoff, std.sys.Fs } {
     all
 }
 
+/// Those of `leaders` whose sessions hold another process than the leader and `but`: for a shell, a
+/// job in front or behind.
+pub fn with_others(leaders: Vec<u32>, but: u32) -> Vec<u32> needs { Handoff, std.sys.Fs } {
+    let found: Vec<u32> = []
+    for p in every_process() {
+        if p <= 1 || p.to_u32() == but { continue }
+        let leader = session_of(p)
+        if leader <= 1 || leader == p || found.contains(leader.to_u32()) { continue }
+        if leaders.contains(leader.to_u32()) { found.push(leader.to_u32()) }
+    }
+    found
+}
+
 /// Sends `sig`, as in `kill`, to every process group in the session that `pid` leads: a shell gives
 /// each of its jobs a group of its own.
 pub fn signal_session(pid: u32, sig: i32) needs { Handoff, std.sys.Fs } {

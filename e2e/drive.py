@@ -529,7 +529,52 @@ def main():
         c.close()
     check("bad messages do not stop the server", len(panes()) == len(before), panes())
 
-    run("stop")
+    # Only a shell at its prompt has nothing to lose. A job behind one counts as much as one in front.
+    command = int(re.search(r"K_COMMAND: u8 = (\d+)", open(os.path.dirname(os.path.abspath(__file__)) + "/../wire.blood").read())[1])
+
+    def running():
+        with socket.socket(socket.AF_UNIX) as c:
+            c.settimeout(5)
+            c.connect(HOME + "/run/main.sock")
+            body = json.dumps({"cmd": "running"}).encode()
+            c.sendall(struct.pack("<IB", len(body) + 1, command) + body)
+            got = b""
+            while data := c.recv(65536):
+                got += data
+        return sorted(p["id"] for p in json.loads(got[5:])["panes"])
+
+    def stop(typed, *words):
+        """Runs stop in a terminal of its own. Returns its exit code and what it said."""
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.execve(BINARY, [BINARY, "stop", *words], ENV)
+        said, sent = b"", False
+        while True:
+            try:
+                data = os.read(fd, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            said += data
+            if b"[y/N]" in said and not sent:
+                os.write(fd, typed)
+                sent = True
+        os.close(fd)
+        return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), said
+
+    quiet = int(run("new", "--name", "quiet")[1])
+    behind = int(run("new", "--name", "behind")[1])
+    front = int(run("new", "--name", "ahead", "--", "sleep", "300")[1])
+    run("send", str(behind), "sleep 301 &", "--enter")
+    check("a job behind a shell still runs", t.until(lambda: {behind, front} <= set(running())), running())
+    check("a shell at its prompt does not", quiet not in running(), running())
+    for typed in (b"\n", b"n\n", b"\x04"):
+        code, said = stop(typed)
+        check(f"stop can be refused with {typed}", code == 1 and b"behind" in said and b"ahead" in said and b"quiet" not in said and b"folders" in said and run("list")[0] == 0, (code, said))
+
+    code, said = stop(b"y\n")
+    check("stop goes ahead after a yes", code == 0 and b"[y/N]" in said, (code, said))
     check("stop ends the session", t.until(lambda: b"session main ended" in t.seen), t.seen[-300:])
     check("nothing is left running", run("list")[0] == 1 and t.until(lambda: role_pid("holder") is None and role_pid("server") is None))
 
