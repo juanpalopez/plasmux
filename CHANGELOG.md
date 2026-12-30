@@ -14,9 +14,6 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 ### Fixed
 
 - A busy disk no longer holds up what you type. Saving the layout, after you open, move or rename something, could stop every pane for up to half a second.
-
-### Fixed
-
 - `ctrl-j` reaches programs as itself and no longer as enter, so it starts a new line in agents that use it for that.
 
 ## [0.3.0] - 2026-12-30
