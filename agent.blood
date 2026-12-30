@@ -82,6 +82,14 @@ pub fn is_agent(program: str) -> bool {
     false
 }
 
+/// Whether a program is a shell, which does nothing by itself while it waits for a command.
+pub fn is_shell(program: str) -> bool {
+    for name in ["sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "mksh", "csh", "tcsh", "nu", "elvish", "xonsh", "pwsh"] {
+        if program == name { return true }
+    }
+    false
+}
+
 /// A different sign for each, so that none rests on its colour.
 pub fn AgentState.mark(s: AgentState) -> str {
     match s {

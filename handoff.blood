@@ -247,23 +247,36 @@ pub fn reap_soon(pid: u32, ms: u64) -> Child needs { Handoff, std.sys.Clock } {
 /// Whether a program that takes this one's place finds `fd` open.
 pub fn pass_on_exec(fd: i32, on: bool) needs { Handoff } { let _ = Handoff.fcntl(fd, F_SETFD, if on { 0 } else { FD_CLOEXEC }) }
 
-priv fn every_process() -> Vec<i32> needs { Handoff, std.sys.Fs } {
+pub fn every_process() -> Vec<i32> needs { Handoff, std.sys.Fs } {
     let all: Vec<i32> = []
     if std.os.target() is .MacOs {
-        let room = std.Vec.filled<i32>(1, 0)
-        let count = Handoff.proc_listallpids(mut room, 0)
-        if count <= 0 { return all }
-        // Some may start in between.
-        all = std.Vec.filled<i32>(count.to_u64() + 64, 0)
-        let bytes = (all.len() * 4).to_i32()
-        let got = Handoff.proc_listallpids(mut all, bytes)
-        all.truncate(std.num.max<i32>(got, 0).to_u64())
+        // Asking only for the count takes a null pointer, which Blood cannot give. A list that comes
+        // back full may have been cut short.
+        for room in [1024u64, 8192, 65536] {
+            all = std.Vec.filled<i32>(room, 0)
+            let got = Handoff.proc_listallpids(mut all, (room * 4).to_i32())
+            all.truncate(std.num.max<i32>(got, 0).to_u64())
+            if all.len() < room { break }
+        }
         return all
     }
     for e in std.sys.Fs.list("/proc") ?? [] {
         if parse_id(e.name) is .Some(pid) && pid <= 0x7fffffff { all.push(pid.to_i32()) }
     }
     all
+}
+
+/// Those of `leaders` whose sessions hold another process than the leader and `but`: for a shell, a
+/// job in front or behind.
+pub fn with_others(leaders: Vec<u32>, but: u32) -> Vec<u32> needs { Handoff, std.sys.Fs } {
+    let found: Vec<u32> = []
+    for p in every_process() {
+        if p <= 1 || p.to_u32() == but { continue }
+        let leader = session_of(p)
+        if leader <= 1 || leader == p || found.contains(leader.to_u32()) { continue }
+        if leaders.contains(leader.to_u32()) { found.push(leader.to_u32()) }
+    }
+    found
 }
 
 /// Sends `sig`, as in `kill`, to every process group in the session that `pid` leads: a shell gives
