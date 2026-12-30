@@ -566,8 +566,13 @@ def main():
     quiet = int(run("new", "--name", "quiet")[1])
     behind = int(run("new", "--name", "behind")[1])
     front = int(run("new", "--name", "ahead", "--", "sleep", "300")[1])
+    became = int(run("new", "--name", "became")[1])
+    run("send", str(became), "exec sleep 302", "--enter")
+    script = int(run("new", "--name", "script", "--", "/bin/sh", "-c", "read never")[1])
     run("send", str(behind), "sleep 301 &", "--enter")
     check("a job behind a shell still runs", t.until(lambda: {behind, front} <= set(running())), running())
+    check("so does what a shell became", t.until(lambda: became in running()), running())
+    check("and a script that starts nothing", script in running(), running())
     check("a shell at its prompt does not", quiet not in running(), running())
     for typed in (b"\n", b"n\n", b"\x04"):
         code, said = stop(typed)

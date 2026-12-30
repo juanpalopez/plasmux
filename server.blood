@@ -61,6 +61,8 @@ pub struct Pane {
     /// Set by a person or a command; wins over the program's own title.
     pub name: str
     pub program: str
+    /// Opened to run a command, and not for the person's shell.
+    pub given: bool
     pub title: str
     pub cwd: str
     pub state: AgentState
@@ -401,7 +403,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         snap: vt.Snapshot.empty(),
         rows: r, cols: c,
         reports_cwd: false, agent: is_agent(leaf(program)),
-        name: "", program: plain_label(leaf(program), 40), title: "", cwd: cwd.clone(),
+        name: "", program: plain_label(leaf(program), 40), given: !args.is_empty(), title: "", cwd: cwd.clone(),
         state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true, by: 0, by_fd: -1, over: false,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
@@ -453,7 +455,7 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
         snap: vt.Snapshot.empty(),
         rows: shown, cols,
         reports_cwd: note.reports_cwd, agent: note.agent,
-        name: plain_label(note.name, 80), program: plain_label(note.program, 40), title: plain_label(note.title, 80),
+        name: plain_label(note.name, 80), program: plain_label(note.program, 40), given: note.given, title: plain_label(note.title, 80),
         cwd: note.cwd.clone(), state: agent_state(note.state) ?? .Unknown, message: plain_label(note.message, 200),
         state_at: std.num.min<u64>(note.state_at, now), branch: "", moved: true, by: 0, by_fd: -1, over: note.by_ended,
         tx: std.bytes.Bytes.new(),

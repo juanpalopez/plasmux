@@ -33,3 +33,10 @@ test "what one server tells the next is read by any version" {
     assert (std.json.decode<Over>("{}") ?? o) == Over {}
     assert Over { panes: [1, 2], codes: [9] }.exits().len() == 1
 }
+
+test "someone who is up to date is told so" {
+    assert nothing_newer("0.3.0", "0.3.0", false) == "You already have the latest version, plasmux 0.3.0."
+    assert nothing_newer("0.4.0-rc.1", "0.3.0", false) == "You have plasmux 0.4.0-rc.1, which is newer than the latest release, 0.3.0."
+    assert nothing_newer("0.3.0", "0.3.0", true) == "You already have plasmux 0.3.0."
+    assert nothing_newer("0.3.0", "0.2.0", true) == "You already have plasmux 0.3.0, which is newer than 0.2.0."
+}
