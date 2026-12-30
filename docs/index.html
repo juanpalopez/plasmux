@@ -165,7 +165,7 @@ footer>div{flex:1 1 300px}
 @media(max-width:1000px){.under,.build{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:760px){
 .tiles,.how{grid-template-columns:minmax(0,1fr)}
-.bar a.top1{display:none}
+.bar a.top1,.bar a.top2{display:none}
 .pv{margin:0 calc(-1*var(--gut));font-size:calc(1.5*(100vw - 6px)/100);border-width:3px 0}
 .themes{grid-template-columns:repeat(3,minmax(0,1fr))}
 .bar{font-size:13px}.bar .name{margin-right:6px}.chip{display:none}
@@ -182,7 +182,7 @@ i{font-style:normal}
 <a class="skip" href="#today">Skip to what works today</a>
 <nav class="bar" aria-label="Page">
 <a class="name" href="#top"><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg>plasmux</a>
-<a class="top1" href="#preview">1 preview</a><a href="#today">2 today</a><a href="#results">3 results</a><a href="#install">4 install</a><a href="https://github.com/juanpalopez/plasmux">GitHub</a>
+<a class="top1" href="#preview">1 preview</a><a class="top2" href="#today">2 today</a><a href="#results">3 results</a><a href="#install">4 install</a><a href="https://plasmux.bloodpkgs.org/">Docs</a><a href="https://github.com/juanpalopez/plasmux">GitHub</a>
 <span class="chip">pre-alpha</span>
 </nav>
 
@@ -262,7 +262,7 @@ nothing to commit
 <h3>Not yet</h3>
 <ul class="led"><li>Remote sessions</li></ul>
 <!-- /UPDATE -->
-<p>plasmux is young and has had little use outside its own tests, so expect rough edges. <a href="https://github.com/juanpalopez/plasmux/milestones">Follow the milestones</a> or <a href="https://github.com/juanpalopez/plasmux/blob/main/docs/GUIDE.md">read the guide</a>.</p>
+<p>plasmux is young and has had little use outside its own tests, so expect rough edges. <a href="https://github.com/juanpalopez/plasmux/milestones">Follow the milestones</a> or <a href="https://plasmux.bloodpkgs.org/">read the documentation</a>.</p>
 </section>
 <section class="tile">
 <h2>Targets for 0.1</h2>
@@ -317,7 +317,7 @@ blood build -o out/plasmux --release --opt z
 </main>
 
 <footer><svg viewBox="104 28 304 444" aria-hidden="true"><path class="d" d="M289 66.24V468.37A152 152 0 0 1 123.1 246.24L238.51 38.29A20 20 0 0 1 273.49 38.29ZM311 311H407.73A152 152 0 0 1 311 461.7Z"/><path class="l" d="M311 105.88L388.9 246.24A152 152 0 0 1 404.81 289H311Z"/></svg><div><ul>
-<li><a href="https://github.com/juanpalopez/plasmux">GitHub</a></li><li><a href="https://github.com/juanpalopez/plasmux/issues">Report a bug</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/CONTRIBUTING.md">Contribute</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/docs/brand/BRAND.md">Brand files</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/LICENSE">MIT license</a></li></ul>
+<li><a href="https://plasmux.bloodpkgs.org/">Documentation</a></li><li><a href="https://github.com/juanpalopez/plasmux">GitHub</a></li><li><a href="https://github.com/juanpalopez/plasmux/issues">Report a bug</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/CONTRIBUTING.md">Contribute</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/docs/brand/BRAND.md">Brand files</a></li><li><a href="https://github.com/juanpalopez/plasmux/blob/main/LICENSE">MIT license</a></li></ul>
 <p>This page is about 58 KB, fonts included, with no framework and no tracking. Fonts: Bricolage Grotesque and Martian Mono, under the <a href="site/fonts/OFL-Martian-Mono.txt">Open Font License</a>.</p></div></footer>
 
 <script>

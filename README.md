@@ -53,7 +53,7 @@ blood build -o out/plasmux --release --opt z
 
 ## Use
 
-**[The guide](docs/GUIDE.md)** covers every key, command and setting. In short:
+**[The guide](docs/GUIDE.md)** covers every key, command and setting. The [documentation site](https://plasmux.bloodpkgs.org/) has it for the latest release, with a search and a reference of the code. In short:
 
 Run `plasmux` to open your session and again to come back to it. `plasmux -s work` keeps a second, separate one. Inside, press `ctrl-b` and then:
 
