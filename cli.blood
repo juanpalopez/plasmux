@@ -20,6 +20,8 @@ pub enum Command {
     /// A request whose answer may take a while. `limit_ns` is 0 for no limit.
     Wait { request: Request, limit_ns: u64 }
     List
+    /// Ends the session. In a terminal it asks first when programs still run, unless `sure`.
+    Stop { sure: bool }
     /// Does nothing, quietly, outside a pane.
     Status(Request)
     /// Shows the themes, or changes to the one named.
@@ -153,7 +155,14 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
         "relay" => .Relay { again: (w.word() ?? "") == "--again" },
         "ssh" => parse_ssh(mut w),
         "list" | "ls" => if w.word() is .Some(more) { extra(word, more) } else { .List },
-        "stop" => if w.word() is .Some(more) { extra(word, more) } else { .Send(Request { cmd: "stop" }) },
+        "stop" => {
+            let sure = false
+            while w.word() is .Some(a) {
+                if a != "--yes" && a != "-y" { return extra(word, a) }
+                sure = true
+            }
+            .Stop { sure }
+        }
         "search" => parse_search(mut w, here),
         "new" => parse_new(mut w, here),
         "wait" => parse_wait(mut w, here),
@@ -360,7 +369,9 @@ usage: plasmux [-s NAME] [command]
                           needs you; bell is the terminal's own
   keys                    show every key, in the form of the file that changes them
   keys load               check that file and use it in a running session
-  stop                    end the session and everything in it
+  stop [--yes]            end the session and every program in it, and forget its
+                          tabs, splits and folders; in a terminal it asks first
+                          when programs still run, unless you add --yes
   hooks                   show which agents have hooks that report their state
   hooks install AGENT     add them for opencode, or for an older claude
   hooks remove AGENT      undo that; other settings stay as they are
@@ -379,6 +390,28 @@ Exit codes: 0 done, 1 it could not be done, 2 the command was not understood, 12
 
 Inside a session, press ctrl-b and then ? for the keys.
 "
+}
+
+/// How many programs a question names, so that it stays on the screen.
+priv const NAMED: u64 = 10
+
+/// What to ask before ending `session`, in which `panes` still run something.
+pub fn stop_question(session: str, panes: Vec<PaneInfo>) -> str {
+    let out = "Stopping session ${session} ends what runs in it:\n"
+    for i in 0..std.num.min<u64>(panes.len(), NAMED) {
+        let p = panes[i]
+        let state = if p.state == "unknown" { "" } else { " (${plain_label(p.state, 20)})" }
+        out.push("  pane ${p.id}  ${plain_label(p.title, 40)}${state}  ${plain_label(p.cwd, 60)}\n")
+    }
+    if panes.len() > NAMED { out.push("  and ${panes.len() - NAMED} more\n") }
+    out.push("Its tabs, splits and folders are forgotten too. Stop it? [y/N] ")
+    out
+}
+
+/// Whether an answer typed to a question is a yes. Anything unclear is a no.
+pub fn is_yes(answer: str) -> bool {
+    let a = answer.trim()
+    a == "y" || a == "Y" || a == "yes" || a == "Yes" || a == "YES"
 }
 
 @derive(std.Json)

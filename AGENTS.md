@@ -47,7 +47,7 @@ cd tools/homepage && npm ci && npx playwright install chromium && node check.mjs
 `client.blood` attaches a terminal, `server.blood` runs the loop, `control.blood` handles input and commands, `compose.blood` draws, `wire.blood` is the socket protocol, `hold.blood` is the holder and the server's side of it, `upgrade.blood` installs a release and moves open sessions to it. The rest is logic without I/O.
 
 - One binary, three roles: a background server owns shells, screens, layout and agent state. Clients attach, draw and detach. Closing a client never stops a program. A small holder keeps a copy of every open terminal and starts a new server if the server dies. An upgrade replaces both: the server becomes the new program in the same process, so versions must understand each other's holder frames, `PaneNote` and `Over`.
-- The server runs one event loop on one thread. Add threads only when a benchmark shows the need.
+- The server runs one event loop on one thread. Add threads only when a benchmark shows the need. The one there is writes the layout file, because a busy disk took up to half a second for it. It lives inside a `scope` only while it writes: in a scope every wait ends once a second.
 - An idle server sleeps with no timers. Do not add polling.
 - Each pane gets a limited read per turn, and typed input goes first, so a noisy pane cannot delay another.
 - Hidden panes are parsed but never drawn. Send clients only the rows that changed.

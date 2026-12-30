@@ -1,4 +1,5 @@
-/// The background server: one thread, one readiness queue. It owns every shell and every screen.
+/// The background server: one thread, one readiness queue. It owns every shell and every screen. Only
+/// the layout file is written by another thread, because a busy disk would hold up every key.
 /// It sleeps until a descriptor is ready, and sets a timer only while there is work left to do.
 namespace plasmux
 
@@ -11,7 +12,9 @@ priv const TOKEN_PANE: u64 = 1 << 57
 priv const TOKEN_EXIT: u64 = 1 << 56
 /// The program that reported a pane's state has ended.
 priv const TOKEN_AGENT: u64 = 1 << 55
-priv const TOKEN_NUMBER: u64 = (1 << 55) - 1
+/// The layout is on disk.
+priv const TOKEN_WRITTEN: u64 = 1 << 54
+priv const TOKEN_NUMBER: u64 = (1 << 54) - 1
 
 /// How much one pane may read in one turn, so that a busy one cannot hold up the others.
 priv const READ_TURN: u64 = 65_536
@@ -61,6 +64,8 @@ pub struct Pane {
     /// Set by a person or a command; wins over the program's own title.
     pub name: str
     pub program: str
+    /// Opened to run a command, and not for the person's shell.
+    pub given: bool
     pub title: str
     pub cwd: str
     pub state: AgentState
@@ -401,7 +406,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         snap: vt.Snapshot.empty(),
         rows: r, cols: c,
         reports_cwd: false, agent: is_agent(leaf(program)),
-        name: "", program: plain_label(leaf(program), 40), title: "", cwd: cwd.clone(),
+        name: "", program: plain_label(leaf(program), 40), given: !args.is_empty(), title: "", cwd: cwd.clone(),
         state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true, by: 0, by_fd: -1, over: false,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
@@ -453,7 +458,7 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
         snap: vt.Snapshot.empty(),
         rows: shown, cols,
         reports_cwd: note.reports_cwd, agent: note.agent,
-        name: plain_label(note.name, 80), program: plain_label(note.program, 40), title: plain_label(note.title, 80),
+        name: plain_label(note.name, 80), program: plain_label(note.program, 40), given: note.given, title: plain_label(note.title, 80),
         cwd: note.cwd.clone(), state: agent_state(note.state) ?? .Unknown, message: plain_label(note.message, 200),
         state_at: std.num.min<u64>(note.state_at, now), branch: "", moved: true, by: 0, by_fd: -1, over: note.by_ended,
         tx: std.bytes.Bytes.new(),
@@ -1630,7 +1635,8 @@ priv fn move_on(mut s: Server) needs { System, Native } {
         if !s.panes[i].tx.is_empty() { why = "pane ${s.panes[i].id} has not read all that was typed into it" }
     }
     if why.len() == 0 {
-        save(mut s)
+        // Nobody can be served in between anyway, so here it may take its time.
+        if to_save(mut s) is .Some(text) && write_layout(state_dir(), s.state_file, text) { s.saved = text }
         why = hold_all(mut s)
     }
     if why.len() == 0 {
@@ -1652,92 +1658,140 @@ priv fn move_on(mut s: Server) needs { System, Native } {
     }
 }
 
+/// What the loop keeps from one turn to the next.
+priv struct Turning {
+    pub listener: i32
+    pub uid: u32
+    pub empty_end: u64
+    pub ready: Vec<std.sys.PollEvent>
+    /// A layout is on its way to the disk.
+    pub writing: bool
+}
+
 /// Serves until the last pane closes or someone asks it to stop.
-pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native } fails { std.sys.IoError } {
+pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native, std.tasks.Tasks } fails { std.sys.IoError } {
     std.sys.Poll.register(mut s.poll, listener, std.sys.Token { raw: TOKEN_LISTENER }, std.sys.Interest.of(.Readable))?
-    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
-    let empty_end = std.perf.now_ns() + EMPTY_NS
-    while !s.stopping {
-        let now = std.perf.now_ns()
-        if s.typed != 0 && now >= s.typed_at + ECHO_NS { s.typed = 0 }
-        let next = tend(mut s, now)
-        if s.stopping { break }
-        if s.move_to.len() > 0 && s.leaving.is_empty() && !s.tabs.is_empty() { move_on(mut s) }
-        if s.tabs.is_empty() && s.ended && s.leaving.is_empty() { break }
-        if s.tabs.is_empty() && s.conns.is_empty() && !s.ended {
-            if now >= empty_end { break }
-            next = soonest(next, empty_end)
+    let waker = s.poll.waker(std.sys.Token { raw: TOKEN_WRITTEN })?
+    defer waker.release()
+    let t = Turning {
+        listener, uid, empty_end: std.perf.now_ns() + EMPTY_NS, ready: Vec.with_capacity(std.sys.POLL_BATCH), writing: false,
+    }
+    let going = true
+    while going && !s.stopping {
+        let text: Option<str> = if s.unsaved { to_save(mut s) } else { .None }
+        let .Some(layout) = text else {
+            going = turn(mut s, mut t)?
+            continue
         }
-        if has_viewer(s) {
-            if needs_frame(s) {
-                let due = s.last_frame + FRAME_NS
-                if now >= due || s.echoed {
-                    let _ = render(mut s, now)
-                    s.last_frame = now
-                    s.echoed = false
-                } else {
-                    next = soonest(next, due)
-                }
+        // Another thread waits for the disk, and this one goes on. Only for as long as that takes:
+        // inside a scope every wait ends once a second, and an idle server has to sleep.
+        let dir = state_dir()
+        let path = s.state_file.clone()
+        t.writing = true
+        let written = std.sync.Atomic.new(false)
+        let ok = scope {
+            let write = fork {
+                let done = write_layout(dir, path, layout)
+                // Before the wake, or the loop could look too early and sleep on.
+                written.store(true, .Release)
+                waker.wake()
+                done
             }
-            let held = held_until(s)
-            if held != 0 {
-                if now >= held { let _ = render(mut s, now) } else { next = soonest(next, held) }
+            // The scope waits for it, whatever happens here.
+            errdefer write.cancel()
+            while going && !s.stopping && !written.load(.Acquire) { going = turn(mut s, mut t)? }
+            write.join_ok()
+        }
+        t.writing = false
+        // After a failure the next change tries again, whatever it is.
+        s.saved = if ok { layout } else { "" }
+    }
+}
+
+/// One turn of the loop: draws and sends what is due, waits, and handles what came. Returns false
+/// when there is nothing left to serve.
+priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fails { std.sys.IoError } {
+    let now = std.perf.now_ns()
+    if s.typed != 0 && now >= s.typed_at + ECHO_NS { s.typed = 0 }
+    let next = tend(mut s, now)
+    if s.stopping { return false }
+    if s.move_to.len() > 0 && !t.writing && s.leaving.is_empty() && !s.tabs.is_empty() { move_on(mut s) }
+    if s.tabs.is_empty() && s.ended && s.leaving.is_empty() { return false }
+    if s.tabs.is_empty() && s.conns.is_empty() && !s.ended {
+        if now >= t.empty_end { return false }
+        next = soonest(next, t.empty_end)
+    }
+    if has_viewer(s) {
+        if needs_frame(s) {
+            let due = s.last_frame + FRAME_NS
+            if now >= due || s.echoed {
+                let _ = render(mut s, now)
+                s.last_frame = now
+                s.echoed = false
+            } else {
+                next = soonest(next, due)
             }
         }
+        let held = held_until(s)
+        if held != 0 {
+            if now >= held { let _ = render(mut s, now) } else { next = soonest(next, held) }
+        }
+    }
+    for i in 0..s.conns.len() {
+        if !s.conns[i].gone && (s.conns[i].tx.len() > 0 || s.conns[i].closing) { flush_conn(mut s, i) }
+    }
+    drop_gone(mut s)
+    // The loop starts the write, before it waits for anything else.
+    if s.unsaved && !t.writing { return true }
+    // After drawing, and not between a key and its echo, unless keys come without end.
+    let due = if s.typed != 0 { std.num.min<u64>(s.typed_at + ECHO_NS, s.sought_at + SEEK_NS) } else { 0 }
+    if now < due {
+        if is_seeking(s) { next = soonest(next, due) }
+    } else if seek_on(mut s) {
+        s.sought_at = now
+        next = now
+    }
+    let wait: Option<u64> = if next == 0 { .None } else { .Some(next.saturating_sub(std.perf.now_ns())) }
+    let _ = std.sys.Poll.wait(mut s.poll, mut t.ready, wait)?
+    // Input goes first: a key never waits behind another pane's output.
+    for ev in t.ready {
+        if ev.token.raw == TOKEN_HOLD { read_holder(mut s) }
+        if ev.token.raw == TOKEN_LISTENER { accept_all(mut s, t.listener, t.uid) }
+        if (ev.token.raw & TOKEN_CONN) == 0 { continue }
+        let fd = (ev.token.raw & TOKEN_NUMBER).to_i32()
         for i in 0..s.conns.len() {
-            if !s.conns[i].gone && (s.conns[i].tx.len() > 0 || s.conns[i].closing) { flush_conn(mut s, i) }
-        }
-        drop_gone(mut s)
-        if s.unsaved { save(mut s) }
-        // After drawing, and not between a key and its echo, unless keys come without end.
-        let due = if s.typed != 0 { std.num.min<u64>(s.typed_at + ECHO_NS, s.sought_at + SEEK_NS) } else { 0 }
-        if now < due {
-            if is_seeking(s) { next = soonest(next, due) }
-        } else if seek_on(mut s) {
-            s.sought_at = now
-            next = now
-        }
-        let wait: Option<u64> = if next == 0 { .None } else { .Some(next.saturating_sub(std.perf.now_ns())) }
-        let _ = std.sys.Poll.wait(mut s.poll, mut ready, wait)?
-        // Input goes first: a key never waits behind another pane's output.
-        for ev in ready {
-            if ev.token.raw == TOKEN_HOLD { read_holder(mut s) }
-            if ev.token.raw == TOKEN_LISTENER { accept_all(mut s, listener, uid) }
-            if (ev.token.raw & TOKEN_CONN) == 0 { continue }
-            let fd = (ev.token.raw & TOKEN_NUMBER).to_i32()
-            for i in 0..s.conns.len() {
-                if s.conns[i].fd == fd && (ev.readable || ev.hangup || ev.error) && !s.conns[i].gone && !s.conns[i].closing {
-                    read_conn(mut s, i)
-                    break
-                }
-            }
-        }
-        for ev in ready {
-            if (ev.token.raw & TOKEN_PANE) == 0 { continue }
-            if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) {
-                if ev.writable { flush_pane(mut s, i) }
-                if ev.readable || ev.hangup || ev.error {
-                    let open = read_pane(mut s, i)
-                    check_text_waits(mut s)
-                    if !open { close_pane(mut s, i) }
-                }
-            }
-        }
-        for ev in ready {
-            if (ev.token.raw & TOKEN_AGENT) == 0 { continue }
-            if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) { agent_ended(mut s, i) }
-        }
-        for ev in ready {
-            if (ev.token.raw & TOKEN_EXIT) == 0 { continue }
-            if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) {
-                s.panes[i].pty.has_ended()
-                // Its last words may still be waiting to be read.
-                let _ = read_pane(mut s, i)
-                check_text_waits(mut s)
-                close_pane(mut s, i)
+            if s.conns[i].fd == fd && (ev.readable || ev.hangup || ev.error) && !s.conns[i].gone && !s.conns[i].closing {
+                read_conn(mut s, i)
+                break
             }
         }
     }
+    for ev in t.ready {
+        if (ev.token.raw & TOKEN_PANE) == 0 { continue }
+        if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) {
+            if ev.writable { flush_pane(mut s, i) }
+            if ev.readable || ev.hangup || ev.error {
+                let open = read_pane(mut s, i)
+                check_text_waits(mut s)
+                if !open { close_pane(mut s, i) }
+            }
+        }
+    }
+    for ev in t.ready {
+        if (ev.token.raw & TOKEN_AGENT) == 0 { continue }
+        if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) { agent_ended(mut s, i) }
+    }
+    for ev in t.ready {
+        if (ev.token.raw & TOKEN_EXIT) == 0 { continue }
+        if pane_index(s, ev.token.raw & TOKEN_NUMBER) is .Some(i) {
+            s.panes[i].pty.has_ended()
+            // Its last words may still be waiting to be read.
+            let _ = read_pane(mut s, i)
+            check_text_waits(mut s)
+            close_pane(mut s, i)
+        }
+    }
+    true
 }
 
 priv fn check_text_waits(mut s: Server) {

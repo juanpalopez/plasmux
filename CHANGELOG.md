@@ -9,6 +9,11 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 ### Changed
 
 - `plasmux upgrade` says plainly when you already have the latest version.
+- `plasmux stop` shows which programs still run and asks before it ends them, because it also forgets the session's tabs, splits and folders. `plasmux stop --yes` skips the question. Scripts that run without a terminal are not asked.
+
+### Fixed
+
+- A busy disk no longer holds up what you type. Saving the layout, after you open, move or rename something, could stop every pane for up to half a second.
 
 ### Fixed
 
