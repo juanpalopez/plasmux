@@ -233,7 +233,7 @@ def main():
     check("a session is not moved to an older version", json.loads(subprocess.run([sys.argv[1], "upgrade", "--sessions", "--json"], capture_output=True, text=True, env=ENV).stdout)["sessions"] == [] and ask({"cmd": "version"})["text"] == NEW)
     check("another protocol can still ask", ask({"cmd": "version", "version": 99}).get("text") == NEW)
     code, out, _ = run("upgrade")
-    check("there is nothing more to do", code == 0 and "is not newer" in out and "Session" not in out, out)
+    check("there is nothing more to do", code == 0 and f"You already have plasmux {NEW}." in out and "Session" not in out, out)
     check("in JSON too", json.loads(run("upgrade", "--sessions", "--json")[1]) == {"ok": True, "error": "", "version": NEW, "sessions": []})
 
     # Killed soon after, the programs are still safe with the new holder.

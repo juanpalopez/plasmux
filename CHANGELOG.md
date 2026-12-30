@@ -6,6 +6,10 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ## [Unreleased]
 
+### Changed
+
+- `plasmux upgrade` says plainly when you already have the latest version.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added
