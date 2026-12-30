@@ -10,6 +10,10 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 - `plasmux upgrade` says plainly when you already have the latest version.
 
+### Fixed
+
+- `ctrl-j` reaches programs as itself and no longer as enter, so it starts a new line in agents that use it for that.
+
 ## [0.3.0] - 2026-12-30
 
 ### Added

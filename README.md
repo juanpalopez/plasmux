@@ -43,7 +43,7 @@ It puts `plasmux` in `~/.local/bin`, after checking the download's SHA-256. Befo
 
 ## Build from source
 
-You need Blood 0.0.26 and Clang 16 or newer, on Linux (x86-64 or arm64) or macOS 15+ with Apple silicon. See [Blood's install instructions](https://github.com/anomalyco/blood#get-started).
+You need Blood 0.0.28 and Clang 16 or newer, on Linux (x86-64 or arm64) or macOS 15+ with Apple silicon. See [Blood's install instructions](https://github.com/anomalyco/blood#get-started).
 
 ```sh
 blood pkg fetch

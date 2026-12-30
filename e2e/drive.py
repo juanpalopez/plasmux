@@ -413,6 +413,12 @@ def main():
     check("status outside a session is quiet", run("status", "working") == (0, "", ""))
 
     run("focus", "1")
+    # Agents take the one as a new line and the other as send.
+    t.send(b"stty raw -echo; echo rea$((1))dy; head -c 2 | od -An -tx1; stty sane\r")
+    t.until(lambda: "rea1dy" in screen(1))
+    t.send(b"\n")
+    t.send(b"\r")
+    check("tells ctrl-j from enter", t.until(lambda: "0a 0d" in screen(1)), screen(1))
     t.send(b"seq 1 30000; echo en$((1))d\r")
     check("keeps up with output", t.until(lambda: "en1d" in screen(1)), screen(1))
     check("keeps history", "29500" in screen(1, 1000))
