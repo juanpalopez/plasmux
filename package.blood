@@ -15,8 +15,8 @@ Package {
     ]
     // `proc_pidinfo` is how macOS answers which directory a shell is in; Linux has /proc for that.
     // `syscall` opens a Linux pidfd, which says when a program ends without having to ask.
-    // `dup2` lends far.blood's own streams to `ssh`, so that both sides of it are one socket.
-    // The rest is in handoff.blood, which passes an open terminal to another process.
+    // `dup2` lends remote/ssh.blood's own streams to `ssh`, so that both sides of it are one socket.
+    // The rest is in platform/handoff.blood, which passes an open terminal to another process.
     ffi: Ffi {
         symbols: [
             "proc_pidinfo", "tcgetpgrp", "dup2", "syscall"
