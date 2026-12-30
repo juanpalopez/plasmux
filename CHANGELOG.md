@@ -6,10 +6,17 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-30
+
 ### Changed
 
 - `plasmux upgrade` says plainly when you already have the latest version.
 - `plasmux stop` shows which programs still run and asks before it ends them, because it also forgets the session's tabs, splits and folders. `plasmux stop --yes` skips the question. Scripts that run without a terminal are not asked.
+
+### Fixed
+
+- A busy disk no longer holds up what you type. Saving the layout, after you open, move or rename something, could stop every pane for up to half a second.
+- On a Mac, closing a pane that came back after a crash or an upgrade now also ends the jobs that run in its background.
 
 ## [0.3.0] - 2026-12-30
 

@@ -254,7 +254,7 @@ def main():
     t.send(f"plasmux_cwd {HOME}/work\r".encode())
     run("rename", str(right), "needle")
     t.send(PREFIX + b"w")
-    check("opens the list of panes", b"Go to" in t.seen, t.seen[-800:])
+    check("opens the list of panes", t.until(lambda: b"Go to" in t.seen), t.seen[-800:])
     t.send(b"/needle")
     t.send(b"\r")
     check("goes to the pane it found", t.until(lambda: active()["id"] == right), panes())
@@ -264,7 +264,7 @@ def main():
     run("focus", "1")
     t.seen = b""
     t.send(PREFIX + b"f")
-    check("opens the search", b"Search all panes" in t.seen, t.seen[-800:])
+    check("opens the search", t.until(lambda: b"Search all panes" in t.seen), t.seen[-800:])
     t.send(b"HAYstack", 0.5)
     check("lists the line it found", b"1 line" in t.seen, t.seen[-1500:])
     t.seen = b""
@@ -614,8 +614,62 @@ def main():
     check("and the window says so", told, t.seen[-300:])
 
 
+# Stands in for a busy disk: putting the layout file in place takes a second.
+SLOW = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <string.h>
+#include <unistd.h>
+int renameat(int from_dir, const char *from, int to_dir, const char *to) {
+    size_t n = strlen(to);
+    if (n >= 10 && strcmp(to + n - 10, "/slow.json") == 0) sleep(1);
+    int (*real)(int, const char *, int, const char *) = dlsym(RTLD_NEXT, "renameat");
+    return real(from_dir, from, to_dir, to);
+}
+"""
+
+
+def slow_disk():
+    compiler = shutil.which("cc") or shutil.which("clang")
+    if not sys.platform.startswith("linux") or not compiler:
+        print("skip  a slow disk holds nobody up (needs Linux and a C compiler)", flush=True)
+        return
+    with open(HOME + "/slow.c", "w") as f:
+        f.write(SLOW)
+    subprocess.run([compiler, "-shared", "-fPIC", "-o", HOME + "/slow.so", HOME + "/slow.c", "-ldl"], check=True)
+    slow = lambda *args: run("-s", "slow", *args, env={"LD_PRELOAD": HOME + "/slow.so"})
+
+    def saved():
+        try:
+            with open(HOME + "/state/plasmux/slow.json") as f:
+                return f.read()
+        except FileNotFoundError:
+            return ""
+
+    def comes(text):
+        end = time.time() + 8
+        while text not in saved() and time.time() < end:
+            time.sleep(0.02)
+        return text in saved()
+
+    try:
+        pane = slow("new", "--", "sleep", "60")[1].strip()
+        check("saves the layout", comes('"panes"'), saved())
+        slow("rename", pane, "first")
+        start = time.time()
+        listed = slow("list")[1]
+        took = time.time() - start
+        check("a slow disk holds nobody up", "first" in listed and took < 0.5 and "first" not in saved(), (took, listed, saved()))
+        # Comes while the one before is still on its way.
+        slow("rename", pane, "second")
+        check("and gets the last change too", comes("second"), saved())
+    finally:
+        slow("stop")
+
+
 try:
     main()
+    slow_disk()
 finally:
     run("stop")
     # After a failure something may be left, and the two would go on replacing each other.

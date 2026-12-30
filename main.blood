@@ -1,13 +1,13 @@
 /// A terminal multiplexer for coding agents.
 namespace plasmux
 
-pub const VERSION: str = "0.3.0"
+pub const VERSION: str = "0.3.1"
 
 pub fn main() -> u8 needs { System, std.os.ExitCleanup } fails { std.sys.IoError } {
-    provide { Posix, Handoff, std.sys.ProcSys, std.os.KqueueSys, pty.PtySys, terminal.HostSys, terminal.TermWakeCtlSys } { run()? }
+    provide { Posix, Handoff, std.sys.ProcSys, std.os.KqueueSys, pty.PtySys, terminal.HostSys, terminal.TermWakeCtlSys, std.tasks.PoolTasks } { run()? }
 }
 
-priv fn run() -> u8 needs { Screen } fails { std.sys.IoError } {
+priv fn run() -> u8 needs { Screen, std.tasks.Tasks } fails { std.sys.IoError } {
     let here = Inside {
         session: std.sys.Env.var("PLASMUX_SESSION") ?? "",
         pane: parse_id(std.sys.Env.var("PLASMUX_PANE") ?? "") ?? 0,

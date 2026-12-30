@@ -10,7 +10,9 @@ priv const TOKEN_PANE: u64 = 1 << 57
 priv const TOKEN_EXIT: u64 = 1 << 56
 /// The program that reported a pane's state has ended.
 priv const TOKEN_AGENT: u64 = 1 << 55
-priv const TOKEN_NUMBER: u64 = (1 << 55) - 1
+/// The layout is on disk.
+priv const TOKEN_WRITTEN: u64 = 1 << 54
+priv const TOKEN_NUMBER: u64 = (1 << 54) - 1
 
 pub struct Pane {
     pub id: u64
