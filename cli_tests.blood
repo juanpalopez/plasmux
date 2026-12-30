@@ -99,6 +99,34 @@ test "kill takes no more words" {
     assert sent(["kill", "2"]).cmd == "kill"
 }
 
+test "stop asks unless it is told not to" {
+    assert line(["stop"]) is .Stop { sure: false }
+    assert line(["stop", "--yes"]) is .Stop { sure: true }
+    assert line(["stop", "-y", "--json"]) is .Stop { sure: true }
+    assert line(["stop", "3"]) is .Wrong(_)
+}
+
+test "the question before a stop names what would end" {
+    let panes: Vec<PaneInfo> = []
+    for i in 1..13 {
+        panes.push(PaneInfo {
+            id: i, tab: i, title: "job${i}\x1b[2J", cwd: "/work", state: if i == 1 { "working" } else { "unknown" }, message: "",
+            pid: 9, cols: 80, rows: 24, active: false,
+        })
+    }
+    let text = stop_question("main", panes)
+    assert text.contains("session main") && text.contains("tabs, splits and folders")
+    assert text.contains("pane 1  job1") && text.contains("(working)") && !text.contains("(unknown)")
+    assert text.contains("job10") && !text.contains("job11") && text.contains("and 2 more")
+    // A program chooses its title, and must not draw on this terminal with it.
+    assert !text.contains("\x1b")
+}
+
+test "only a clear yes stops a session" {
+    for yes in ["y\n", "Y", " yes \n"] { assert is_yes(yes) }
+    for no in ["", "\n", "n\n", "yy", "stop"] { assert !is_yes(no) }
+}
+
 test "a pane number does not carry over to another session" {
     let l = parse(["-s", "other", "new"], Inside { session: "work", pane: 4, cwd: "/" })
     let pane = match l.command { .Send(r) => r.pane, _ => 9 }
