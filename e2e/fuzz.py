@@ -99,7 +99,7 @@ def screen_noise():
 
 def odd_command():
     """A command that is well formed and makes little sense."""
-    names = ["list", "search", "read", "send", "kill", "rename", "focus", "status", "wait", "theme", "keys", "nonsense", ""]
+    names = ["list", "running", "search", "read", "send", "kill", "rename", "focus", "status", "wait", "theme", "keys", "nonsense", ""]
     text = rnd.choice(["", "x", "日👨\u200d" * 9, "\x1b[2J\x00", "a" * 5000, "prefix ctrl-b\nq zoom\nzz\n"])
     return json.dumps(
         {

@@ -165,3 +165,9 @@ test "a parent hears how a program ended, and only once" {
         let _ = p.close()
     }
 }
+
+test "the list of processes has this one in it" {
+    provide { Handoff, std.sys.SystemFs } {
+        assert every_process().contains(std.os.current_pid().to_i32())
+    }
+}

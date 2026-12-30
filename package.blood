@@ -13,7 +13,7 @@ Package {
         // The colour and key constants the two packages above share.
         Dep { name: "ui.tokens", source: .Blood }
     ]
-    // `proc_pidinfo` is how macOS answers which directory a shell is in; Linux has /proc for that.
+    // `proc_pidinfo` is how macOS answers which directory a shell is in and what it runs; Linux has /proc for that.
     // `syscall` opens a Linux pidfd, which says when a program ends without having to ask.
     // `dup2` lends remote/ssh.blood's own streams to `ssh`, so that both sides of it are one socket.
     // The rest is in platform/handoff.blood, which passes an open terminal to another process.

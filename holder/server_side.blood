@@ -10,6 +10,7 @@ pub struct PaneNote {
     pub cols: u64
     pub name: str = ""
     pub program: str = ""
+    pub given: bool = false
     pub title: str = ""
     pub cwd: str = ""
     pub reports_cwd: bool = false
@@ -56,7 +57,7 @@ priv const CALLING_NS: u64 = 3_000_000_000
 
 pub fn note_of(p: Pane, all_cols: u64, all_rows: u64) -> PaneNote {
     PaneNote {
-        rows: p.rows, cols: p.cols, name: p.name.clone(), program: p.program.clone(), title: p.title.clone(),
+        rows: p.rows, cols: p.cols, name: p.name.clone(), program: p.program.clone(), given: p.given, title: p.title.clone(),
         cwd: p.cwd.clone(), reports_cwd: p.reports_cwd, agent: p.agent, state: p.state.name(),
         message: p.message.clone(), state_at: p.state_at, by: p.by, by_ended: p.over, all_cols, all_rows,
     }

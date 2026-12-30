@@ -29,7 +29,9 @@ usage: plasmux [-s NAME] [command]
                           needs you; bell is the terminal's own
   keys                    show every key, in the form of the file that changes them
   keys load               check that file and use it in a running session
-  stop                    end the session and everything in it
+  stop [--yes]            end the session and every program in it, and forget its
+                          tabs, splits and folders; in a terminal it asks first
+                          when programs still run, unless you add --yes
   hooks                   show which agents have hooks that report their state
   hooks install AGENT     add them for opencode, or for an older claude
   hooks remove AGENT      undo that; other settings stay as they are

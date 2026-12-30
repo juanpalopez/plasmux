@@ -26,6 +26,8 @@ pub struct Pane {
     /// Set by a person or a command; wins over the program's own title.
     pub name: str
     pub program: str
+    /// Opened to run a command, and not for the person's shell.
+    pub given: bool
     pub title: str
     pub cwd: str
     pub state: AgentState
