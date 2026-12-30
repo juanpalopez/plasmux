@@ -1,0 +1,160 @@
+/// Tabs, splits, focus and the size each pane gets.
+namespace plasmux
+
+/// The pane that takes over from `pane`: the one before it, or the one after when it is first.
+priv fn after(l: Layout, pane: u64) -> Option<u64> {
+    let all = l.panes()
+    for i in 0..all.len() {
+        if all[i] == pane {
+            if i > 0 { return .Some(all[i - 1]) }
+            if all.len() > 1 { return .Some(all[1]) }
+        }
+    }
+    .None
+}
+
+pub fn sidebar_shown(s: Server) -> bool { s.sidebar ?? (s.cols >= SIDEBAR_FROM) }
+
+/// 0 when it is hidden.
+pub fn sidebar_width(s: Server) -> u64 { if sidebar_shown(s) { s.side_w } else { 0 } }
+
+pub fn size_sidebar(mut s: Server, wanted: u64) needs { System, Native } {
+    let w = sidebar_fit(wanted, s.cols)
+    if w == s.side_w { return }
+    s.side_w = w
+    s.unsaved = true
+    arrange(mut s)
+}
+
+/// Whether a tab shows only its active pane: it is zoomed, or the screen is too narrow for more.
+priv fn one_shown(s: Server, t: u64) -> bool {
+    s.tabs[t].zoomed || (s.cols < SPLITS_FROM && s.tabs[t].layout.panes().len() > 1)
+}
+
+/// Works out where everything goes and tells each program its new size.
+pub fn arrange(mut s: Server) needs { System, Native } {
+    if s.current >= s.tabs.len() { return }
+    s.areas = regions(s.cols, s.rows, sidebar_width(s))
+    s.places = if one_shown(s, s.current) {
+        Placement { panes: [titled(s.tabs[s.current].active, s.areas.panes)], dividers: [] }
+    } else {
+        s.tabs[s.current].layout.place(s.areas.panes)
+    }
+    for k in 0..s.places.panes.len() {
+        let q = s.places.panes[k]
+        if q.rect.is_empty() { continue }
+        let .Some(i) = pane_index(s, q.pane) else { continue }
+        s.panes[i].full = true
+        if s.panes[i].rows == q.rect.h && s.panes[i].cols == q.rect.w { continue }
+        // It has the wrong size on purpose, for a moment longer.
+        if s.settle_at != 0 && s.panes[i].pty.is_returned() { continue }
+        s.panes[i].rows = q.rect.h
+        s.panes[i].cols = q.rect.w
+        s.panes[i].term.resize(q.rect.h, q.rect.w)
+        // Lines wrap anew, so places in the old text mean nothing now.
+        if !s.panes[i].copy.is_empty() {
+            s.panes[i].copy.clear()
+            s.panes[i].term.scroll(.Bottom)
+        }
+        s.panes[i].pty.resize(q.rect.h, q.rect.w)
+        touch(mut s, i)
+        take_events(mut s, i)
+    }
+    // A hidden pane needs no drawn copy of itself.
+    for i in 0..s.panes.len() {
+        let shown = false
+        for q in s.places.panes {
+            if q.pane == s.panes[i].id { shown = true }
+        }
+        if !shown { s.panes[i].snap = vt.Snapshot.empty() }
+    }
+    redraw_all(mut s)
+}
+
+pub fn redraw_all(mut s: Server) {
+    for c in 0..s.conns.len() {
+        for v in 0..s.conns[c].view.len() { s.conns[c].view[v].full = true }
+    }
+    s.chrome_dirty = true
+}
+
+pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
+    needs { System, Native } fails { std.sys.IoError } {
+    let area = regions(s.cols, s.rows, sidebar_width(s)).panes
+    let id = open_pane(mut s, args, cwd, area.h, area.w)?
+    let t = Tab { id: s.next_tab, name: "", layout: Layout.single(id), active: id, last: 0, zoomed: false }
+    s.next_tab += 1
+    s.tabs.push(move t)
+    s.current = s.tabs.len() - 1
+    arrange(mut s)
+    id
+}
+
+pub fn split_pane(mut s: Server, pane: u64, axis: Axis, args: Vec<str>, cwd: str, focus: bool) -> u64
+    needs { System, Native } fails { std.sys.IoError } {
+    let .Some(t) = tab_of(s, pane) else { fail std.sys.io(.NotFound, "pane ${pane}") }
+    let r: Rect = if pane_index(s, pane) is .Some(i) {
+        Rect { x: 0, y: 0, w: s.panes[i].cols, h: s.panes[i].rows }
+    } else {
+        Rect { x: 0, y: 0, w: 80, h: 24 }
+    }
+    let (rows, cols) = match axis {
+        .Row => (r.h, std.num.max<u64>(r.w / 2, 1)),
+        .Column => (std.num.max<u64>(r.h / 2, 1), r.w),
+    }
+    let id = open_pane(mut s, args, cwd, rows, cols)?
+    let _ = s.tabs[t].layout.split(pane, axis, id)
+    s.tabs[t].zoomed = false
+    if focus { s.tabs[t].active = id }
+    arrange(mut s)
+    id
+}
+
+/// Brings a pane into view and gives it the keyboard.
+/// Moves a pane out of its tab into a new one after it.
+pub fn break_pane(mut s: Server, pane: u64) needs { System, Native } {
+    let .Some(t) = tab_of(s, pane) else { return }
+    if s.tabs[t].layout.panes().len() < 2 {
+        s.note = "this pane already has the tab to itself"
+        return
+    }
+    let _ = s.tabs[t].layout.remove(pane)
+    let rest = s.tabs[t].layout.panes()
+    let last = s.tabs[t].last
+    let next = rest[0]
+    for p in rest {
+        if p == last { next = last }
+    }
+    s.tabs[t].active = next
+    s.tabs[t].zoomed = false
+    s.tabs.insert(t + 1, Tab { id: s.next_tab, name: "", layout: Layout.single(pane), active: pane, last: 0, zoomed: false }) ?? ()
+    s.next_tab += 1
+    s.current = t + 1
+    s.unsaved = true
+    arrange(mut s)
+}
+
+pub fn focus_pane(mut s: Server, pane: u64) needs { System, Native } {
+    let .Some(t) = tab_of(s, pane) else { return }
+    let was = active_pane(s)
+    let moved = s.current != t || (one_shown(s, t) && s.tabs[t].active != pane)
+    s.current = t
+    if s.tabs[t].active != pane { s.tabs[t].zoomed = false }
+    if s.tabs[t].active != pane { s.tabs[t].last = s.tabs[t].active }
+    s.tabs[t].active = pane
+    if was != pane {
+        report_focus(mut s, was, false)
+        report_focus(mut s, pane, true)
+    }
+    mark_seen(mut s)
+    s.chrome_dirty = true
+    s.unsaved = true
+    if moved { arrange(mut s) } else { redraw_all(mut s) }
+}
+
+priv fn report_focus(mut s: Server, pane: u64, on: bool) needs { System, Native } {
+    if pane_index(s, pane) is .Some(i) {
+        let bytes = s.panes[i].term.encode_focus(on)
+        write_pane(mut s, i, bytes.view_of())
+    }
+}

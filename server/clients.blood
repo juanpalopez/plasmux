@@ -1,0 +1,138 @@
+/// The connections to the server's socket: accepting, reading, answering and dropping them.
+namespace plasmux
+
+/// A client that has this much unread output waits for a whole new frame.
+priv const CLIENT_BACKLOG: u64 = 1_048_576
+
+pub fn send_frame(mut c: Conn, kind: u8, body: [u8]) {
+    if c.gone || c.closing { return }
+    put_frame(mut c.tx, kind, body)
+}
+
+/// Leaves out a client that has stopped reading, so that nothing piles up for it.
+priv fn to_viewers(mut s: Server, kind: u8, bytes: [u8]) {
+    for i in 0..s.conns.len() {
+        let behind = s.conns[i].tx.len() - s.conns[i].sent > CLIENT_BACKLOG
+        if !s.conns[i].view.is_empty() && !behind { send_frame(mut s.conns[i], kind, bytes) }
+    }
+}
+
+pub fn send_reply(mut c: Conn, r: Reply) {
+    let text = std.json.encode(r)
+    send_frame(mut c, K_REPLY, text)
+    c.closing = true
+}
+
+pub fn say_bye(mut c: Conn, why: str) {
+    send_frame(mut c, K_BYE, why)
+    c.closing = true
+}
+
+priv fn flush_conn(mut s: Server, i: u64) needs { System } {
+    let f = std.os.from_raw(s.conns[i].fd)
+    while s.conns[i].sent < s.conns[i].tx.len() {
+        let n = try { std.sys.Net.send_from(f, s.conns[i].tx, s.conns[i].sent)? } catch {
+            std.sys.IoError { kind, .. } => {
+                if !(kind is .WouldBlock) { s.conns[i].gone = true }
+                0
+            },
+        }
+        if n == 0 { break }
+        s.conns[i].sent += n
+    }
+    let _ = std.os.into_raw(move f)
+    let left = s.conns[i].tx.len() - s.conns[i].sent
+    if left == 0 {
+        s.conns[i].tx.clear()
+        s.conns[i].sent = 0
+        if s.conns[i].closing { s.conns[i].gone = true }
+    } else if s.conns[i].sent > 262_144 {
+        let done = s.conns[i].sent
+        s.conns[i].tx.consume(done)
+        s.conns[i].sent = 0
+    }
+    if s.conns[i].gone { return }
+    let fd = s.conns[i].fd
+    watch(mut s.poll, fd, TOKEN_CONN | fd.to_u64(), mut s.conns[i].watched, if left == 0 { 1 } else { 3 })
+}
+
+priv fn accept_all(mut s: Server, listener: i32, uid: u32) needs { System } {
+    loop {
+        let l = std.os.from_raw(listener)
+        let next: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(l)?) } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        let _ = std.os.into_raw(move l)
+        match move next {
+            .None => return,
+            .Some(client) => {
+                let same = try { std.sys.Unix.peer(client)?.uid() == uid } catch { std.sys.IoError { .. } => false }
+                if !same {
+                    std.sys.Net.close_quiet(move client)
+                    continue
+                }
+                let fd = std.os.into_raw(move client)
+                let c = Conn {
+                    fd, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent: 0, watched: 0,
+                    view: [], armed: false, help: false, finder: [], seek: [], prompt: .None, drag: .None, wait: .Nothing,
+                    closing: false, gone: false, told: "",
+                }
+                watch(mut s.poll, fd, TOKEN_CONN | fd.to_u64(), mut c.watched, 1)
+                s.conns.push(move c)
+            }
+        }
+    }
+}
+
+priv fn read_conn(mut s: Server, i: u64) needs { System, Native } {
+    let f = std.os.from_raw(s.conns[i].fd)
+    let n: u64 = try { std.sys.Net.recv(f, mut s.conns[i].rx)? } catch {
+        std.sys.IoError { kind, .. } => {
+            if !(kind is .WouldBlock) { s.conns[i].gone = true }
+            1
+        },
+    }
+    let _ = std.os.into_raw(move f)
+    if n == 0 { s.conns[i].gone = true }
+    let at: u64 = 0
+    loop {
+        match scan_frame(s.conns[i].rx, at) {
+            .Partial => break,
+            .Bad => {
+                s.conns[i].gone = true
+                break
+            }
+            .Whole(frame) => {
+                let body = std.bytes.Bytes.with_capacity(frame.to - frame.from)
+                body.push_bytes(s.conns[i].rx.view_range(frame.from, frame.to))
+                at = frame.to
+                on_frame(mut s, i, frame.kind, body.view_of())
+                if s.conns[i].closing { break }
+            }
+        }
+    }
+    s.conns[i].rx.consume(at)
+}
+
+priv fn drop_gone(mut s: Server) needs { System, Native } {
+    let left = false
+    let i: u64 = 0
+    while i < s.conns.len() {
+        if !s.conns[i].gone {
+            i += 1
+            continue
+        }
+        let fd = s.conns[i].fd
+        if !s.conns[i].view.is_empty() { left = true }
+        watch(mut s.poll, fd, 0, mut s.conns[i].watched, 0)
+        std.sys.Net.close_quiet(std.os.from_raw(fd))
+        let _ = try { s.conns.swap_remove(i)? } catch { NotFound {} => return }
+    }
+    if left {
+        s.unsaved = true
+        if !has_viewer(s) {
+            let pane = active_pane(s)
+            report_focus(mut s, pane, false)
+        }
+    }
+}

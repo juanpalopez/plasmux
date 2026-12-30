@@ -1,0 +1,267 @@
+/// What a client sends: keys, pastes and sizes, and copy mode by keyboard.
+namespace plasmux
+
+priv const MAX_SIDE: u64 = 1000
+
+pub fn on_frame(mut s: Server, c: u64, kind: u8, body: [u8]) needs { System, Native } {
+    if kind == K_ATTACH { return attach(mut s, c, body) }
+    if kind == K_COMMAND { return on_command(mut s, c, body) }
+    if s.conns[c].view.is_empty() {
+        s.conns[c].gone = true
+        return
+    }
+    match kind {
+        K_KEY => if get_key(body) is .Some(k) {
+            if k.is_press() { adopt_size(mut s, c) }
+            on_key(mut s, c, k)
+        },
+        K_MOUSE => if get_mouse(body) is .Some(m) {
+            if m.kind != terminal.MOUSE_MOVE { adopt_size(mut s, c) }
+            on_mouse(mut s, c, m)
+        },
+        K_PASTE => on_paste(mut s, c, std.bytes.to_str(body) ?? ""),
+        K_FOCUS => {
+            let on = body.len() == 1 && body[0] != 0
+            s.conns[c].view[0].focus = .Some(on)
+            if on { adopt_size(mut s, c) }
+            to_active(mut s, |p| p.term.encode_focus(on))
+            if on { mark_seen(mut s) }
+        }
+        K_RESIZE => if get_size(body) is .Some(size) {
+            let cols = side(size.0)
+            let rows = side(size.1)
+            s.conns[c].view[0].cols = cols
+            s.conns[c].view[0].rows = rows
+            terminal.resize(mut s.conns[c].view[0].grid, cols, rows)
+            s.conns[c].view[0].full = true
+            adopt_size(mut s, c)
+        },
+        K_LOOK => if get_look(body) is .Some(look) {
+            apply_look(mut s.conns[c].view[0], look)
+        },
+        _ => { s.conns[c].gone = true }
+    }
+}
+
+priv fn side(n: u16) -> u64 { std.num.clamp<u64>(n.to_u64(), 1, MAX_SIDE) }
+
+priv fn apply_look(mut v: View, look: TermLook) {
+    v.look = look
+    v.enc.sync = look.sync
+    v.enc.osc8 = look.links
+    v.enc.bce = look.bce
+    v.enc.rep = look.rep
+    v.enc.explicit_cursor_pos = look.place_wide
+    v.enc.depth = match look.depth {
+        0 => .Mono,
+        1 => .C16,
+        2 => .C256,
+        _ => .Truecolor,
+    }
+    terminal.invalidate(mut v.grid)
+    v.full = true
+}
+
+priv fn attach(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
+    if body.len() >= 4 && std.bytes.load_u32_le(body, 0) != PROTOCOL {
+        say_bye(mut s.conns[c], "this session was started by another version of plasmux; stop it with the old one, or use another name with -s")
+        return
+    }
+    let .Some(a) = get_attach(body) else {
+        s.conns[c].gone = true
+        return
+    }
+    let cols = side(a.cols)
+    let rows = side(a.rows)
+    let v = View {
+        grid: terminal.new_grid(cols, rows),
+        enc: terminal.new_encoder(a.look.sync),
+        look: a.look, cols, rows, focus: .None, full: true, shape: .Default, hits: [],
+    }
+    apply_look(mut v, a.look)
+    s.conns[c].view = [move v]
+    s.cols = cols
+    s.rows = rows
+    if s.tabs.is_empty() && !restore(mut s) {
+        let cwd = a.cwd.clone()
+        let started = try { new_tab(mut s, [], cwd)? ; true } catch { std.sys.IoError { .. } => false }
+        if !started {
+            say_bye(mut s.conns[c], "could not start a shell")
+            return
+        }
+    }
+    arrange(mut s)
+    mark_seen(mut s)
+}
+
+/// The screen is laid out for whoever used it last.
+priv fn adopt_size(mut s: Server, c: u64) needs { System, Native } {
+    let cols = s.conns[c].view[0].cols
+    let rows = s.conns[c].view[0].rows
+    if s.cols == cols && s.rows == rows { return }
+    s.cols = cols
+    s.rows = rows
+    arrange(mut s)
+}
+
+priv fn to_active(mut s: Server, encode: |Pane| -> std.bytes.Bytes) needs { System, Native } {
+    if pane_index(s, active_pane(s)) is .Some(i) {
+        let bytes = encode(s.panes[i])
+        write_pane(mut s, i, bytes.view_of())
+    }
+}
+
+/// What a key says about the agent it goes to: an answer means it is no longer waiting, and an
+/// interruption that it may have stopped. What it does next is for the agent to report.
+priv fn answered(mut s: Server, i: u64, k: KeyIn) needs { System, Native } {
+    let stops = k.code == terminal.KEY_ESCAPE || k.is_ctrl('c')
+    let answers = stops || k.code == terminal.KEY_ENTER || char_text(k.code).len() > 0
+    match s.panes[i].state {
+        .Done | .Failed => mark_seen(mut s),
+        .Blocked => if answers { set_state(mut s, i, .Unknown, "") },
+        .Working => if stops { set_state(mut s, i, .Unknown, "") },
+        _ => (),
+    }
+}
+
+priv fn on_key(mut s: Server, c: u64, typed: KeyIn) needs { System, Native } {
+    let k = typed.usual()
+    if k.types() && s.note.len() > 0 {
+        s.note = ""
+        s.chrome_dirty = true
+    }
+    if s.conns[c].help {
+        if k.types() {
+            s.conns[c].help = false
+            redraw_all(mut s)
+        }
+        return
+    }
+    if !s.conns[c].finder.is_empty() { return on_finder(mut s, c, k) }
+    if !s.conns[c].seek.is_empty() { return on_search(mut s, c, k) }
+    if !(s.conns[c].prompt is .None) { return on_prompt(mut s, c, k) }
+    if s.conns[c].armed {
+        if !k.types() { return }
+        s.conns[c].armed = false
+        s.chrome_dirty = true
+        return act(mut s, c, s.keys.bound(k))
+    }
+    let .Some(i) = pane_index(s, active_pane(s)) else { return }
+    if k.is_press() && s.keys.is_prefix(k) {
+        s.conns[c].armed = true
+        s.chrome_dirty = true
+        return
+    }
+    if !s.panes[i].copy.is_empty() { return key_in_copy(mut s, i, k) }
+    if k.types() {
+        if s.panes[i].term.viewport_offset() > 0 {
+            s.panes[i].term.scroll(.Bottom)
+            s.panes[i].dirty = true
+        }
+        answered(mut s, i, k)
+    }
+    let bytes = s.panes[i].term.encode_key(pane_key(k), .Both)
+    type_into(mut s, i, bytes.view_of())
+}
+
+priv fn key_in_copy(mut s: Server, i: u64, k: KeyIn) needs { System } {
+    let cols = s.panes[i].cols
+    s.panes[i].copy[0].by_mouse = false
+    match copy_key(mut s.panes[i].term, mut s.panes[i].copy[0], k, cols) {
+        .Stay => (),
+        .Leave => leave_copy(mut s, i),
+        .Take(text) => {
+            leave_copy(mut s, i)
+            took(mut s, text)
+        }
+    }
+    s.panes[i].full = true
+    s.chrome_dirty = true
+}
+
+priv fn took(mut s: Server, text: str) needs { System } {
+    if text.len() == 0 { return }
+    copy_text(mut s, text)
+    let lines: u64 = 1
+    for i in 0..text.len() {
+        if text.byte(i) == '\n' && i + 1 < text.len() { lines += 1 }
+    }
+    s.note = if lines == 1 { "copied" } else { "copied ${lines} lines" }
+    s.chrome_dirty = true
+}
+
+pub fn enter_copy(mut s: Server, i: u64, by_mouse: bool) {
+    if !s.panes[i].copy.is_empty() { return }
+    let v = copy_start(s.panes[i].term, s.panes[i].snap, by_mouse)
+    s.panes[i].copy.push(v)
+    s.panes[i].full = true
+    s.chrome_dirty = true
+}
+
+pub fn leave_copy(mut s: Server, i: u64) {
+    if s.panes[i].copy.is_empty() { return }
+    s.panes[i].copy.clear()
+    s.panes[i].term.scroll(.Bottom)
+    s.panes[i].full = true
+    s.chrome_dirty = true
+}
+
+priv fn on_prompt(mut s: Server, c: u64, k: KeyIn) needs { System, Native } {
+    if !k.types() { return }
+    s.chrome_dirty = true
+    let yes = k.code == 'y' || k.code == 'Y' || k.code == terminal.KEY_ENTER
+    let was = std.mem.replace(mut s.conns[c].prompt, .None)
+    match was {
+        .None => (),
+        .ClosePane { pane } => {
+            if yes && pane_index(s, pane) is .Some(i) { close_pane(mut s, i) }
+        }
+        .CloseTab { tab } => {
+            if yes { close_tab(mut s, tab) }
+        }
+        .RenameTab { text } => {
+            if k.code == terminal.KEY_ENTER {
+                s.tabs[s.current].name = plain_label(text, 40)
+                s.unsaved = true
+            } else if k.code == terminal.KEY_BACKSPACE {
+                s.conns[c].prompt = .RenameTab { text: drop_last(text) }
+            } else if k.code != terminal.KEY_ESCAPE && !k.is_ctrl('c') {
+                let more = if (k.held() & (terminal.MOD_CTRL | terminal.MOD_ALT)) == 0 { char_text(k.code) } else { "" }
+                s.conns[c].prompt = .RenameTab { text: "${text}${more}" }
+            }
+        }
+    }
+}
+
+priv fn paste_into(mut s: Server, i: u64, text: str) needs { System, Native } {
+    if text.len() == 0 { return }
+    leave_copy(mut s, i)
+    let bytes = s.panes[i].term.encode_paste(text)
+    write_pane(mut s, i, bytes.view_of())
+}
+
+priv fn on_paste(mut s: Server, c: u64, text: str) needs { System, Native } {
+    if s.conns[c].prompt is .RenameTab { text: had } {
+        s.conns[c].prompt = .RenameTab { text: "${had}${plain_label(text, 40)}" }
+        s.chrome_dirty = true
+        return
+    }
+    if !s.conns[c].finder.is_empty() {
+        let f = std.mem.replace(mut s.conns[c].finder, [])
+        for i in 0..f.len() {
+            if f[i].typing { f[i].text = "${f[i].text}${plain_label(text, 40)}" }
+            move_bar(s, mut f[i], 0)
+        }
+        s.conns[c].finder = f
+        return redraw_all(mut s)
+    }
+    if !s.conns[c].seek.is_empty() {
+        let was = s.conns[c].seek[0].text.clone()
+        let more = plain_label(text, 100)
+        if was.len() + more.len() <= LONGEST_NEEDLE { s.conns[c].seek = [seek_for(s, "${was}${more}")] }
+        s.chrome_dirty = true
+        return
+    }
+    if s.conns[c].help || !(s.conns[c].prompt is .None) { return }
+    if pane_index(s, active_pane(s)) is .Some(i) { paste_into(mut s, i, text) }
+}

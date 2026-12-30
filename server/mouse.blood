@@ -1,0 +1,242 @@
+/// Clicks, drags and the wheel.
+namespace plasmux
+
+priv const WHEEL_LINES: u64 = 3
+priv const DOUBLE_CLICK_NS: u64 = 400_000_000
+
+priv fn button_of(b: u8) -> vt.MouseButton {
+    match b {
+        0 => .Left,
+        1 => .Middle,
+        2 => .Right,
+        _ => .None,
+    }
+}
+
+priv fn on_mouse(mut s: Server, c: u64, m: MouseIn) needs { System, Native } {
+    let x = m.col.to_u64()
+    let y = m.row.to_u64()
+    if s.conns[c].help {
+        if m.kind == terminal.MOUSE_PRESS {
+            s.conns[c].help = false
+            redraw_all(mut s)
+        }
+        return
+    }
+    if !s.conns[c].finder.is_empty() {
+        let by: i64 = if m.kind == terminal.MOUSE_SCROLL_UP { -1 } else if m.kind == terminal.MOUSE_SCROLL_DOWN { 1 } else { 0 }
+        if by != 0 {
+            let f = std.mem.replace(mut s.conns[c].finder, [])
+            for i in 0..f.len() { move_bar(s, mut f[i], by) }
+            s.conns[c].finder = f
+            redraw_all(mut s)
+        }
+        if m.kind != terminal.MOUSE_PRESS { return }
+        let pane: u64 = 0
+        for h in s.conns[c].view[0].hits {
+            if h.rect.contains(x, y) && h.target is .Found(p) { pane = p }
+        }
+        close_finder(mut s, c)
+        if pane != 0 { focus_pane(mut s, pane) }
+        return
+    }
+    if !s.conns[c].seek.is_empty() {
+        let last = s.conns[c].seek[0].hits.len().saturating_sub(1)
+        let at = s.conns[c].seek[0].chosen
+        if m.kind == terminal.MOUSE_SCROLL_UP { s.conns[c].seek[0].chosen = at.saturating_sub(1) }
+        if m.kind == terminal.MOUSE_SCROLL_DOWN { s.conns[c].seek[0].chosen = std.num.min<u64>(at + 1, last) }
+        s.chrome_dirty = true
+        if m.kind != terminal.MOUSE_PRESS { return }
+        for h in s.conns[c].view[0].hits {
+            if h.rect.contains(x, y) && h.target is .Line(n) { return go_to_line(mut s, c, n) }
+        }
+        s.conns[c].seek.clear()
+        return redraw_all(mut s)
+    }
+    // A drag that has begun keeps going wherever the pointer is.
+    match s.conns[c].drag {
+        .None => (),
+        .Line { tab, line } => {
+            if s.current >= s.tabs.len() || s.tabs[s.current].id != tab {
+                s.conns[c].drag = .None
+            } else if m.kind == terminal.MOUSE_DRAG {
+                s.tabs[s.current].layout.drag(line, x, y)
+                s.unsaved = true
+                arrange(mut s)
+            } else if m.kind == terminal.MOUSE_RELEASE {
+                s.conns[c].drag = .None
+            }
+            return
+        }
+        .Rail => {
+            if m.kind == terminal.MOUSE_DRAG {
+                size_sidebar(mut s, x)
+            } else if m.kind == terminal.MOUSE_RELEASE {
+                s.conns[c].drag = .None
+            }
+            return
+        }
+        .Select { pane, moved } => return drag_select(mut s, c, m, pane, moved),
+        .Program { pane } => {
+            if m.kind == terminal.MOUSE_RELEASE { s.conns[c].drag = .None }
+            if pane_index(s, pane) is .Some(i) { mouse_to_program(mut s, i, m) }
+            return
+        }
+    }
+    let press = m.kind == terminal.MOUSE_PRESS
+    if press && m.button == 0 {
+        if s.areas.rail.contains(x, y) {
+            s.conns[c].drag = .Rail
+            return
+        }
+        // A title row is both: a click goes to its pane and a drag moves the line it stands on.
+        let held = false
+        for d in s.places.dividers {
+            if d.rect.contains(x, y) {
+                s.conns[c].drag = .Line { tab: s.tabs[s.current].id, line: d }
+                held = true
+            }
+        }
+        for h in s.conns[c].view[0].hits {
+            if !h.rect.contains(x, y) { continue }
+            return match h.target {
+                .Tab(t) => to_tab(mut s, t),
+                .Pane(p) => focus_pane(mut s, p),
+                .Blocked => act(mut s, c, .NextBlocked),
+                .Found(_) | .Line(_) => (),
+            }
+        }
+        if held { return }
+    }
+    let hit: Option<Placed> = .None
+    for q in s.places.panes {
+        if q.rect.contains(x, y) { hit = .Some(q) }
+    }
+    let .Some(q) = hit else { return }
+    let .Some(i) = pane_index(s, q.pane) else { return }
+    if press && q.pane != active_pane(s) { focus_pane(mut s, q.pane) }
+    let asked = s.panes[i].term.modes().mouse_tracking != .None
+    let shift = (m.mods & terminal.MOD_SHIFT) != 0
+    if asked && !shift && s.panes[i].copy.is_empty() {
+        if press { s.conns[c].drag = .Program { pane: q.pane } }
+        mouse_to_program(mut s, i, m)
+        return
+    }
+    if m.kind == terminal.MOUSE_SCROLL_UP || m.kind == terminal.MOUSE_SCROLL_DOWN {
+        return wheel(mut s, i, m.kind == terminal.MOUSE_SCROLL_UP)
+    }
+    if press && m.button == 0 {
+        let now = std.perf.now_ns()
+        let again = now - s.last_click < DOUBLE_CLICK_NS && s.click_at == (x, y)
+        s.last_click = if again { 0 } else { now }
+        s.click_at = (x, y)
+        if again { return take_word(mut s, i, x - q.rect.x, y - q.rect.y) }
+        if !s.panes[i].copy.is_empty() {
+            let top = s.panes[i].copy[0].top
+            s.panes[i].copy[0].anchor = .None
+            s.panes[i].copy[0].row = top + (y - q.rect.y)
+            s.panes[i].copy[0].col = x - q.rect.x
+            s.panes[i].full = true
+        }
+        s.press_at = (x, y)
+        s.conns[c].drag = .Select { pane: q.pane, moved: false }
+    }
+}
+
+priv fn mouse_to_program(mut s: Server, i: u64, m: MouseIn) needs { System, Native } {
+    let r = Rect { x: 0, y: 0, w: 1, h: 1 }
+    for q in s.places.panes {
+        if q.pane == s.panes[i].id { r = q.rect }
+    }
+    if r.is_empty() { return }
+    let col = std.num.min<u64>(m.col.to_u64().saturating_sub(r.x), r.w - 1)
+    let row = std.num.min<u64>(m.row.to_u64().saturating_sub(r.y), r.h - 1)
+    let (button, action): (vt.MouseButton, vt.MouseAction) = match m.kind {
+        terminal.MOUSE_PRESS => (button_of(m.button), .Press),
+        terminal.MOUSE_RELEASE => (button_of(m.button), .Release),
+        terminal.MOUSE_DRAG => (button_of(m.button), .Move),
+        terminal.MOUSE_SCROLL_UP => (.WheelUp, .Press),
+        terminal.MOUSE_SCROLL_DOWN => (.WheelDown, .Press),
+        terminal.MOUSE_SCROLL_LEFT => (.WheelLeft, .Press),
+        terminal.MOUSE_SCROLL_RIGHT => (.WheelRight, .Press),
+        _ => (.None, .Move),
+    }
+    let ev = vt.MouseEvent { button, action, mods: vt.KeyMods.from_ui_bits(m.mods), col, row }
+    let bytes = s.panes[i].term.encode_mouse(ev)
+    write_pane(mut s, i, bytes.view_of())
+}
+
+priv fn wheel(mut s: Server, i: u64, up: bool) needs { System, Native } {
+    if s.panes[i].term.is_alt_screen() && s.panes[i].copy.is_empty() {
+        // A full-screen program that does not follow the mouse gets arrow keys, as terminals do.
+        let key: vt.Key = if up { .Up } else { .Down }
+        let one = s.panes[i].term.encode_key(vt.KeyEvent { key }, .Both)
+        for _ in 0..WHEEL_LINES { write_pane(mut s, i, one.view_of()) }
+        return
+    }
+    if s.panes[i].copy.is_empty() {
+        if !up || s.panes[i].term.scrollback_len() == 0 { return }
+        enter_copy(mut s, i, true)
+    }
+    let by = WHEEL_LINES.to_i64()
+    scroll_copy(mut s, i, if up { 0 - by } else { by })
+    sync_copy(mut s, i)
+    s.panes[i].full = true
+    let v = s.panes[i].copy[0]
+    if !up && v.by_mouse && v.anchor is .None && v.top == s.panes[i].term.scrollback_len() { leave_copy(mut s, i) }
+}
+
+priv fn scroll_copy(mut s: Server, i: u64, lines: i64) {
+    let history = s.panes[i].term.scrollback_len()
+    let rows = s.panes[i].rows
+    copy_scroll(mut s.panes[i].copy[0], lines, history, rows)
+}
+
+priv fn drag_select(mut s: Server, c: u64, m: MouseIn, pane: u64, moved: bool) needs { System } {
+    let .Some(i) = pane_index(s, pane) else {
+        s.conns[c].drag = .None
+        return
+    }
+    let r = Rect { x: 0, y: 0, w: 1, h: 1 }
+    for q in s.places.panes {
+        if q.pane == pane { r = q.rect }
+    }
+    if m.kind == terminal.MOUSE_RELEASE {
+        s.conns[c].drag = .None
+        if !moved || s.panes[i].copy.is_empty() { return }
+        let v = s.panes[i].copy[0]
+        let text = copy_selected(mut s.panes[i].term, v)
+        let ends = v.by_mouse && v.top == s.panes[i].term.scrollback_len()
+        s.panes[i].copy[0].anchor = .None
+        s.panes[i].full = true
+        if ends { leave_copy(mut s, i) }
+        took(mut s, text)
+        return
+    }
+    if m.kind != terminal.MOUSE_DRAG { return }
+    if !moved {
+        enter_copy(mut s, i, true)
+        let (px, py) = s.press_at
+        let top = s.panes[i].copy[0].top
+        s.panes[i].copy[0].anchor = .Some(vt.AbsPoint.new(top + py.saturating_sub(r.y), px.saturating_sub(r.x)))
+        s.panes[i].copy[0].kind = .Char
+        s.conns[c].drag = .Select { pane, moved: true }
+    }
+    if s.panes[i].copy.is_empty() { return }
+    let history = s.panes[i].term.scrollback_len()
+    let rows = s.panes[i].rows
+    copy_drag(mut s.panes[i].copy[0], r, m.col.to_u64(), m.row.to_u64(), history, rows)
+    sync_copy(mut s, i)
+    s.panes[i].full = true
+}
+
+priv fn take_word(mut s: Server, i: u64, x: u64, y: u64) needs { System } {
+    let t = s.panes[i].term.scrollback_len() - s.panes[i].term.viewport_offset() + y
+    let (from, to) = word_at(s.panes[i].term, t, x, s.panes[i].cols)
+    s.panes[i].term.set_selection(vt.Selection {
+        anchor: vt.AbsPoint.new(t, from), focus: vt.AbsPoint.new(t, to), kind: .Char,
+    })
+    let text = s.panes[i].term.selected_text().trim()
+    s.panes[i].term.clear_selection()
+    took(mut s, text)
+}

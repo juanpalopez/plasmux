@@ -1,0 +1,163 @@
+/// What each key binding does.
+namespace plasmux
+
+priv const RESIZE_CELLS: u64 = 3
+
+pub fn close_tab(mut s: Server, tab: u64) needs { System, Native } {
+    for t in 0..s.tabs.len() {
+        if s.tabs[t].id != tab { continue }
+        for p in s.tabs[t].layout.panes() {
+            if pane_index(s, p) is .Some(i) { close_pane(mut s, i) }
+        }
+        return
+    }
+}
+
+priv fn to_tab(mut s: Server, t: u64) needs { System, Native } {
+    if t < s.tabs.len() {
+        let pane = s.tabs[t].active
+        focus_pane(mut s, pane)
+    }
+}
+
+pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
+    if s.tabs.is_empty() { return }
+    let pane = active_pane(s)
+    let .Some(i) = pane_index(s, pane) else { return }
+    let n = s.tabs.len()
+    match a {
+        .Detach => say_bye(mut s.conns[c], "detached"),
+        .NewTab => {
+            let cwd = near(s, pane)
+            let _ = try { new_tab(mut s, [], cwd)? } catch { std.sys.IoError { .. } => failed(mut s) }
+        }
+        .NextTab => to_tab(mut s, (s.current + 1) % n),
+        .PrevTab => to_tab(mut s, (s.current + n - 1) % n),
+        .ToTab(t) => to_tab(mut s, t),
+        .Split(axis) => {
+            // Its share of the split, which is not its size while it has the screen to itself.
+            let room: u64 = 0
+            for q in s.tabs[s.current].layout.place(s.areas.panes).panes {
+                if q.pane == pane { room = if axis == .Row { q.rect.w } else { q.rect.h } }
+            }
+            if room < 5 {
+                s.note = "no room to split here"
+            } else {
+                let cwd = near(s, pane)
+                let _ = try { split_pane(mut s, pane, axis, [], cwd, true)? } catch {
+                    std.sys.IoError { .. } => failed(mut s),
+                }
+            }
+        }
+        .Focus(dir) => {
+            let places = s.tabs[s.current].layout.place(regions(s.cols, s.rows, sidebar_width(s)).panes)
+            if places.neighbor(pane, dir) is .Some(next) { focus_pane(mut s, next) }
+        }
+        .NextPane => {
+            let next = beside(s, pane, 1)
+            focus_pane(mut s, next)
+        }
+        .LastPane => {
+            let last = s.tabs[s.current].last
+            if tab_of(s, last) == .Some(s.current) { focus_pane(mut s, last) }
+        }
+        .Break => break_pane(mut s, pane),
+        .SwapNext | .SwapPrev => {
+            let next = beside(s, pane, if a == .SwapNext { 1 } else { s.tabs[s.current].layout.panes().len() - 1 })
+            if next != pane && s.tabs[s.current].layout.swap(pane, next) {
+                s.unsaved = true
+                arrange(mut s)
+            }
+        }
+        .ClosePane => { s.conns[c].prompt = .ClosePane { pane } }
+        .CloseTab => { s.conns[c].prompt = .CloseTab { tab: s.tabs[s.current].id } }
+        .Zoom => {
+            if s.tabs[s.current].layout.panes().len() > 1 {
+                s.tabs[s.current].zoomed = !s.tabs[s.current].zoomed
+                arrange(mut s)
+            }
+        }
+        .Copy => enter_copy(mut s, i, false),
+        .Paste => {
+            let text = s.clip.clone()
+            paste_into(mut s, i, text)
+        }
+        .Resize(dir) => {
+            if s.tabs[s.current].layout.nudge(s.areas.panes, pane, dir, RESIZE_CELLS) {
+                s.unsaved = true
+                arrange(mut s)
+            }
+        }
+        .Sidebar => {
+            s.sidebar = .Some(!sidebar_shown(s))
+            arrange(mut s)
+        }
+        .SidebarBy(wider) => {
+            if s.areas.side.is_empty() {
+                s.note = "the sidebar is not shown"
+            } else {
+                let w = s.areas.side.w
+                size_sidebar(mut s, if wider { w + RESIZE_CELLS } else { w - RESIZE_CELLS })
+            }
+        }
+        .NextBlocked => {
+            if next_blocked(s) is .Some(next) {
+                focus_pane(mut s, next)
+            } else {
+                s.note = "no other agent is waiting for you"
+            }
+        }
+        .Rename => { s.conns[c].prompt = .RenameTab { text: s.tabs[s.current].name.clone() } }
+        .Help => { s.conns[c].help = true }
+        .Find => {
+            if s.areas.panes.w < FOUND_COLS || s.areas.panes.h < FOUND_ROWS {
+                s.note = "no room to show the list here"
+            } else {
+                s.conns[c].finder = [Finder { chosen: pane, text: "", typing: false, only: .None }]
+            }
+        }
+        .Search => {
+            if s.areas.panes.w < FOUND_COLS || s.areas.panes.h < FOUND_ROWS {
+                s.note = "no room to show the search here"
+            } else {
+                s.conns[c].seek = [seek_for(s, "")]
+            }
+        }
+        .NextTheme => {
+            let name = theme_after(s.theme_name)
+            let _ = use_theme(mut s, name)
+            s.note = if save_theme(name) { "theme: ${name}" } else { "theme: ${name}, but it could not be saved" }
+        }
+        .Prefix => write_pane(mut s, i, b"\x02"),
+        .Unbound => (),
+    }
+    s.chrome_dirty = true
+}
+
+priv fn failed(mut s: Server) -> u64 {
+    s.note = "could not start a shell"
+    0
+}
+
+/// The pane `steps` further on in its tab, going round.
+priv fn beside(s: Server, pane: u64, steps: u64) -> u64 {
+    let all = s.tabs[s.current].layout.panes()
+    for i in 0..all.len() {
+        if all[i] == pane { return all[(i + steps) % all.len()] }
+    }
+    pane
+}
+
+/// The pane that has waited for a person the longest, other than the one in front.
+pub fn next_blocked(s: Server) -> Option<u64> {
+    let found: Option<u64> = .None
+    let since: u64 = 0
+    for p in s.panes {
+        if p.state != .Blocked || p.id == active_pane(s) { continue }
+        if found is .None || p.state_at < since {
+            found = .Some(p.id)
+            since = p.state_at
+        }
+    }
+    found
+}

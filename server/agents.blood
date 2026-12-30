@@ -1,0 +1,121 @@
+/// Following the agent in a pane: its state, and telling the person when that is news.
+namespace plasmux
+
+/// Agents that finish together make one sound.
+priv const ALERT_NS: u64 = 1_000_000_000
+
+/// What a program says of itself. Clearing its state means that the agent has left the pane.
+/// `teller` is the process that brought the news, when that is not the agent.
+pub fn report_state(mut s: Server, i: u64, state: AgentState, message: str, teller: u32) needs { System, Native } {
+    s.panes[i].over = false
+    touch(mut s, i)
+    if state == .Unknown {
+        unfollow_agent(mut s, i)
+        if s.panes[i].agent {
+            s.panes[i].agent = is_agent(s.panes[i].program)
+            s.chrome_dirty = true
+        }
+    } else {
+        follow_agent(mut s, i, teller)
+    }
+    set_state(mut s, i, state, message)
+}
+
+/// Arranges to hear when the agent that a shell started in this pane ends, because it may not say
+/// so. The pane itself closes with the program it was opened for.
+priv fn follow_agent(mut s: Server, i: u64, teller: u32) needs { System, Native } {
+    let pid = in_front(s.panes[i].fd)
+    if pid == 0 || pid == s.panes[i].pid || pid == teller || pid == s.panes[i].by { return }
+    unfollow_agent(mut s, i)
+    let _ = watch_agent(mut s, i, pid)
+}
+
+/// Returns false when `pid` has ended.
+priv fn watch_agent(mut s: Server, i: u64, pid: u32) -> bool needs { System, Native } {
+    let fd = exit_watch(pid)
+    if fd < 0 { return false }
+    s.panes[i].by = pid
+    s.panes[i].by_fd = fd
+    let watched: u8 = 0
+    watch(mut s.poll, fd, TOKEN_AGENT | s.panes[i].id, mut watched, 1)
+    true
+}
+
+priv fn unfollow_agent(mut s: Server, i: u64) needs { System } {
+    let fd = s.panes[i].by_fd
+    s.panes[i].by = 0
+    s.panes[i].by_fd = -1
+    if fd < 0 { return }
+    let watched: u8 = 1
+    watch(mut s.poll, fd, 0, mut watched, 0)
+    std.sys.Net.close_quiet(std.os.from_raw(fd))
+}
+
+/// The agent in a pane has ended. Its result stays until someone has seen it; nothing else it said
+/// is true any more.
+priv fn agent_ended(mut s: Server, i: u64) needs { System, Native } {
+    unfollow_agent(mut s, i)
+    touch(mut s, i)
+    if s.panes[i].state == .Done || s.panes[i].state == .Failed {
+        s.panes[i].over = true
+    } else {
+        report_state(mut s, i, .Unknown, "", 0)
+    }
+}
+
+pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs { System } {
+    let text = plain_label(message, 200)
+    if s.panes[i].state == state && s.panes[i].message == text { return }
+    if is_news(s.panes[i].state, state) { alert(mut s, i, state != .Done) }
+    if s.panes[i].state != state { s.panes[i].state_at = std.perf.now_ns() }
+    if state != .Unknown { s.panes[i].agent = true }
+    s.panes[i].state = state
+    s.panes[i].message = text
+    touch(mut s, i)
+    s.chrome_dirty = true
+    check_waits(mut s)
+}
+
+/// An agent that is done has been noticed once its pane is in front of someone.
+pub fn mark_seen(mut s: Server) needs { System, Native } {
+    if !has_viewer(s) { return }
+    if pane_index(s, active_pane(s)) is .Some(i) {
+        if s.panes[i].over {
+            report_state(mut s, i, .Unknown, "", 0)
+        } else if s.panes[i].state == .Done {
+            set_state(mut s, i, .Idle, "")
+        }
+    }
+}
+
+/// Calls everyone who is not already looking at this pane.
+priv fn alert(mut s: Server, i: u64, urgent: bool) needs { System } {
+    let now = std.perf.now_ns()
+    if s.alert_at != 0 && now - s.alert_at < ALERT_NS { return }
+    let front = s.panes[i].id == active_pane(s)
+    let kind: u8 = if urgent { 1 } else { 0 }
+    for c in 0..s.conns.len() {
+        if s.conns[c].view.is_empty() || s.conns[c].tx.len() - s.conns[c].sent > CLIENT_BACKLOG { continue }
+        if front && s.conns[c].view[0].focus == .Some(true) { continue }
+        send_frame(mut s.conns[c], K_ALERT, [kind])
+        s.alert_at = now
+    }
+}
+
+/// Tells clients how the session is doing as a whole: the pane that most needs a person.
+priv fn tell_state(mut s: Server) {
+    let state: AgentState = .Unknown
+    let message = ""
+    for p in s.panes {
+        if p.state.urgency() <= state.urgency() { continue }
+        state = p.state
+        message = if p.message.len() > 0 { "${pane_label(p)}: ${p.message}" } else { pane_label(p) }
+    }
+    let now = "${state.urgency()}${message}"
+    for c in 0..s.conns.len() {
+        if s.conns[c].view.is_empty() || s.conns[c].gone || s.conns[c].closing || s.conns[c].told == now { continue }
+        s.conns[c].told = now.clone()
+        let body = state_body(state, message)
+        send_frame(mut s.conns[c], K_STATE, body.view_of())
+    }
+}

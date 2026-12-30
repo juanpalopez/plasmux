@@ -1,0 +1,53 @@
+/// The commands and answers that travel as JSON inside frames.
+namespace plasmux
+
+/// One command from the command line. Fields that a command does not use keep their defaults.
+@derive(Eq, Show, std.Json)
+pub struct Request {
+    pub version: u32 = PROTOCOL
+    pub cmd: str
+    pub pane: u64 = 0
+    pub text: str = ""
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub state: str = ""
+    pub place: str = ""
+    pub lines: u64 = 0
+    pub enter: bool = false
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PaneInfo {
+    pub id: u64
+    pub tab: u64
+    pub title: str
+    pub cwd: str
+    pub state: str
+    pub message: str
+    pub pid: u32
+    pub cols: u64
+    pub rows: u64
+    pub active: bool
+}
+
+/// A line that a search found.
+@derive(Eq, Show, std.Json)
+pub struct FoundLine {
+    pub pane: u64
+    pub title: str
+    /// `read --lines` with this number reaches back to it.
+    pub lines: u64
+    pub text: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Reply {
+    pub ok: bool
+    pub error: str = ""
+    pub pane: u64 = 0
+    pub text: str = ""
+    pub code: u64 = 0
+    pub panes: Vec<PaneInfo> = []
+    pub hits: Vec<FoundLine> = []
+    pub total: u64 = 0
+}

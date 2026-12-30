@@ -1,0 +1,335 @@
+/// The server's side of the holder: handing terminals over, and taking them back.
+namespace plasmux
+
+priv const TAKE_TRIES: u64 = 3
+
+/// What a new server needs to know about a pane besides its terminal.
+@derive(Eq, Show, std.Json)
+pub struct PaneNote {
+    pub rows: u64
+    pub cols: u64
+    pub name: str = ""
+    pub program: str = ""
+    pub title: str = ""
+    pub cwd: str = ""
+    pub reports_cwd: bool = false
+    pub agent: bool = false
+    pub state: str = ""
+    pub message: str = ""
+    /// On the system's own clock, which outlives the server.
+    pub state_at: u64 = 0
+    /// The program that reported the state, or 0.
+    pub by: u32 = 0
+    /// It has ended, and left a result that nobody has seen yet.
+    pub by_ended: bool = false
+    /// The size of the whole session.
+    pub all_cols: u64 = 0
+    pub all_rows: u64 = 0
+}
+
+/// A pane as it came back.
+pub struct Returned {
+    pub pane: u64
+    pub pid: u32
+    pub fd: i32
+    pub note: PaneNote
+    pub screen: std.bytes.Bytes
+    pub over: std.bytes.Bytes
+}
+
+/// How much of a pane's history is kept with its screen.
+priv const KEPT_LINES: u64 = 200
+/// A pane's screen is copied when it has been quiet for this long, or has changed for that long.
+priv const KEEP_QUIET_NS: u64 = 250_000_000
+priv const KEEP_BUSY_NS: u64 = 2_000_000_000
+priv const MOST_SCREEN: u64 = 1_048_576
+/// The same when the server becomes another version and takes the history along: for one pane, and
+/// for all together. The holder gives everything back at once, and that must fit in `LINK_BACKLOG`.
+priv const MOST_GIVEN: u64 = 16_000_000
+priv const MOST_GIVEN_ALL: u64 = 40_000_000
+/// How long the holder may take to read all that, and then to answer.
+priv const GIVE_NS: u64 = 10_000_000_000
+priv const ANSWER_NS: u64 = 2_000_000_000
+/// Between two tries to reach a holder that has just been started, and for how long.
+priv const CALL_NS: u64 = 5_000_000
+priv const CALLING_NS: u64 = 3_000_000_000
+
+pub fn note_of(p: Pane, all_cols: u64, all_rows: u64) -> PaneNote {
+    PaneNote {
+        rows: p.rows, cols: p.cols, name: p.name.clone(), program: p.program.clone(), title: p.title.clone(),
+        cwd: p.cwd.clone(), reports_cwd: p.reports_cwd, agent: p.agent, state: p.state.name(),
+        message: p.message.clone(), state_at: p.state_at, by: p.by, by_ended: p.over, all_cols, all_rows,
+    }
+}
+
+priv fn hello(mut l: Link, anew: bool) { link_put(mut l, H_HELLO, if anew { 1 } else { 0 }, [HOLD_VERSION]) }
+
+/// Connects to the session's holder, or fails when there is none.
+priv fn call_holder(session: str) -> Link needs { System } fails { std.sys.IoError } {
+    let dir = try { socket_dir()? } catch { Refused { why } => fail std.sys.io(.Denied, why) }
+    let fd = std.os.into_raw(std.sys.Unix.connect("${dir}/${session}.hold")?)
+    unblock(fd)
+    link_new(fd)
+}
+
+/// Whether programs are waiting for a server that is not there.
+pub fn is_held(session: str) -> bool needs { System } {
+    let l = try { call_holder(session)? } catch { std.sys.IoError { .. } => return false }
+    link_close(mut l)
+    true
+}
+
+pub enum Took {
+    /// There is no holder, so nothing outlived the last server.
+    Nothing
+    All { link: Link }
+    /// There is one, but it did not answer. What it holds must not be given up.
+    NoAnswer
+}
+
+/// Asks the holder for the terminals of a server that has gone. The link is for keeping them.
+pub fn take_back(session: str, mut back: Vec<Returned>) -> Took needs { System, Native } {
+    for _ in 0..TAKE_TRIES {
+        let l = try { call_holder(session)? } catch { std.sys.IoError { .. } => return .Nothing }
+        hello(mut l, false)
+        if try { hear_holder(mut l, mut back)? } catch { std.sys.IoError { .. } => false } { return .All { link: l } }
+        link_close(mut l)
+        for r in back { drop_fd(r.fd) }
+        back.clear()
+    }
+    .NoAnswer
+}
+
+priv fn hear_holder(mut l: Link, mut back: Vec<Returned>) -> bool needs { System, Native } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let watched: u8 = 0
+    let end = std.perf.now_ns() + TAKE_NS
+    loop {
+        link_flush(mut l)
+        if l.gone { return false }
+        let fd = l.fd
+        watch(mut poll, fd, 1, mut watched, if link_behind(l) { 3 } else { 1 })
+        let now = std.perf.now_ns()
+        if now >= end { return false }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, .Some(end - now))?
+        link_read(mut l)
+        let at: u64 = 0
+        let done = false
+        while !done {
+            let .Some(t) = link_next(mut l, at) else { break }
+            at = t.to
+            match t.kind {
+                H_TERM => {
+                    if l.came.is_empty() || t.to - t.from != 4 { return false }
+                    let fd = l.came[0]
+                    l.came.drop_front(1)
+                    let pid = std.bytes.load_u32_le(l.rx.view_of(), t.from)
+                    back.push(Returned { pane: t.pane, pid, fd, note: PaneNote { rows: 24, cols: 80 }, screen: std.bytes.Bytes.new(), over: std.bytes.Bytes.new() })
+                }
+                H_NOTE | H_SCREEN | H_OVER => {
+                    let last = back.len()
+                    if last == 0 || back[last - 1].pane != t.pane { continue }
+                    if t.kind == H_SCREEN {
+                        back[last - 1].screen = copy_of(l.rx.view_range(t.from, t.to))
+                    } else if t.kind == H_OVER {
+                        back[last - 1].over = copy_of(l.rx.view_range(t.from, t.to))
+                    } else {
+                        let text = std.bytes.to_str(l.rx.view_range(t.from, t.to)) ?? ""
+                        back[last - 1].note = std.json.decode<PaneNote>(text) ?? PaneNote { rows: 24, cols: 80 }
+                    }
+                }
+                H_DONE => done = true,
+                _ => (),
+            }
+        }
+        link_done(mut l, at)
+        if done { return true }
+    }
+}
+
+/// Keeps the holder up to date. Returns when to look again, or 0.
+pub fn tend_holder(mut s: Server, now: u64) -> u64 needs { System, Native } {
+    if !s.hold.gone {
+        let next = copy_panes(mut s, now)
+        link_flush(mut s.hold)
+        if !s.hold.gone {
+            let fd = s.hold.fd
+            let want: u8 = if link_behind(s.hold) { 3 } else { 1 }
+            watch(mut s.poll, fd, TOKEN_HOLD, mut s.hold.watched, want)
+            return next
+        }
+    }
+    if s.hold.fd >= 0 {
+        let fd = s.hold.fd
+        watch(mut s.poll, fd, 0, mut s.hold.watched, 0)
+        link_close(mut s.hold)
+    }
+    if s.panes.is_empty() || s.stopping { return 0 }
+    // Something keeps ending it. The session works without one.
+    if s.hold_starts.len() >= MOST_CRASHES && now - s.hold_starts[0] < CRASH_NS { return 0 }
+    if s.hold_call == 0 {
+        s.hold_call = now
+        try { s.hold_pid = start_role(s.session, ["holder"])? } catch {
+            std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("plasmux: could not start the holder: ${kind}"),
+        }
+    }
+    let l = try { call_holder(s.session)? } catch {
+        std.sys.IoError { .. } => {
+            if now < s.hold_call + CALLING_NS { return now + CALL_NS }
+            s.hold_call = 0
+            s.hold_starts.push(now)
+            if s.hold_starts.len() > MOST_CRASHES { s.hold_starts.drop_front(1) }
+            return if s.hold_starts.len() >= MOST_CRASHES { 0 } else { now + CALL_NS }
+        }
+    }
+    s.hold_call = 0
+    s.hold_starts.push(now)
+    if s.hold_starts.len() > MOST_CRASHES { s.hold_starts.drop_front(1) }
+    s.hold = l
+    hello(mut s.hold, true)
+    for i in 0..s.panes.len() {
+        keep_term(mut s, i)
+        if s.panes[i].term.is_alt_screen() {
+            let id = s.panes[i].id
+            let under = screen_under(s.panes[i].term, KEPT_LINES)
+            if under.len() <= MOST_SCREEN { link_put(mut s.hold, H_SCREEN, id, under.view_of()) }
+        }
+        if s.panes[i].changed_at == 0 { s.panes[i].changed_at = now }
+    }
+    now
+}
+
+/// Gives the holder a copy of a new pane's terminal.
+pub fn keep_term(mut s: Server, i: u64) {
+    if s.hold.gone { return }
+    let id = s.panes[i].id
+    let pid = s.panes[i].pid
+    let fd = s.panes[i].fd
+    link_put_term(mut s.hold, id, pid, fd)
+    put_note(mut s, i)
+}
+
+priv fn put_note(mut s: Server, i: u64) {
+    let text = std.json.encode(note_of(s.panes[i], s.cols, s.rows))
+    link_put(mut s.hold, H_NOTE, s.panes[i].id, text)
+}
+
+/// Call before a pane's terminal is closed.
+pub fn unkeep(mut s: Server, pane: u64, fd: i32) {
+    link_forget(mut s.hold, fd)
+    link_put(mut s.hold, H_FREE, pane, [])
+}
+
+/// What came from the holder: only news that it has gone matters.
+pub fn read_holder(mut s: Server) needs { System, Native } {
+    link_read(mut s.hold)
+    for fd in s.hold.came { drop_fd(fd) }
+    s.hold.came.clear()
+    s.hold.rx.clear()
+}
+
+/// Copies the panes that have changed. Returns when the next one is due, or 0.
+priv fn copy_panes(mut s: Server, now: u64) -> u64 needs { System, Native } {
+    let next: u64 = 0
+    for i in 0..s.panes.len() {
+        if s.panes[i].changed_at == 0 { continue }
+        let due = std.num.min<u64>(s.panes[i].last_out + KEEP_QUIET_NS, s.panes[i].changed_at + KEEP_BUSY_NS)
+        if now < due {
+            next = soonest(next, due)
+            continue
+        }
+        if link_behind(s.hold) { link_flush(mut s.hold) }
+        // The socket says when it has room again.
+        if link_behind(s.hold) || s.hold.gone { continue }
+        s.panes[i].changed_at = 0
+        put_note(mut s, i)
+        let text = screen_text(s.panes[i].term, KEPT_LINES)
+        if text.len() > MOST_SCREEN { text = screen_text(s.panes[i].term, 0) }
+        // The holder still has the screen under a full-screen program from before that started.
+        let kind = if s.panes[i].term.is_alt_screen() { H_OVER } else { H_SCREEN }
+        if text.len() <= MOST_SCREEN { link_put(mut s.hold, kind, s.panes[i].id, text.view_of()) }
+    }
+    next
+}
+
+/// Sends everything queued, waiting for the holder to take it. Returns false when it does not.
+priv fn push_all(mut l: Link, end: u64) -> bool needs { System, Native } {
+    loop {
+        link_flush(mut l)
+        if l.gone { return false }
+        if !link_behind(l) { return true }
+        if std.perf.now_ns() >= end { return false }
+        std.time.sleep(std.time.millis(1))
+    }
+}
+
+/// Gives the holder all that is known of every pane, with as much history as fits, and waits until it
+/// has it. Returns why not, or "". Nothing may be read from a pane after this.
+pub fn hold_all(mut s: Server) -> str needs { System, Native } {
+    let end = std.perf.now_ns() + GIVE_NS
+    let behind = "the process that keeps this session's programs does not answer"
+    if s.hold.gone { return behind }
+    let sizes: Vec<u64> = []
+    for p in s.panes { sizes.push(full_text(p.term, MOST_GIVEN).len()) }
+    let most = std.num.min<u64>(MOST_GIVEN, fair_share(sizes, MOST_GIVEN_ALL))
+    for i in 0..s.panes.len() {
+        put_note(mut s, i)
+        let id = s.panes[i].id
+        let text = full_text(s.panes[i].term, most)
+        link_put(mut s.hold, H_SCREEN, id, text.view_of())
+        if s.panes[i].term.is_alt_screen() {
+            let over = screen_text(s.panes[i].term, 0)
+            link_put(mut s.hold, H_OVER, id, over.view_of())
+        }
+        if !push_all(mut s.hold, end) { return behind }
+    }
+    link_put(mut s.hold, H_MOVE, 0, [])
+    if !push_all(mut s.hold, end) { return behind }
+    let quiet = std.perf.now_ns() + ANSWER_NS
+    while std.perf.now_ns() < quiet {
+        link_read(mut s.hold)
+        if s.hold.gone { return behind }
+        if link_next(mut s.hold, 0) is .Some(t) {
+            link_done(mut s.hold, t.to)
+            if t.kind == H_DONE { return "" }
+        }
+        std.time.sleep(std.time.millis(1))
+    }
+    // An old one does not know the question, and has long read what came before it.
+    ""
+}
+
+/// Ends a holder that an earlier version started, now that the server has every terminal. A new one
+/// is started the next time the server looks.
+pub fn renew_holder(mut s: Server) needs { System, Native } {
+    if s.hold.gone { return }
+    let pid = if s.hold_pid != 0 { s.hold_pid } else { other_end(s.hold.fd) }
+    s.hold_pid = 0
+    link_put(mut s.hold, H_END, 0, [])
+    let end = std.perf.now_ns() + ANSWER_NS
+    if push_all(mut s.hold, end) {
+        while !s.hold.gone && std.perf.now_ns() < end {
+            read_holder(mut s)
+            std.time.sleep(std.time.millis(1))
+        }
+        // A new holder needs the lock that this one has until it ends, and this process may be its
+        // parent.
+        while !has_ended(pid) && std.perf.now_ns() < end { std.time.sleep(std.time.millis(1)) }
+        let _ = reap_soon(pid, ENDING_MS)
+    }
+    link_close(mut s.hold)
+}
+
+/// Tells the holder that this session is over, so that it lets everything go.
+pub fn end_holder(mut s: Server) needs { System, Native } {
+    link_put(mut s.hold, H_END, 0, [])
+    // What is queued in front of it may take more than one go.
+    for _ in 0..100u64 {
+        link_flush(mut s.hold)
+        if s.hold.gone || !link_behind(s.hold) { break }
+        std.time.sleep(std.time.millis(5))
+    }
+    link_close(mut s.hold)
+}

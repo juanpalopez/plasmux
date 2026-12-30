@@ -1,0 +1,277 @@
+/// What each client sees, and when it is time to send it a new frame.
+namespace plasmux
+
+/// How long a program may hold its screen half drawn (DEC mode 2026).
+priv const SYNC_HOLD_NS: u64 = 150_000_000
+
+/// Whether a search still has something to do. One that has looked everywhere has that only when a
+/// command waits for its answer.
+priv fn has_work(c: Conn) -> bool {
+    !c.seek.is_empty() && !c.gone && !c.closing && (!c.seek[0].left.is_empty() || c.view.is_empty())
+}
+
+priv fn is_seeking(s: Server) -> bool {
+    for c in s.conns {
+        if has_work(c) { return true }
+    }
+    false
+}
+
+/// Looks through one more pane for the first search that has any left. One at a time, so that a key
+/// never waits for more than that. Returns whether it did anything.
+priv fn seek_on(mut s: Server) -> bool {
+    for c in 0..s.conns.len() {
+        if !has_work(s.conns[c]) { continue }
+        let next: Option<u64> = try { .Some(s.conns[c].seek[0].left.pop()?) } catch { NotFound {} => .None }
+        if next is .Some(id) {
+            if pane_index(s, id) is .Some(i) {
+                let name = pane_label(s.panes[i])
+                seek_in(mut s.panes[i].term, id, name, mut s.conns[c].seek[0])
+            }
+            s.chrome_dirty = true
+        }
+        if s.conns[c].seek[0].left.is_empty() && s.conns[c].view.is_empty() {
+            let k = std.mem.replace(mut s.conns[c].seek, [])
+            let hits: Vec<FoundLine> = []
+            for h in k[0].hits { hits.push(FoundLine { pane: h.pane, title: h.name.clone(), lines: h.up, text: h.text.clone() }) }
+            send_reply(mut s.conns[c], Reply { ok: true, hits, total: k[0].total })
+        }
+        return true
+    }
+    false
+}
+
+/// A path as a person would write it.
+priv fn short_path(s: Server, path: str) -> str {
+    if s.home.len() > 1 && path == s.home { return "~" }
+    if s.home.len() > 1 && path.starts_with("${s.home}/") { return "~${path[s.home.len()..path.len()]}" }
+    path.clone()
+}
+
+/// Panes in the order they need a person, and otherwise in the order of the tabs.
+priv fn by_urgency(s: Server) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for want in [5u64, 4, 3, 2, 1, 0] {
+        for t in 0..s.tabs.len() {
+            for id in s.tabs[t].layout.panes() {
+                let .Some(i) = pane_index(s, id) else { continue }
+                if s.panes[i].state.urgency() == want { out.push((t, i)) }
+            }
+        }
+    }
+    out
+}
+
+priv fn whereabouts(s: Server, t: u64, i: u64) -> str {
+    let dir = plain_label(leaf(s.panes[i].cwd), 40)
+    let tab = tab_label(s, s.tabs[t])
+    if dir.len() > 0 { "${dir} / ${tab}" } else { tab }
+}
+
+/// The panes a list shows, after its filters.
+pub fn found_rows(s: Server, f: Finder) -> Vec<FoundRow> {
+    let now = std.perf.now_ns()
+    let want = f.text.lower()
+    let out: Vec<FoundRow> = []
+    for (t, i) in by_urgency(s) {
+        let p = s.panes[i]
+        if f.only is .Some(state) {
+            // Someone looking for what is stuck wants the ones that failed too.
+            if p.state != state && !(state == .Blocked && p.state == .Failed) { continue }
+        }
+        let name = pane_label(p)
+        let detail = whereabouts(s, t, i)
+        if p.branch.len() > 0 { detail = "${detail} (${p.branch})" }
+        if want.len() > 0 && !"${name} ${detail}".lower().contains(want) { continue }
+        let age = if p.state == .Unknown { "" } else { age_text(now.saturating_sub(p.state_at)) }
+        out.push(FoundRow { pane: p.id, name, detail, state: p.state, age })
+    }
+    out
+}
+
+pub fn build_chrome(s: Server, c: u64) -> Chrome {
+    let tabs: Vec<TabLabel> = []
+    let rows: Vec<SideRow> = []
+    let titles: Vec<PaneTitle> = []
+    let blocked: u64 = 0
+    let front = active_pane(s)
+    for (t, i) in by_urgency(s) {
+        let p = s.panes[i]
+        if p.state == .Blocked { blocked += 1 }
+        if p.state == .Unknown && !p.agent { continue }
+        let detail = if p.message.len() > 0 { p.message.clone() } else { whereabouts(s, t, i) }
+        rows.push(SideRow { pane: p.id, name: pane_label(p), detail, state: p.state, active: p.id == front })
+    }
+    for t in 0..s.tabs.len() {
+        let state: AgentState = .Unknown
+        let place = ""
+        for id in s.tabs[t].layout.panes() {
+            let .Some(i) = pane_index(s, id) else { continue }
+            let p = s.panes[i]
+            if p.state.urgency() > state.urgency() { state = p.state }
+            let path = plain_label(short_path(s, p.cwd), 200)
+            if id == s.tabs[t].active { place = if p.branch.len() > 0 { p.branch.clone() } else { path.clone() } }
+            if t == s.current { titles.push(PaneTitle { pane: id, text: pane_label(p), path, state: p.state }) }
+        }
+        tabs.push(TabLabel { name: tab_label(s, s.tabs[t]), state, active: t == s.current, place })
+    }
+    let alert = false
+    let note = match s.conns[c].prompt {
+        .None => s.note.clone(),
+        .RenameTab { text } => "tab name: ${text}_   enter to keep, esc to cancel",
+        .ClosePane { .. } => { alert = true; "close this pane and stop what runs in it? y/n" }
+        .CloseTab { .. } => { alert = true; "close this tab and stop everything in it? y/n" }
+    }
+    if note.len() == 0 && pane_index(s, front) is .Some(i) {
+        if !s.panes[i].copy.is_empty() { note = copy_note(s.panes[i].copy[0]) }
+    }
+    Chrome {
+        session: s.session.clone(), tabs, rows, titles, active_pane: front, zoomed: s.tabs[s.current].zoomed, blocked, note, alert,
+        armed: s.conns[c].armed, prefix: s.keys.prefix.name(), help: s.conns[c].help, theme: s.theme,
+    }
+}
+
+priv fn cursor_shape(shape: vt.CursorShape, blink: bool) -> terminal.CursorShape {
+    match shape {
+        .Block => if blink { .BlockBlink } else { .Block },
+        .Underline => if blink { .UnderlineBlink } else { .Underline },
+        .Bar => if blink { .BarBlink } else { .Bar },
+    }
+}
+
+/// Draws one client's frame and queues the bytes that change its terminal into it.
+priv fn draw_client(mut s: Server, c: u64) needs { System } {
+    // The list changes size with what it shows, so what it no longer covers is drawn again.
+    let all = s.conns[c].view[0].full || (s.chrome_dirty && has_list(s.conns[c]))
+    if all { terminal.clear(mut s.conns[c].view[0].grid) }
+    let links = s.conns[c].view[0].look.links
+    let front = active_pane(s)
+    let shape: terminal.CursorShape = .Default
+    terminal.hide_cursor(mut s.conns[c].view[0].grid)
+    for k in 0..s.places.panes.len() {
+        let q = s.places.panes[k]
+        let .Some(i) = pane_index(s, q.pane) else { continue }
+        let copying = !s.panes[i].copy.is_empty()
+        if all || s.panes[i].full || s.panes[i].dirty {
+            let sel: Option<vt.Selection> = if copying { s.panes[i].copy[0].selection() } else { .None }
+            let _ = draw_pane(mut s.conns[c].view[0].grid, q.rect, s.panes[i].snap, all || s.panes[i].full, sel, links, s.theme)
+        }
+        if q.pane != front || s.conns[c].help || has_list(s.conns[c]) { continue }
+        if copying {
+            let (x, y) = copy_cursor(s.panes[i].copy[0], s.panes[i].snap)
+            if x < q.rect.w && y < q.rect.h {
+                terminal.set_cursor(mut s.conns[c].view[0].grid, q.rect.x + x, q.rect.y + y, true)
+            }
+        } else if s.panes[i].snap.cursor is .Visible { row, col, shape: look, blink } {
+            if row < q.rect.h && q.rect.w > 0 {
+                let x = std.num.min<u64>(col, q.rect.w - 1)
+                terminal.set_cursor(mut s.conns[c].view[0].grid, q.rect.x + x, q.rect.y + row, true)
+                shape = cursor_shape(look, blink)
+            }
+        }
+    }
+    if all || s.chrome_dirty {
+        let chrome = build_chrome(s, c)
+        let hits: Vec<Hit> = []
+        draw_dividers(mut s.conns[c].view[0].grid, s.areas.rail, s.places, chrome)
+        draw_titles(mut s.conns[c].view[0].grid, s.places.panes, chrome, mut hits)
+        draw_sidebar(mut s.conns[c].view[0].grid, s.areas.side, chrome, mut hits)
+        draw_status(mut s.conns[c].view[0].grid, s.areas.status, chrome, mut hits)
+        s.conns[c].view[0].hits = hits
+    }
+    // On top of the panes, which may have drawn over them.
+    if s.conns[c].help { draw_help(mut s.conns[c].view[0].grid, s.theme, s.areas.panes, s.keys.prefix.name(), s.keys.help()) }
+    if !s.conns[c].finder.is_empty() {
+        let f = s.conns[c].finder[0]
+        let list = FoundList { rows: found_rows(s, f), chosen: 0, text: f.text.clone(), typing: f.typing, only: f.only }
+        for i in 0..list.rows.len() {
+            if list.rows[i].pane == f.chosen { list.chosen = i }
+        }
+        let hits: Vec<Hit> = []
+        draw_found(mut s.conns[c].view[0].grid, s.theme, s.areas.panes, list, mut hits)
+        s.conns[c].view[0].hits = hits
+    }
+    if !s.conns[c].seek.is_empty() {
+        let hits: Vec<Hit> = []
+        draw_search(mut s.conns[c].view[0].grid, s.theme, s.areas.panes, s.conns[c].seek[0], mut hits)
+        s.conns[c].view[0].hits = hits
+    }
+    s.scratch.clear()
+    let n = terminal.diff(mut s.conns[c].view[0].grid, mut s.conns[c].view[0].enc, mut s.scratch)
+    if shape != s.conns[c].view[0].shape {
+        terminal.write_cursor_shape(mut s.scratch, shape)
+        s.conns[c].view[0].shape = shape
+        n += 1
+    }
+    s.conns[c].view[0].full = false
+    if n > 0 {
+        let v = s.scratch.view_of()
+        put_frame(mut s.conns[c].tx, K_OUTPUT, v)
+    }
+}
+
+/// Draws everything that changed, for everyone who can take it. Returns when to come back for
+/// something held, or 0.
+priv fn render(mut s: Server, now: u64) -> u64 needs { System } {
+    if s.chrome_dirty { tell_state(mut s) }
+    let later: u64 = 0
+    for k in 0..s.places.panes.len() {
+        let .Some(i) = pane_index(s, s.places.panes[k].pane) else { continue }
+        if !s.panes[i].dirty && !s.panes[i].full { continue }
+        if s.panes[i].term.modes().sync_output {
+            if s.panes[i].sync_since == 0 { s.panes[i].sync_since = now }
+            let until = s.panes[i].sync_since + SYNC_HOLD_NS
+            if now < until && s.panes[i].snap.rows.len() == s.panes[i].rows {
+                later = soonest(later, until)
+                continue
+            }
+        }
+        s.panes[i].sync_since = 0
+        let snap = std.mem.replace(mut s.panes[i].snap, vt.Snapshot.empty())
+        s.panes[i].term.snapshot_into(mut snap)
+        s.panes[i].snap = snap
+        s.panes[i].term.clear_dirty()
+    }
+    for c in 0..s.conns.len() {
+        if s.conns[c].view.is_empty() || s.conns[c].gone || s.conns[c].closing { continue }
+        if s.conns[c].tx.len() - s.conns[c].sent > CLIENT_BACKLOG {
+            // It will get one whole frame when it has caught up, not everything it missed.
+            s.conns[c].view[0].full = true
+            continue
+        }
+        draw_client(mut s, c)
+    }
+    for k in 0..s.places.panes.len() {
+        let .Some(i) = pane_index(s, s.places.panes[k].pane) else { continue }
+        if s.panes[i].sync_since != 0 { continue }
+        s.panes[i].dirty = false
+        s.panes[i].full = false
+    }
+    s.chrome_dirty = false
+    later
+}
+
+priv fn needs_frame(s: Server) -> bool {
+    if s.tabs.is_empty() { return false }
+    if s.chrome_dirty { return true }
+    for c in s.conns {
+        if c.view.is_empty() || c.gone || c.closing { continue }
+        if c.view[0].full && c.tx.len() - c.sent <= CLIENT_BACKLOG { return true }
+    }
+    for q in s.places.panes {
+        if pane_index(s, q.pane) is .Some(i) {
+            if (s.panes[i].dirty || s.panes[i].full) && s.panes[i].sync_since == 0 { return true }
+        }
+    }
+    false
+}
+
+priv fn held_until(s: Server) -> u64 {
+    let at: u64 = 0
+    for q in s.places.panes {
+        if pane_index(s, q.pane) is .Some(i) {
+            if s.panes[i].sync_since != 0 { at = soonest(at, s.panes[i].sync_since + SYNC_HOLD_NS) }
+        }
+    }
+    at
+}

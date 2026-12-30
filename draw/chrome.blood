@@ -1,0 +1,173 @@
+/// Draws panes, their titles, the sidebar and the status bar into a client's cell grid. No I/O.
+namespace plasmux
+
+pub const SIDEBAR_WIDTH: u64 = 28
+/// Narrower than this its names could not be read.
+pub const SIDEBAR_LEAST: u64 = 20
+/// Below this width the sidebar would crowd the panes, so it stays hidden until asked for.
+pub const SIDEBAR_FROM: u64 = 110
+/// Below this width one pane fills the screen at a time.
+pub const SPLITS_FROM: u64 = 64
+
+pub struct TabLabel {
+    pub name: str
+    pub state: AgentState
+    pub active: bool
+    /// The git branch where its active pane is, or that directory's name.
+    pub place: str
+}
+
+pub struct SideRow {
+    pub pane: u64
+    pub name: str
+    pub detail: str
+    pub state: AgentState
+    pub active: bool
+}
+
+pub struct PaneTitle {
+    pub pane: u64
+    pub text: str
+    pub path: str
+    pub state: AgentState
+}
+
+/// A pane in the list that finds one.
+pub struct FoundRow {
+    pub pane: u64
+    pub name: str
+    pub detail: str
+    pub state: AgentState
+    /// How long it has been in this state, as text.
+    pub age: str
+}
+
+/// The list that finds a pane, while it is open.
+pub struct FoundList {
+    pub rows: Vec<FoundRow>
+    pub chosen: u64
+    pub text: str
+    pub typing: bool
+    pub only: Option<AgentState>
+}
+
+/// Everything around the panes.
+pub struct Chrome {
+    pub session: str
+    pub tabs: Vec<TabLabel>
+    /// The agents, the most urgent first.
+    pub rows: Vec<SideRow>
+    pub titles: Vec<PaneTitle>
+    pub active_pane: u64
+    pub zoomed: bool
+    pub blocked: u64
+    /// A prompt or a message, which takes the place of the tabs.
+    pub note: str
+    pub alert: bool
+    /// The prefix has been pressed and the next key is a command.
+    pub armed: bool
+    /// The name of the prefix.
+    pub prefix: str
+    pub help: bool
+    pub theme: Theme
+}
+
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Tab(u64)
+    Pane(u64)
+    /// The count of agents that need a person.
+    Blocked
+    /// A row of the list that finds a pane.
+    Found(u64)
+    /// A line of a search, by its place in the list.
+    Line(u64)
+}
+
+/// A place on screen that answers a click.
+@derive(Copy, Eq, Show)
+pub struct Hit {
+    pub rect: Rect
+    pub target: Target
+}
+
+/// Where each part of the screen goes.
+@derive(Copy, Eq, Show)
+pub struct Regions {
+    pub side: Rect
+    /// The line between the sidebar and the panes.
+    pub rail: Rect
+    pub panes: Rect
+    pub status: Rect
+}
+
+/// How wide a sidebar can be on this screen, for someone who asks for `wanted`.
+pub fn sidebar_fit(wanted: u64, cols: u64) -> u64 {
+    std.num.clamp<u64>(wanted, SIDEBAR_LEAST, std.num.max<u64>(cols / 2, SIDEBAR_LEAST))
+}
+
+/// `sidebar` is the width asked for, or 0 to leave it out.
+pub fn regions(cols: u64, rows: u64, sidebar: u64) -> Regions {
+    let side_w = if sidebar > 0 && cols > SIDEBAR_WIDTH * 2 { sidebar_fit(sidebar, cols) } else { 0 }
+    let rail_w: u64 = if side_w > 0 { 1 } else { 0 }
+    let bar: u64 = if rows > 1 { 1 } else { 0 }
+    let body = rows - bar
+    let left = side_w + rail_w
+    Regions {
+        side: Rect { x: 0, y: 0, w: side_w, h: body },
+        rail: Rect { x: side_w, y: 0, w: rail_w, h: body },
+        panes: Rect { x: left, y: 0, w: cols - left, h: body },
+        status: Rect { x: 0, y: body, w: cols, h: bar },
+    }
+}
+
+priv fn ink(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
+    terminal.style_fg_bg(fg, bg)
+}
+
+priv fn bold(fg: terminal.Color, bg: terminal.Color) -> terminal.Style {
+    terminal.style_full(fg, bg, terminal.ATTR_BOLD)
+}
+
+priv fn area_of(r: Rect) -> ui.tokens.Area { terminal.rect(r.x, r.y, r.w, r.h) }
+
+priv fn put(mut g: terminal.Grid, x: u64, y: u64, text: str, style: terminal.Style) {
+    let _ = terminal.put_str_clipped(mut g, x, y, 1, text, style)
+}
+
+/// A state's sign, three cells wide. An urgent one is filled, so that it never rests on colour alone.
+priv fn draw_mark(mut g: terminal.Grid, x: u64, y: u64, s: AgentState, style: terminal.Style) {
+    let _ = terminal.put_str(mut g, x, y, " ${s.mark()} ", style)
+}
+
+priv fn state_style(t: Theme, s: AgentState, bg: terminal.Color) -> terminal.Style {
+    match s {
+        .Blocked | .Failed => bold(t.on_alert, t.alert),
+        .Working => ink(t.accent, bg),
+        .Done => ink(t.text, bg),
+        .Idle | .Unknown => ink(t.quiet, bg),
+    }
+}
+
+/// A length of time as a person would say it, in its largest unit.
+pub fn age_text(ns: u64) -> str {
+    let s = ns / 1_000_000_000
+    let m = s / 60
+    let h = m / 60
+    let d = h / 24
+    if d > 0 { "${d}d" } else if h > 0 { "${h}h" } else if m > 0 { "${m}m" } else { "${s}s" }
+}
+
+/// Text from a program, made safe to show in the sidebar and on borders.
+pub fn plain_label(s: str, max: u64) -> str {
+    let clean = terminal.sanitize(s)
+    let out = ""
+    let n: u64 = 0
+    for ch in clean.chars() {
+        if n >= max { break }
+        if ch < 0x20 { continue }
+        out.push_char(ch)
+        n += 1
+    }
+    out.trim()
+}

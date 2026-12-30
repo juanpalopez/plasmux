@@ -1,0 +1,33 @@
+/// Answers in JSON, for `--json`.
+namespace plasmux
+
+@derive(std.Json)
+struct Found {
+    ok: bool
+    total: u64
+    hits: Vec<FoundLine>
+}
+
+/// What a command answers with `--json`. `list` answers with a list of panes, every other command
+/// with an object that has `ok`.
+pub fn answer_json(r: Request, reply: Reply) -> str {
+    if !reply.ok { return failure_json(reply.error) }
+    if r.cmd == "list" { return "${std.json.encode(reply.panes)}\n" }
+    if r.cmd == "search" { return "${std.json.encode(Found { ok: true, total: reply.total, hits: reply.hits.clone() })}\n" }
+    let o = std.json.object()
+    o.push("ok", .Bool { value: true })
+    if reply.pane != 0 { o.push("pane", number(reply.pane)) }
+    if r.cmd == "read" { o.push("text", .Str { value: reply.text.trim_end().clone() }) }
+    if r.cmd == "wait" && r.place == "state" { o.push("state", .Str { value: reply.text.clone() }) }
+    if r.cmd == "wait" && r.place == "exit" { o.push("code", number(reply.code)) }
+    "${std.json.encode((move o).finish())}\n"
+}
+
+priv fn number(n: u64) -> std.json.Value { .Number { value: std.json.Number { text: "${n}" } } }
+
+pub fn failure_json(why: str) -> str {
+    let o = std.json.object()
+    o.push("ok", .Bool { value: false })
+    o.push("error", .Str { value: why.clone() })
+    "${std.json.encode((move o).finish())}\n"
+}

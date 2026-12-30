@@ -1,0 +1,282 @@
+/// What the background server knows: its panes, tabs, clients and what each of them is doing.
+namespace plasmux
+
+/// Poll tokens: the kind of thing in the high bits, its number in the low ones.
+priv const TOKEN_LISTENER: u64 = 1 << 60
+/// The process that keeps the terminals should this one end.
+pub const TOKEN_HOLD: u64 = 1 << 59
+priv const TOKEN_CONN: u64 = 1 << 58
+priv const TOKEN_PANE: u64 = 1 << 57
+priv const TOKEN_EXIT: u64 = 1 << 56
+/// The program that reported a pane's state has ended.
+priv const TOKEN_AGENT: u64 = 1 << 55
+priv const TOKEN_NUMBER: u64 = (1 << 55) - 1
+
+pub struct Pane {
+    pub id: u64
+    pub pty: Program
+    pub fd: i32
+    pub pid: u32
+    /// Readable once the program has ended, or -1.
+    pub exit_fd: i32
+    pub term: vt.Terminal
+    pub snap: vt.Snapshot
+    pub rows: u64
+    pub cols: u64
+    /// Set by a person or a command; wins over the program's own title.
+    pub name: str
+    pub program: str
+    pub title: str
+    pub cwd: str
+    pub state: AgentState
+    pub message: str
+    /// When its state last changed.
+    pub state_at: u64
+    /// The program reports `cwd` itself, which also follows a shell started inside the first one.
+    pub reports_cwd: bool
+    /// Is, or has been, an agent, so the sidebar keeps it while its state is unknown.
+    pub agent: bool
+    /// The program that reported the state, when a shell started it, and a descriptor that is
+    /// readable once it has ended, or -1.
+    pub by: u32
+    pub by_fd: i32
+    /// That program has ended, and left a result that nobody has seen yet.
+    pub over: bool
+    /// The git branch at `cwd`, if there is one.
+    pub branch: str
+    /// Has done something since its directory and branch were last read.
+    pub moved: bool
+    pub tx: std.bytes.Bytes
+    pub watched: u8
+    pub dirty: bool
+    pub full: bool
+    pub sync_since: u64
+    pub last_out: u64
+    pub cold: bool
+    pub reap: bool
+    /// When it first changed since the holder was given a copy, or 0.
+    pub changed_at: u64
+    /// Copy mode, when there is one.
+    pub copy: Vec<CopyView>
+}
+
+pub struct Tab {
+    pub id: u64
+    pub name: str
+    pub layout: Layout
+    pub active: u64
+    /// The pane that was active before, or 0.
+    pub last: u64
+    pub zoomed: bool
+}
+
+/// What a client draws into.
+pub struct View {
+    pub grid: terminal.Grid
+    pub enc: terminal.Encoder
+    pub look: TermLook
+    pub cols: u64
+    pub rows: u64
+    /// Whether its window is in front, once the terminal has said so.
+    pub focus: Option<bool>
+    pub full: bool
+    pub shape: terminal.CursorShape
+    pub hits: Vec<Hit>
+}
+
+pub enum Prompt {
+    None
+    RenameTab { text: str }
+    ClosePane { pane: u64 }
+    CloseTab { tab: u64 }
+}
+
+/// What the mouse is holding.
+pub enum Drag {
+    None
+    Line { tab: u64, line: Divider }
+    /// The line beside the sidebar.
+    Rail
+    Select { pane: u64, moved: bool }
+    /// The program in the pane asked for the mouse, so it gets the whole drag.
+    Program { pane: u64 }
+}
+
+/// The list that finds a pane, as one person is using it.
+pub struct Finder {
+    /// The pane the bar is on.
+    pub chosen: u64
+    pub text: str
+    pub typing: bool
+    pub only: Option<AgentState>
+}
+
+pub enum WaitFor {
+    Nothing
+    State { pane: u64, wanted: str }
+    Text { pane: u64, text: str }
+    Exit { pane: u64 }
+}
+
+pub struct Conn {
+    pub fd: i32
+    pub rx: std.bytes.Bytes
+    pub tx: std.bytes.Bytes
+    pub sent: u64
+    pub watched: u8
+    pub view: Vec<View>
+    pub armed: bool
+    pub help: bool
+    /// The list that finds a pane, when it is open.
+    pub finder: Vec<Finder>
+    /// A search of every pane, when there is one.
+    pub seek: Vec<Seek>
+    pub prompt: Prompt
+    pub drag: Drag
+    pub wait: WaitFor
+    /// Close once everything in `tx` has been sent.
+    pub closing: bool
+    pub gone: bool
+    /// The session's state as this client last heard it.
+    pub told: str
+}
+
+/// A program that has been asked to end, and has no pane any more.
+pub struct Leaving {
+    pub pane: u64
+    pub pty: Program
+    pub until: u64
+}
+
+@derive(Copy)
+pub struct Exited {
+    pub pane: u64
+    pub code: u64
+}
+
+pub struct Server {
+    pub session: str
+    pub socket: str
+    pub state_file: str
+    pub poll: std.sys.Poller
+    pub panes: Vec<Pane>
+    pub tabs: Vec<Tab>
+    pub current: u64
+    pub conns: Vec<Conn>
+    pub next_pane: u64
+    pub next_tab: u64
+    pub cols: u64
+    pub rows: u64
+    pub sidebar: Option<bool>
+    /// The width a person gave it. A small screen may show less.
+    pub side_w: u64
+    pub places: Placement
+    pub areas: Regions
+    pub chrome_dirty: bool
+    pub last_frame: u64
+    /// The pane that was last typed into, until it answers, and since when.
+    pub typed: u64
+    pub typed_at: u64
+    /// When a search last looked through a pane.
+    pub sought_at: u64
+    /// The answer to a key is ready to be drawn.
+    pub echoed: bool
+    /// Packed history has left memory to give back.
+    pub trim: bool
+    /// The holder, when it is there.
+    pub hold: Link
+    /// Since when a new holder is being called, or 0.
+    pub hold_call: u64
+    pub hold_starts: Vec<u64>
+    /// The process number of the last holder this server started, or 0.
+    pub hold_pid: u32
+    /// When to give returned programs their right size again, or 0.
+    pub settle_at: u64
+    pub exits: Vec<Exited>
+    pub leaving: Vec<Leaving>
+    pub clip: str
+    pub last_click: u64
+    pub click_at: (u64, u64)
+    pub press_at: (u64, u64)
+    pub note: str
+    /// When people last heard a sound.
+    pub alert_at: u64
+    pub theme: Theme
+    pub keys: Keymap
+    pub theme_name: str
+    /// The person's home directory, to show paths from it.
+    pub home: str
+    pub unsaved: bool
+    /// What the layout file holds now.
+    pub saved: str
+    pub stopping: bool
+    /// The program to go on as, once nothing is in the way, and who asked. See `move_on`.
+    pub move_to: str
+    pub mover: i32
+    /// Held for as long as this server lives, so that a session never has two.
+    pub lock: i32
+    /// Ended on purpose, so there is nothing to bring back next time.
+    pub ended: bool
+    pub scratch: std.bytes.Bytes
+    pub events: Vec<vt.Event>
+}
+
+pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys.Poller) -> Server {
+    Server {
+        session: session.clone(), socket: socket.clone(), state_file: state_file.clone(), poll,
+        panes: [], tabs: [], current: 0, conns: [],
+        next_pane: 1, next_tab: 1, cols: 120, rows: 40,
+        sidebar: .None, side_w: SIDEBAR_WIDTH,
+        places: Placement { panes: [], dividers: [] },
+        areas: regions(120, 40, 0),
+        chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, sought_at: 0, echoed: false, trim: false,
+        hold: no_link(), hold_call: 0, hold_starts: [], hold_pid: 0, settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "", alert_at: 0,
+        theme: plasma_theme(), keys: usual_keymap(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, move_to: "", mover: -1, lock: -1, ended: false,
+        scratch: std.bytes.Bytes.with_capacity(65536), events: [],
+    }
+}
+
+pub fn pane_index(s: Server, id: u64) -> Option<u64> {
+    for i in 0..s.panes.len() {
+        if s.panes[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn tab_of(s: Server, pane: u64) -> Option<u64> {
+    for i in 0..s.tabs.len() {
+        for p in s.tabs[i].layout.panes() {
+            if p == pane { return .Some(i) }
+        }
+    }
+    .None
+}
+
+pub fn active_pane(s: Server) -> u64 {
+    if s.current < s.tabs.len() { s.tabs[s.current].active } else { 0 }
+}
+
+pub fn pane_label(p: Pane) -> str {
+    if p.name.len() > 0 { return p.name.clone() }
+    if p.title.len() > 0 { return p.title.clone() }
+    p.program.clone()
+}
+
+pub fn tab_label(s: Server, t: Tab) -> str {
+    if t.name.len() > 0 { return t.name.clone() }
+    if pane_index(s, t.active) is .Some(i) {
+        let p = s.panes[i]
+        return if p.name.len() > 0 { p.name.clone() } else { p.program.clone() }
+    }
+    "shell"
+}
+
+/// Whether a list covers the panes and takes the keys.
+pub fn has_list(c: Conn) -> bool { !c.finder.is_empty() || !c.seek.is_empty() }
+
+pub fn has_viewer(s: Server) -> bool {
+    for c in s.conns {
+        if !c.view.is_empty() && !c.gone && !c.closing { return true }
+    }
+    false
+}

@@ -1,0 +1,240 @@
+/// The side a person sees: finds or starts the session's server, passes keys to it and puts what it
+/// sends on the terminal. It keeps no state worth losing.
+namespace plasmux
+
+/// A session lost this often within this time is left alone.
+priv const LOSSES: u64 = 4
+priv const LOSSES_NS: u64 = 60_000_000_000
+
+priv fn look_of(c: terminal.Caps) -> TermLook {
+    TermLook {
+        depth: match c.color {
+            .Mono => 0,
+            .C16 => 1,
+            .C256 => 2,
+            .Truecolor => 3,
+        },
+        sync: c.sync, links: c.osc8, bce: c.bce, rep: c.rep, place_wide: c.explicit_cursor_pos,
+    }
+}
+
+/// Turns one thing the terminal said into frames for the server.
+priv fn pass_on(ev: terminal.Event, input: [u8], mut out: std.bytes.Bytes) {
+    match ev {
+        .Key { code, mods, kind, key, us_key } => {
+            put_frame(mut out, K_KEY, key_body(KeyIn { code, mods, kind, key, us_key: us_key ?? 0 }).view_of())
+        }
+        .Mouse { kind, button, col, row, mods, .. } => {
+            let m = MouseIn {
+                kind, button, mods,
+                col: std.num.min<u32>(col, 65535).to_u16(), row: std.num.min<u32>(row, 65535).to_u16(),
+            }
+            put_frame(mut out, K_MOUSE, mouse_body(m).view_of())
+        }
+        .Paste { span } => {
+            let from = span.off.to_u64()
+            let to = from + span.len.to_u64()
+            if to > from && to <= input.len() && to - from < MAX_FRAME { put_frame(mut out, K_PASTE, input[from..to]) }
+        }
+        .Focus { gained } => {
+            let on: u8 = if gained { 1 } else { 0 }
+            put_frame(mut out, K_FOCUS, [on])
+        }
+        _ => (),
+    }
+}
+
+/// What the terminal has said about itself. It is asked only once, so this outlives a server.
+pub struct Heard {
+    pub caps: terminal.Caps
+    pub modes: terminal.Modes
+    pub stream: terminal.InputStream
+}
+
+pub fn fresh_heard() -> Heard needs { std.sys.Env } {
+    Heard {
+        caps: terminal.caps_from_env(),
+        // Pixel positions are of no use to panes, and text keys are easier to pass on as text.
+        modes: terminal.Modes { kitty: 7 },
+        stream: terminal.input_stream(),
+    }
+}
+
+/// Runs the terminal until the server says goodbye. Returns its last words, or nothing when the
+/// terminal itself went away. `far` holds one entry when the session is on another machine.
+pub fn run_screen(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, cwd: str, mut far: Vec<Far>) -> str needs { Screen } {
+    let wake = terminal.WakeChannel.open()
+    let words = screen_loop(fd, mut h, mut heard, wake, cwd, mut far)
+    wake.close()
+    words
+}
+
+priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, wake: terminal.WakeChannel, cwd: str, mut far: Vec<Far>) -> str needs { Screen } {
+    let look = look_of(heard.caps)
+    let input = std.bytes.Bytes.with_capacity(4096)
+    let chunk = std.Vec.filled<u8>(65536, 0)
+    let rx = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let tamed = std.bytes.Bytes.new()
+    let raw = fd.borrow().raw_fd()
+    let ws = h.size()
+    put_frame(mut out, K_ATTACH, attach_body(Attach {
+        version: PROTOCOL, cols: ws.ws_col, rows: ws.ws_row, look, cwd: cwd.clone(),
+    }).view_of())
+    loop {
+        if !out.is_empty() {
+            let sent = try { std.sys.Net.send(fd, out.view_of())?; true } catch { std.sys.IoError { .. } => false }
+            // The last words may still be waiting to be read, so carry on to them.
+            if !sent && last_words(fd, mut rx) is .Some(why) { return why }
+            if !sent { return "lost" }
+            out.clear()
+        }
+        let deadline = heard.stream.wait_deadline(0)
+        if !far.is_empty() && far[0].notice_until != 0 { deadline = soonest(deadline, far[0].notice_until) }
+        let ns: i64 = if deadline == 0 { -1 } else { deadline.saturating_sub(std.perf.now_ns()).to_i64() }
+        let bits = wake.wait_host(mut h, raw, ns)
+        if bits < 0 { return "" }
+        if !far.is_empty() {
+            hush(far[0])
+            if far[0].notice_until != 0 && std.perf.now_ns() >= far[0].notice_until {
+                far[0].notice_until = 0
+                // The session then draws everything again, and so what the notice covered.
+                let body = std.bytes.Bytes.new()
+                put_look(mut body, look)
+                put_frame(mut out, K_LOOK, body.view_of())
+            }
+        }
+        if (bits & terminal.WAIT_EXTRA) != 0 {
+            let n: u64 = try { std.sys.Net.recv(fd, mut rx)? } catch { std.sys.IoError { .. } => 0 }
+            let at: u64 = 0
+            loop {
+                let .Whole(f) = scan_frame(rx, at) else { break }
+                if f.kind == K_OUTPUT {
+                    let whole = if far.is_empty() {
+                        h.write(rx.view_range(f.from, f.to))
+                    } else {
+                        tamed.clear()
+                        tame(rx.view_range(f.from, f.to), mut tamed)
+                        h.write(tamed.view_of())
+                    }
+                    if !whole { return "" }
+                }
+                if f.kind == K_CLIP {
+                    let text = std.bytes.to_str(rx.view_range(f.from, f.to)) ?? ""
+                    if far.is_empty() { set_clipboard(mut h, text) } else { far_clip(mut h, mut far[0], text) }
+                }
+                if f.kind == K_STATE && !far.is_empty() && get_state(rx.view_range(f.from, f.to)) is .Some(st) {
+                    far_state(mut h, far[0], st.0, st.1)
+                }
+                if f.kind == K_ALERT && (far.is_empty() || may_sound(mut far[0])) { sound_alert(mut h, f.to > f.from && rx.byte(f.from) == 1) }
+                if f.kind == K_BYE { return std.bytes.to_str(rx.view_range(f.from, f.to)) ?? "ended" }
+                at = f.to
+            }
+            rx.consume(at)
+            if scan_frame(rx, 0) is .Bad { return "the session sent something that makes no sense" }
+            if n == 0 { return "lost" }
+        }
+        if (bits & terminal.WAIT_RESIZE) != 0 {
+            let size = h.size()
+            let _ = terminal.note_host_resize(mut heard.stream, size)
+            put_frame(mut out, K_RESIZE, size_body(size.ws_col, size.ws_row).view_of())
+        }
+        let report = false
+        if (bits & terminal.WAIT_INPUT) != 0 {
+            let n = h.read(1, mut chunk)
+            if n < 0 { return "" }
+            report = h.last_read_was_report()
+            input.push_bytes(chunk[0..n.to_u64()])
+        }
+        let now = std.perf.now_ns()
+        loop {
+            let ev = if report {
+                terminal.decode_host_report(mut heard.stream, input.view_of(), now)
+            } else {
+                terminal.decode(mut heard.stream, input.view_of(), now)
+            }
+            if ev is .None { break }
+            if ev is .Resize { cols, rows, .. } {
+                if report { put_frame(mut out, K_RESIZE, size_body(cols.to_u16(), rows.to_u16()).view_of()) }
+            }
+            let _ = heard.caps.apply_decoded(heard.stream.cursor, ev, input.view_of())
+            if !(ev is .Mode { mode: 1016, .. }) { heard.modes.hear(ev, heard.stream.cursor.form) }
+            pass_on(ev, input.view_of(), mut out)
+        }
+        terminal.compact_input(mut heard.stream, mut input)
+        if !h.apply(mut heard.modes) { return "" }
+        let now_look = look_of(heard.caps)
+        if now_look != look {
+            look = now_look
+            let body = std.bytes.Bytes.new()
+            put_look(mut body, look)
+            put_frame(mut out, K_LOOK, body.view_of())
+        }
+    }
+}
+
+priv fn last_words(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<str> needs { System } {
+    loop {
+        let at: u64 = 0
+        loop {
+            let .Whole(f) = scan_frame(rx, at) else { break }
+            if f.kind == K_BYE { return .Some(std.bytes.to_str(rx.view_range(f.from, f.to)) ?? "") }
+            at = f.to
+        }
+        rx.consume(at)
+        let n: u64 = try { std.sys.Net.recv(fd, mut rx)? } catch { std.sys.IoError { .. } => 0 }
+        if n == 0 { return .None }
+    }
+}
+
+pub fn attach_here(session: str, here: Inside) -> u8 needs { Screen } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) {
+        say("a session needs a terminal; 'plasmux list' and the other commands work without one")
+        return 1
+    }
+    if here.pane != 0 && here.session == session {
+        say("this terminal is already inside session '${session}'")
+        return 1
+    }
+    let fd = try { dial_or_start(session)? } catch {
+        Refused { why } => { say(why); return 1 }
+        std.sys.IoError { .. } => { say("could not start session '${session}'"); return 1 }
+    }
+    let h = terminal.Host.open_options(terminal.HostOptions {})
+    if h.status() != 0 {
+        let _ = h.close()
+        std.sys.Net.close_quiet(move fd)
+        say("this terminal cannot be used")
+        return 1
+    }
+    let heard = fresh_heard()
+    let near: Vec<Far> = []
+    let words = run_screen(fd, mut h, mut heard, here.cwd, mut near)
+    std.sys.Net.close_quiet(move fd)
+    let losses: Vec<u64> = []
+    while words == "lost" {
+        // The programs are still there, and so is a new server in a moment.
+        losses.push(std.perf.now_ns())
+        if losses.len() > LOSSES { losses.drop_front(1) }
+        if losses.len() == LOSSES && losses[LOSSES - 1] - losses[0] < LOSSES_NS { break }
+        if !is_held(session) && !is_answering(session) { break }
+        let again: Option<std.os.Fd> = try { .Some(dial_or_start(session)?) } catch { Refused { .. } | std.sys.IoError { .. } => .None }
+        match move again {
+            .None => break,
+            .Some(next) => {
+                // The new server draws on an empty screen.
+                let _ = h.write("\x1b[0m\x1b[2J")
+                words = run_screen(next, mut h, mut heard, here.cwd, mut near)
+                std.sys.Net.close_quiet(move next)
+            }
+        }
+    }
+    let _ = h.close()
+    match words {
+        "" => 1,
+        "detached" => { std.sys.Stdio.eprintln("[detached from ${session}; run plasmux to come back]"); 0 }
+        "ended" => { std.sys.Stdio.eprintln("[session ${session} ended]"); 0 }
+        "lost" => { say("the session stopped unexpectedly; ${state_dir()}/${session}.log may say why"); 1 }
+        _ => { say(words); 1 }
+    }
+}

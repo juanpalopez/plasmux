@@ -1,0 +1,115 @@
+/// Finding a session's server, and starting it when there is none.
+namespace plasmux
+
+bundle Screen = {
+    System,
+    Native,
+    terminal.HostSys,
+    terminal.TermWakeCtlSys,
+    std.os.ExitCleanup,
+}
+
+priv const START_TRIES: u64 = 350
+/// A server is usually there within a few milliseconds, so look often at first.
+priv const START_QUICK: u64 = 50
+priv const START_QUICK_MS: i64 = 1
+priv const START_PAUSE_MS: i64 = 10
+
+pub fn socket_path(session: str) -> str needs { std.sys.Fs, std.sys.Env, std.os.Libc } fails { Refused } {
+    let dir = socket_dir()?
+    "${dir}/${session}.sock"
+}
+
+/// Connects to the session, or fails when no server answers there.
+pub fn dial(path: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(path)?
+    let mine = try { std.sys.Unix.peer(fd)?.uid() == my_uid() } catch { std.sys.IoError { .. } => false }
+    if !mine {
+        std.sys.Net.close_quiet(move fd)
+        fail std.sys.io(.Denied, path)
+    }
+    fd
+}
+
+/// Has the server's C library keep every large block apart, so that a mostly empty screen takes up only
+/// the memory it has written to. Blood's runtime leaves this alone when the environment sets it.
+priv fn server_env() -> Option<Vec<str>> needs { std.sys.Env } {
+    if !(std.os.target() is .Linux) || std.sys.Env.var(HEAP_KEY) is .Some(_) { return .None }
+    let vars = std.sys.Env.vars()
+    // A value that is not text cannot be passed on this way, and losing it would be worse.
+    if vars.len() != std.sys.Env.vars_bytes().len() { return .None }
+    let all: Vec<str> = []
+    for (key, value) in vars { all.push("${key}=${value}") }
+    all.push("${HEAP_KEY}=${HEAP_APART}")
+    .Some(all)
+}
+
+/// Starts the server away from this terminal, so that closing it does not reach the session.
+priv fn start_server(session: str) needs { System } fails { std.sys.IoError } { let _ = start_role(session, ["server"])? }
+
+/// Starts this program again as one of the session's own processes, and returns its number.
+pub fn start_role(session: str, role: Vec<str>) -> u32 needs { System } fails { std.sys.IoError } {
+    let me = std.sys.Process.self_path()?
+    // Linux says this of a program that has been replaced, as an upgrade does. The new one will do.
+    if me.ends_with(" (deleted)") { me = me[0..me.len() - " (deleted)".len()].clone() }
+    let dir = state_dir()
+    std.sys.Fs.make_dir_all(dir) ?? ()
+    let cmd = std.sys.command(me)
+    cmd.args = ["-s", session.clone()]
+    for word in role { cmd.args.push(word.clone()) }
+    cmd.cwd = "/"
+    cmd.env = server_env()
+    let log: std.sys.Stream = if std.sys.Fs.exists(dir) ?? false {
+        .File { path: "${dir}/${session}.log", append: role[0] != "server" || role.len() > 1 || is_held(session) }
+    } else {
+        .Null
+    }
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Null, stderr: log, own_group: true, reset_sigpipe: true, detached: true,
+    })?
+    match child.detach() {
+        .Ok(pid) => pid,
+        .Err(e) => {
+            let std.sys.IoDetachError { child: left, .. } = move e
+            let _ = left.close()?
+            0
+        }
+    }
+}
+
+/// Connects, starting the server first when there is none.
+pub fn dial_or_start(session: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError, Refused } {
+    let path = socket_path(session)?
+    let first: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
+    if move first is .Some(fd) { return fd }
+    start_server(session)?
+    for n in 0..START_TRIES {
+        std.time.sleep(std.time.millis(if n < START_QUICK { START_QUICK_MS } else { START_PAUSE_MS }))
+        let again: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
+        if move again is .Some(fd) { return fd }
+    }
+    fail Refused { why: "the session did not start; ${state_dir()}/${session}.log may say why" }
+}
+
+/// Connects to a session that is running. Its programs may be waiting for a new server, which is
+/// then started.
+pub fn dial_running(session: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError, Refused } {
+    let path = socket_path(session)?
+    let first: Option<std.os.Fd> = try { .Some(dial(path)?) } catch { std.sys.IoError { .. } => .None }
+    if move first is .Some(fd) { return fd }
+    if is_held(session) { return dial_or_start(session)? }
+    // It may have been changing versions, which ends with a new holder.
+    dial(path)?
+}
+
+/// Whether a server answers, as it does before it renews its holder. Connecting proves nothing: the
+/// system may still accept that for one that has just been killed.
+priv fn is_answering(session: str) -> bool needs { System } {
+    let fd = try { dial(socket_path(session)?)? } catch { Refused { .. } | std.sys.IoError { .. } => return false }
+    let ok = try { let _ = ask(fd, Request { cmd: "version" }, ANSWERING_NS)?; true } catch { std.sys.IoError { .. } => false }
+    std.sys.Net.close_quiet(move fd)
+    ok
+}
+
+/// A new server may first have a lot to read.
+priv const ANSWERING_NS: u64 = 10_000_000_000

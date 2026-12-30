@@ -1,122 +1,5 @@
-/// The few things plasmux asks the operating system for directly.
+/// Where plasmux keeps its sockets, settings and state.
 namespace plasmux
-
-/// Every service the server and the clients run on.
-pub bundle System = {
-    std.sys.SystemFs,
-    std.sys.SystemEnv,
-    std.sys.SystemProcess,
-    std.sys.Clock.Live,
-    std.sys.Poll.Live,
-    std.sys.Net.Live,
-    std.sys.Unix.Live,
-    std.sys.SystemStdio,
-    std.os.Libc,
-}
-
-/// What the server alone also needs, to start programs and to hear when they end.
-pub bundle Native = {
-    Posix,
-    Handoff,
-    std.sys.ProcSys,
-    std.os.KqueueSys,
-    pty.PtySys,
-}
-
-/// The setting of Linux's C library for how large a block must be to get memory of its own, and the
-/// size a server is started with, below the 256 KB that a page of cells takes. It is one more than
-/// glibc's default so that the server can tell it from a value the person chose.
-pub const HEAP_KEY: str = "MALLOC_MMAP_THRESHOLD_"
-pub const HEAP_APART: str = "131073"
-
-/// What `proc_pidinfo` fills for `PROC_PIDVNODEPATHINFO`: two 1176-byte records, the first being
-/// the working directory, each a 152-byte `vnode_info` and then a path.
-@repr(C)
-priv struct VnodePaths {
-    priv b: [u8; 2352]
-}
-
-priv const PROC_PIDVNODEPATHINFO: i32 = 9
-priv const VNODE_PATH_AT: u64 = 152
-priv const VNODE_PATH_MAX: u64 = 1024
-
-pub extern service Posix {
-    // Through `syscall`, because older C libraries have no `pidfd_open`.
-    @target(os: "linux")
-    priv fn pidfd_open(nr: i64, ...pid: i64, flags: i64) -> i64 fails { std.os.Errno } = "syscall";
-    priv fn tcgetpgrp(fd: i32) -> i32 fails { std.os.Errno } = "tcgetpgrp";
-    priv fn dup2(fd: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2";
-    priv fn fcntl(fd: i32, cmd: i32, ...arg: i64) -> i32 fails { std.os.Errno } = "fcntl";
-    @target(os: "macos")
-    priv fn proc_pidinfo(pid: i32, flavor: i32, arg: u64, mut out: VnodePaths, size: i32) -> i32 = "proc_pidinfo";
-}
-
-/// `F_DUPFD_CLOEXEC`, which each system numbers its own way.
-priv const DUP_LINUX: i32 = 1030
-priv const DUP_MACOS: i32 = 67
-
-/// Another number for the same file, which programs started from here do not get. -1 when refused.
-pub fn keep_fd(fd: i32) -> i32 needs { Posix } {
-    let cmd = if std.os.target() is .MacOs { DUP_MACOS } else { DUP_LINUX }
-    try { Posix.fcntl(fd, cmd, 3)? } catch { std.os.Errno { .. } => -1 }
-}
-
-/// Makes `to` another number for the same file as `fd`.
-pub fn put_fd(fd: i32, to: i32) -> bool needs { Posix } {
-    try { Posix.dup2(fd, to)? == to } catch { std.os.Errno { .. } => false }
-}
-
-priv const SYS_PIDFD_OPEN: i64 = 434
-priv const EVFILT_PROC: i16 = -5
-priv const NOTE_EXIT: u32 = 0x80000000
-
-priv fn kevent_add(kq: i32, change: std.os.Kevent64) -> bool needs { std.os.KqueueSys } {
-    let unused = change
-    try { std.os.KqueueSys.kevent64_one(kq, change, 1, mut unused, 0, 0, .None)? >= 0 } catch {
-        std.os.Errno { .. } => false,
-    }
-}
-
-/// A descriptor that becomes readable when process `pid` ends, or -1 when the system has none.
-pub fn exit_watch(pid: u32) -> i32 needs { Posix, std.os.KqueueSys, std.os.Libc } {
-    if std.os.target() is .Linux {
-        return try { Posix.pidfd_open(SYS_PIDFD_OPEN, pid.to_i64(), 0)?.to_i32() } catch { std.os.Errno { .. } => -1 }
-    }
-    if std.os.target() is .MacOs {
-        let kq = try { std.os.KqueueSys.kqueue()? } catch { std.os.Errno { .. } => return -1 }
-        let change = std.os.Kevent64 {
-            ident: pid.to_u64(), filter: EVFILT_PROC, flags: std.os.EV_ADD, fflags: NOTE_EXIT, udata: 0,
-        }
-        if kevent_add(kq, change) { return kq }
-        std.os.close_quiet(move std.os.from_raw(kq))
-    }
-    -1
-}
-
-/// The process that leads what a person sees in a terminal, or 0. `fd` is the terminal's other end.
-pub fn in_front(fd: i32) -> u32 needs { Posix } {
-    let pid = try { Posix.tcgetpgrp(fd)? } catch { std.os.Errno { .. } => 0 }
-    if pid > 1 { pid.to_u32() } else { 0 }
-}
-
-pub fn my_uid() -> u32 { std.os.current_euid() ?? 0 }
-
-/// The directory process `pid` works in, or `""` when the system will not say.
-pub fn cwd_of(pid: u32) -> str needs { Posix, std.sys.Fs } {
-    if pid == 0 { return "" }
-    if std.os.target() is .Linux {
-        return std.sys.Fs.read_link("/proc/${pid}/cwd") ?? ""
-    }
-    if std.os.target() is .MacOs {
-        let info = VnodePaths { b: [0; 2352] }
-        let got = Posix.proc_pidinfo(pid.to_i32(), PROC_PIDVNODEPATHINFO, 0, mut info, 2352)
-        if got < 2352 { return "" }
-        let end = VNODE_PATH_AT
-        while end < VNODE_PATH_AT + VNODE_PATH_MAX && info.b[end] != 0 { end += 1 }
-        return std.bytes.to_str(info.b[VNODE_PATH_AT..end]) ?? ""
-    }
-    ""
-}
 
 /// A session's name becomes a file name, so only plain characters are allowed.
 pub fn is_session_name(s: str) -> bool {
@@ -272,42 +155,11 @@ pub fn far_in(mounts: str, path: str) -> bool {
     far
 }
 
-/// The git branch checked out at `dir`, or the start of a commit's name, or "".
-pub fn branch_at(dir: str) -> str needs { std.sys.Fs } {
-    if is_far(dir) { return "" }
-    let at = dir.clone()
-    while at.starts_with("/") {
-        let git = if at == "/" { "/.git" } else { "${at}/.git" }
-        // A worktree has a file here that names the real place.
-        let link = read_small(git, 4096)
-        if link.starts_with("gitdir: ") {
-            let to = link["gitdir: ".len()..link.len()].trim()
-            git = if to.starts_with("/") { to } else { "${at}/${to}" }
-            if is_far(git) { return "" }
-        }
-        let head = read_small("${git}/HEAD", 4096)
-        if head.len() > 0 { return branch_of(head) }
-        if at == "/" { break }
-        let cut = at.len() - 1
-        while cut > 0 && at.byte(cut) != '/' { cut -= 1 }
-        at = if cut == 0 { "/" } else { at[0..cut].clone() }
-    }
-    ""
-}
-
 /// A short ordinary file, or "". Anything else in its place could keep the server waiting.
 priv fn read_small(path: str, most: u64) -> str needs { std.sys.Fs } {
     let st = try { std.sys.Fs.stat(path)? } catch { std.sys.IoError { .. } => return "" }
     if !(st.kind is .File) || st.len > most { return "" }
     std.sys.Fs.read_text(path) ?? ""
-}
-
-/// What git's HEAD file says is checked out.
-pub fn branch_of(head: str) -> str {
-    let line = head.trim()
-    let start = "ref: refs/heads/"
-    if line.starts_with(start) { return plain_label(line[start.len()..line.len()], 60) }
-    plain_label(line, 7)
 }
 
 /// The last part of a path, for showing.
