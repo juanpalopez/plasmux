@@ -63,6 +63,15 @@ pub fn changes_between(log: str, from: str, to: str) -> str {
     out.trim_end().clone()
 }
 
+/// What to say when `have` is not replaced by `found`, which a person `asked` for or which is the
+/// latest release.
+pub fn nothing_newer(have: str, found: str, asked: bool) -> str {
+    if asked && have == found { return "You already have plasmux ${have}." }
+    if asked { return "You already have plasmux ${have}, which is newer than ${found}." }
+    if have == found { return "You already have the latest version, plasmux ${have}." }
+    "You have plasmux ${have}, which is newer than the latest release, ${found}."
+}
+
 @derive(Eq, Show, std.Json)
 struct Moved {
     session: str
@@ -131,7 +140,7 @@ pub fn run_upgrade(sessions_only: bool, json: bool) -> u8 needs { System } fails
         if wanted.len() == 0 { return trouble("could not find out the latest version at ${RELEASES}", 1, json)? }
     }
     if !is_newer(wanted, VERSION) {
-        if !json { std.sys.Stdio.write_out("plasmux ${VERSION} is installed, and ${wanted} is not newer.\n")? }
+        if !json { std.sys.Stdio.write_out("${nothing_newer(VERSION, wanted, asked.len() > 0)}\n")? }
         return move_sessions(me, json)?
     }
     if leaf(me) != "plasmux" { return trouble("this program is ${me}, and an upgrade replaces only one called plasmux", 1, json)? }
