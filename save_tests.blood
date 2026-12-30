@@ -1,0 +1,23 @@
+namespace plasmux
+
+test "a layout reaches the disk, in a directory that is not there yet" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        let dir = "${root.path()}/state/plasmux"
+        let path = "${dir}/main.json"
+        assert write_layout(dir, path, "one")
+        assert write_layout(dir, path, "two")
+        assert std.sys.Fs.read_text(path)? == "two"
+    }
+}
+
+test "a layout that cannot be written is not taken for written" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let root = std.r#test.TempDir.new()?
+        defer root.close_quiet()
+        let path = "${root.path()}/file"
+        assert write_layout(root.path(), path, "one")
+        assert !write_layout(path, "${path}/main.json", "two")
+    }
+}
