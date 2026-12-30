@@ -6,6 +6,12 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ## [Unreleased]
 
+### Fixed
+
+- `ctrl-j` reaches programs as itself and no longer as enter, so it starts a new line in agents that use it for that.
+
+## [0.3.1] - 2026-12-30
+
 ### Changed
 
 - `plasmux upgrade` says plainly when you already have the latest version.
@@ -14,7 +20,7 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 ### Fixed
 
 - A busy disk no longer holds up what you type. Saving the layout, after you open, move or rename something, could stop every pane for up to half a second.
-- `ctrl-j` reaches programs as itself and no longer as enter, so it starts a new line in agents that use it for that.
+- On a Mac, closing a pane that came back after a crash or an upgrade now also ends the jobs that run in its background.
 
 ## [0.3.0] - 2026-12-30
 
