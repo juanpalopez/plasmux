@@ -76,6 +76,15 @@ def system_command():
     return b"\x1b]%d;" % code + body + rnd.choice([b"\x07", b"\x1b\\", b""])
 
 
+def picture_command():
+    """Sends, places or deletes a small picture, with numbers that may be far off."""
+    odd = lambda: rnd.choice(NUMBERS) if rnd.random() < 0.2 else rnd.randrange(1, 40)
+    what = rnd.choice([b"a=T,f=24,s=2,v=2", b"a=t,f=24,s=2,v=2", b"a=p", b"a=p", b"a=d,d=" + rnd.choice([b"a", b"i", b"I"])])
+    keys = b"".join(b",%c=%d" % (rnd.choice(b"xywhXYcrpC"), odd()) for _ in range(rnd.randrange(5)))
+    z = rnd.choice([0, 1, -1, -(2**31), 2**31 - 1])
+    return b"\x1b_G%s,i=%d,z=%d%s;%s\x1b\\" % (what, rnd.randrange(1, 4), z, keys, b"QUJD" * 4 if b"f=" in what else b"")
+
+
 def screen_noise():
     """What a broken program, or `cat` of the wrong file, may print."""
     out = b""
@@ -86,6 +95,7 @@ def screen_noise():
                 control_sequence,
                 control_sequence,
                 system_command,
+                picture_command,
                 # Wide, joined and combining characters, and halves of flags.
                 lambda: "".join(rnd.choice("日👨\u200d\u0301\ufe0fA🇪Ａ") for _ in range(9)).encode(),
                 lambda: noise(20),
@@ -126,9 +136,11 @@ class Person:
             os.chdir(HOME)
             os.execve(BINARY, [BINARY], ENV)
         self.resize(30, 120)
+        # Says that it shows pictures, before it is asked.
+        self.type(b"\x1b_Gi=31337;OK\x1b\\")
 
     def resize(self, rows, cols):
-        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, min(cols * 10, 65535), min(rows * 20, 65535)))
 
     def type(self, data):
         try:

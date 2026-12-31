@@ -1,0 +1,209 @@
+/// Pictures that programs show in their panes (the Kitty graphics protocol), and how each client's
+/// terminal comes to show them. The `vt` package keeps them; this works out where they go. No I/O.
+namespace plasmux
+
+/// A picture in a pane, placed from the top left cell of what the pane shows.
+@derive(Copy, Eq, Show)
+pub struct Pinned {
+    pub image: u32
+    /// Tells apart what the program has sent under one number.
+    pub gen: u64
+    pub no: u32
+    /// Before 0 when its top has scrolled away.
+    pub row: i64
+    pub col: u64
+    pub in_x: u64
+    pub in_y: u64
+    pub from_x: u64
+    pub from_y: u64
+    pub w: u64
+    pub h: u64
+    /// The cells it is stretched over, or 0 for its own size.
+    pub cols: u64
+    pub rows: u64
+    pub z: i64
+}
+
+/// The pictures of a pane that are near what it shows now. Ones placed by letters or beside another
+/// picture are left out, and so is all but the first frame of one that moves.
+pub fn pinned(t: vt.Terminal, snap: vt.Snapshot) -> Vec<Pinned> {
+    let out: Vec<Pinned> = []
+    if t.kitty_placement_count() == 0 { return out }
+    let alt = t.is_alt_screen()
+    // The other screen has no history, so its rows are counted from its top.
+    let top: i64 = if alt { 0 } else {
+        (t.primary.evicted_rows + snap.scroll.scrollback_len.saturating_sub(snap.scroll.viewport_offset)).to_i64()
+    }
+    let seen: Vec<u32> = []
+    for p in t.sink.kitty.placements {
+        if p.alt_screen != alt { continue }
+        // Two of the same picture may have the same number, or none, so they are counted.
+        let no: u32 = 1
+        for id in seen {
+            if id == p.image_id { no += 1 }
+        }
+        seen.push(p.image_id)
+        let .Absolute { abs_row, col, .. } = p.anchor else { continue }
+        let .Some(at) = t.sink.kitty.get_image(p.image_id) else { continue }
+        let row = abs_row.to_i64() - top
+        if row >= t.size().rows.to_i64() || p.src_w == 0 || p.src_h == 0 { continue }
+        let wide = p.req_cols > 0 || p.req_rows > 0
+        out.push(Pinned {
+            image: p.image_id, gen: t.sink.kitty.images[at].root_gen, no, row, col: col.to_u64(),
+            in_x: p.cell_x_off.to_u64(), in_y: p.cell_y_off.to_u64(),
+            from_x: p.src_x.to_u64(), from_y: p.src_y.to_u64(), w: p.src_w.to_u64(), h: p.src_h.to_u64(),
+            cols: if wide { p.cols.to_u64() } else { 0 }, rows: if wide { p.rows.to_u64() } else { 0 },
+            z: p.z_index.to_i64(),
+        })
+        if out.len() == MOST { break }
+    }
+    out
+}
+
+/// No more pictures than this in one pane.
+priv const MOST: u64 = 256
+
+/// Where a picture goes on the screen when its pane is at `r`, or nothing when no part of it shows.
+/// What would reach out of the pane is cut off.
+pub fn fit_picture(p: Pinned, r: Rect, cell: CellSize, id: u32) -> Option<Put> {
+    if p.col >= r.w { return .None }
+    let cut = std.num.max<i64>(0 - p.row, 0).to_u64()
+    let row = std.num.max<i64>(p.row, 0).to_u64()
+    if row >= r.h { return .None }
+    let put = Put {
+        id, no: p.no, col: r.x + p.col, row: r.y + row, in_x: std.num.min<u64>(p.in_x, cell.w - 1), in_y: 0,
+        from_x: p.from_x, from_y: p.from_y, w: p.w, h: p.h, cols: 0, rows: 0, z: p.z,
+    }
+    let in_y = std.num.min<u64>(p.in_y, cell.h - 1)
+    if p.cols > 0 && p.rows > 0 {
+        if cut >= p.rows { return .None }
+        put.cols = std.num.min<u64>(p.cols, r.w - p.col)
+        put.rows = std.num.min<u64>(p.rows - cut, r.h - row)
+        put.from_y += p.h * cut / p.rows
+        put.w = std.num.max<u64>(p.w * put.cols / p.cols, 1)
+        put.h = std.num.max<u64>(p.h * put.rows / p.rows, 1)
+        put.in_y = if cut == 0 { in_y } else { 0 }
+        // Pushed into its cell, it would reach past the edge that it touches.
+        if put.cols < p.cols || p.col + p.cols == r.w { put.in_x = 0 }
+        if put.rows < p.rows || row + put.rows == r.h { put.in_y = 0 }
+        return .Some(put)
+    }
+    // In pixels from the top of the pane.
+    let from = cut * cell.h
+    let hidden = from.saturating_sub(in_y)
+    if hidden >= p.h { return .None }
+    let start = if cut == 0 { row * cell.h + in_y } else { in_y.saturating_sub(from) }
+    put.row = r.y + start / cell.h
+    put.in_y = start % cell.h
+    put.from_y += hidden
+    put.w = std.num.min<u64>(p.w, (r.w - p.col) * cell.w - put.in_x)
+    put.h = std.num.min<u64>(p.h - hidden, r.h * cell.h - start)
+    .Some(put)
+}
+
+/// The cells that a picture touches.
+pub fn Put.covers(p: Put, cell: CellSize) -> Rect {
+    Rect {
+        x: p.col, y: p.row,
+        w: if p.cols > 0 { p.cols } else { (p.in_x + p.w + cell.w - 1) / cell.w },
+        h: if p.rows > 0 { p.rows } else { (p.in_y + p.h + cell.h - 1) / cell.h },
+    }
+}
+
+/// Where the ground of the text must not be drawn, or it would cover the pictures behind it.
+pub fn holes(all: Vec<Put>, cell: CellSize) -> Vec<Rect> {
+    let out: Vec<Rect> = []
+    for p in all {
+        if p.z >= DEEP { continue }
+        let r = p.covers(cell)
+        let known = false
+        for o in out {
+            if r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h { known = true }
+        }
+        if !known { out.push(r) }
+    }
+    out
+}
+
+/// A picture that a client's terminal has.
+@derive(Copy, Eq, Show)
+pub struct Sent {
+    pub pane: u64
+    pub image: u32
+    pub gen: u64
+    pub id: u32
+    pub size: u64
+}
+
+/// What one client's terminal has and shows.
+pub struct Gallery {
+    /// `NO_CELL` when it shows no pictures.
+    pub cell: CellSize
+    pub sent: Vec<Sent>
+    pub shown: Vec<Put>
+    pub holes: Vec<Rect>
+    pub next: u32
+    /// It has moved what it shows, so all of it must be placed again.
+    pub again: bool
+}
+
+/// Numbers from here on, so as to stay clear of what else the terminal may hold.
+priv const FIRST: u32 = 0x706c0000
+
+pub fn new_gallery() -> Gallery { Gallery { cell: NO_CELL, sent: [], shown: [], holes: [], next: FIRST, again: false } }
+
+/// The number the terminal has a picture by, if it has it.
+pub fn Gallery.number(g: Gallery, pane: u64, image: u32, gen: u64) -> Option<u32> {
+    for s in g.sent {
+        if s.pane == pane && s.image == image && s.gen == gen { return .Some(s.id) }
+    }
+    .None
+}
+
+/// Notes that a picture goes to the terminal, and returns its number there.
+pub fn Gallery.add(mut g: Gallery, pane: u64, image: u32, gen: u64, size: u64) -> u32 {
+    let id = g.next
+    g.next = if id == FIRST + 0xffff { FIRST } else { id + 1 }
+    g.sent.push(Sent { pane, image, gen, id, size })
+    id
+}
+
+/// A terminal is asked to keep about this much that it does not show.
+priv const KEPT: u64 = 67_108_864
+
+/// Has the terminal forget the pictures numbered in `gone`, and what it does not show when it has a lot.
+pub fn Gallery.tidy(mut g: Gallery, now: Vec<Put>, gone: Vec<u32>, mut out: std.bytes.Bytes) {
+    let total: u64 = 0
+    for s in g.sent { total += s.size }
+    let kept: Vec<Sent> = []
+    for s in g.sent {
+        let used = false
+        for p in now {
+            if p.id == s.id { used = true }
+        }
+        if used || (total <= KEPT && !gone.contains(s.id)) {
+            kept.push(s)
+            continue
+        }
+        total -= s.size
+        drop_picture(mut out, s.id)
+        let left: Vec<Put> = []
+        for p in g.shown {
+            if p.id != s.id { left.push(p) }
+        }
+        g.shown = left
+    }
+    g.sent = kept
+}
+
+/// No picture larger than this is passed on.
+pub const LARGEST: u64 = 16_777_216
+
+/// What kind of data a picture is, and the data.
+pub fn picture_form(i: vt.KittyImage) -> str {
+    match i.root {
+        .Rgb(_) => "f=24,s=${i.width},v=${i.height}",
+        .Rgba(_) => "f=32,s=${i.width},v=${i.height}",
+        .Png { .. } => "f=100",
+    }
+}

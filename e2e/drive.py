@@ -686,6 +686,56 @@ int renameat(int from_dir, const char *from, int to_dir, const char *to) {
 """
 
 
+# Shows a red picture behind its text, and says how large its terminal is in pixels.
+PICTURE = r"""
+import base64, fcntl, struct, sys, termios, time
+data = base64.b64encode(b"\xff\0\0" * 30 * 40).decode()
+def size(): return struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, b" " * 8))[2:]
+end = time.time() + 5
+while not size()[0] and time.time() < end: time.sleep(0.05)
+print("\x1b[H\x1b[2J\n\n\x1b_Ga=T,f=24,s=30,v=40,i=9,q=2,C=1,z=-1500000000;%s\x1b\\over" % data, flush=True)
+print("pixels %d %d" % size(), flush=True)
+time.sleep(600)
+"""
+
+
+def pictures():
+    """Programs show pictures in their panes, where the terminal can show them."""
+    open(HOME + "/picture.py", "w").write(PICTURE)
+    placed = re.compile(rb"\x1b\[(\d+);(\d+)H\x1b_Ga=p,[^;\x1b]*w=30,h=40")
+    plain = Terminal(100, 30)
+    plain.read(1)
+    t = Terminal(100, 30)
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 1000, 600))
+    check("the terminal is asked if it shows pictures", t.until(lambda: b"\x1b_Gi=31337," in t.seen))
+    t.send(b"\x1b_Gi=31337;OK\x1b\\")
+    code, pane, _ = run("new", "--right", "--", sys.executable, HOME + "/picture.py")
+    pane = pane.strip()
+    check("a picture reaches the terminal", t.until(lambda: placed.search(t.seen)), t.seen[-400:])
+    row, col = map(int, (placed.search(t.seen) or [0, 0, 0]).groups()) if placed.search(t.seen) else (0, 0)
+    check("at its place in the pane", row == 4 and col > 40, (row, col))
+    check("and its data once", t.seen.count(b"_Ga=t,f=24,s=30,v=40") == 1)
+    check("the program knows its size in pixels", t.until(lambda: re.search(r"pixels [1-9]\d+0 [1-9]\d+0", screen(pane))), screen(pane))
+    t.seen = b""
+    t.send(b"\x02c", 0.6)
+    check("it goes when its tab does", b"_Ga=d,d=i," in t.seen, t.seen[-300:])
+    t.seen = b""
+    t.send(b"\x02p", 0.6)
+    check("and comes back without its data", placed.search(t.seen) and b"_Ga=t" not in t.seen, t.seen[-300:])
+    plain.read(0.3)
+    check("a terminal without pictures gets none", b"over" in plain.seen and b"_Ga=" not in plain.seen)
+    t.seen = b""
+    run("kill", pane)
+    check("the terminal forgets it with its pane", t.until(lambda: b"_Ga=d,d=I," in t.seen), t.seen[-300:])
+    run("view", "world")
+    check("the town is sharp in a pane", t.until(lambda: b"_Ga=t,f=100" in t.seen))
+    t.seen = b""
+    t.send(b"\x02d", 0.5)
+    check("nothing stays behind", b"_Ga=d,d=A" in t.seen, t.seen[-300:])
+    run("stop", "--yes")
+    os.close(plain.fd)
+
+
 def views():
     """What can go wrong around a view, in a session of its own."""
     program = shutil.copy(BINARY, HOME + "/replaced")
@@ -798,6 +848,9 @@ def slow_disk():
 
 try:
     main()
+    pictures()
+
+
     views()
     slow_disk()
 finally:
