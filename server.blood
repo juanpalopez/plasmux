@@ -41,6 +41,8 @@ priv const CLIENT_BACKLOG: u64 = 1_048_576
 priv const MAX_PENDING_INPUT: u64 = 33_554_432
 /// A server that nobody has given a pane by now was started by a client that went away.
 priv const EMPTY_NS: u64 = 10_000_000_000
+/// The same when no client has come at all. One that still waits tries every few milliseconds.
+priv const UNMET_NS: u64 = 3_000_000_000
 /// How long a program may take to put its things in order when its pane is closed.
 priv const LEAVE_NS: u64 = 1_000_000_000
 priv const LEAVE_STEP_NS: u64 = 10_000_000
@@ -1871,7 +1873,9 @@ priv fn move_on(mut s: Server) needs { System, Native } {
 priv struct Turning {
     pub listener: i32
     pub uid: u32
-    pub empty_end: u64
+    pub started: u64
+    /// A client has connected.
+    pub met: bool
     pub ready: Vec<std.sys.PollEvent>
     /// A layout is on its way to the disk.
     pub writing: bool
@@ -1883,7 +1887,7 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native, std
     let waker = s.poll.waker(std.sys.Token { raw: TOKEN_WRITTEN })?
     defer waker.release()
     let t = Turning {
-        listener, uid, empty_end: std.perf.now_ns() + EMPTY_NS, ready: Vec.with_capacity(std.sys.POLL_BATCH), writing: false,
+        listener, uid, started: std.perf.now_ns(), met: false, ready: Vec.with_capacity(std.sys.POLL_BATCH), writing: false,
     }
     let going = true
     while going && !s.stopping {
@@ -1926,10 +1930,6 @@ priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fai
     if s.stopping { return false }
     if s.move_to.len() > 0 && !t.writing && s.leaving.is_empty() && !s.tabs.is_empty() { move_on(mut s) }
     if s.tabs.is_empty() && s.ended && s.leaving.is_empty() { return false }
-    if s.tabs.is_empty() && s.conns.is_empty() && !s.ended {
-        if now >= t.empty_end { return false }
-        next = soonest(next, t.empty_end)
-    }
     let tell = tell_watchers(mut s, now)
     if tell != 0 { next = soonest(next, tell) }
     if has_viewer(s) {
@@ -1955,6 +1955,12 @@ priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fai
         if s.news && s.conns[i].wait is .Changes && s.conns[i].tx.is_empty() { next = now }
     }
     drop_gone(mut s)
+    // Only now, because the client that just left may have been the last.
+    if s.tabs.is_empty() && s.conns.is_empty() && !s.ended {
+        let end = t.started + (if t.met { EMPTY_NS } else { UNMET_NS })
+        if now >= end { return false }
+        next = soonest(next, end)
+    }
     // The loop starts the write, before it waits for anything else.
     if s.unsaved && !t.writing { return true }
     // After drawing, and not between a key and its echo, unless keys come without end.
@@ -1970,7 +1976,10 @@ priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fai
     // Input goes first: a key never waits behind another pane's output.
     for ev in t.ready {
         if ev.token.raw == TOKEN_HOLD { read_holder(mut s) }
-        if ev.token.raw == TOKEN_LISTENER { accept_all(mut s, t.listener, t.uid) }
+        if ev.token.raw == TOKEN_LISTENER {
+            accept_all(mut s, t.listener, t.uid)
+            if !s.conns.is_empty() { t.met = true }
+        }
         if (ev.token.raw & TOKEN_CONN) == 0 { continue }
         let fd = (ev.token.raw & TOKEN_NUMBER).to_i32()
         for i in 0..s.conns.len() {

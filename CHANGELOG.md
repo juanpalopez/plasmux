@@ -13,6 +13,10 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 - Programs can show pictures in their panes, in terminals that understand the Kitty graphics protocol.
 - `plasmux list --json` also tells each pane's program and git branch, whether it is an agent, and how long it has been in its state.
 
+### Fixed
+
+- A background server with no panes no longer stays behind. One that a command such as `plasmux list` had asked something could stay until you stopped it, and one that started just after `plasmux stop` stayed for 10 seconds. It now ends after 3 seconds if nothing connects to it.
+
 ## [0.3.1] - 2026-12-30
 
 ### Changed
