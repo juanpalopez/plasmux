@@ -6,6 +6,8 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-31
+
 ### Added
 
 - `ctrl-b` and then `W` shows your agents as heroes in a small RPG town. They walk to where their state belongs: the forge while they work, the fountain when they need you, a treasure chest when they are done. Enter or a click goes to an agent's pane. `plasmux world` shows the town in any other terminal window. It is drawn with real pictures where the terminal can show them, such as Kitty and Ghostty.
