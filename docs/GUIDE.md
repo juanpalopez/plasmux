@@ -38,6 +38,7 @@ Press the prefix, `ctrl-b`, and then one of these. They are tmux's keys where tm
 | `[` or page up, `]` | copy mode, paste |
 | `w` | find a pane or an agent in a list |
 | `f` | search the text of every pane |
+| `W` | see the agents as heroes in a [small world](#the-world) |
 | `a` | go to the agent that has waited for you the longest |
 | `b` | sidebar on or off |
 | `+`, `_` | wider or narrower sidebar |
@@ -106,6 +107,25 @@ plasmux shows what agents report and never guesses from their screen.
 | Your own script or tool | `plasmux status working`, or [OSC 7501](https://mitchellh.com/writing/program-status-osc7501) |
 
 `plasmux hooks` shows what is installed, and `plasmux hooks remove AGENT` undoes it. Your other settings stay as they are.
+
+### The world
+
+`ctrl-b` and then `W` shows every agent as a hero on a small map, and the same keys close it. Each program has a look of its own, and the hero does what its agent does:
+
+| The hero | The agent is |
+| --- | --- |
+| calls out with a `!` | blocked |
+| lies on the ground | failed |
+| cheers beside a treasure chest | done |
+| hammers at an anvil | working |
+| rests by a fire | idle |
+| is a grey ghost | unknown |
+
+Move with the arrows or `h` `j` `k` `l`, and `a` goes to the next one that needs you. The box below shows what the chosen agent said. Enter or a click goes to its pane, and `q` or escape closes the world. It needs a terminal with colours to draw the heroes; without them you see their names and states.
+
+To keep it in sight, run `plasmux` in a second window and open the world there: each window has its own. Both windows share the open tab, and the screen is laid out for the window you used last.
+
+### Agents that use plasmux
 
 An agent can use plasmux too. `plasmux skill` prints instructions that teach it to open panes, read them and wait for them. For Claude Code:
 

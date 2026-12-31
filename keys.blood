@@ -29,6 +29,8 @@ pub enum Action {
     Find
     /// Opens the search of every pane.
     Search
+    /// Opens the world, or closes it.
+    World
     NextTheme
     NextBlocked
     Rename

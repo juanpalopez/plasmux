@@ -6,6 +6,10 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ## [Unreleased]
 
+### Added
+
+- See your agents as heroes in a small pixel world with `ctrl-b` and then `W`. Working ones hammer at an anvil, one that needs you calls out, a finished one stands by its treasure, and one that failed lies on the ground. Enter or a click goes to its pane.
+
 ## [0.3.1] - 2026-12-30
 
 ### Changed

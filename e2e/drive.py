@@ -319,6 +319,20 @@ def main():
     run("status", "blocked", "-m", "need a key", env=inside)
     state = next(p for p in panes() if p["id"] == right)
     check("a pane reports its state", state["state"] == "blocked" and state["message"] == "need a key", state)
+    t.seen = b""
+    t.send(PREFIX + b"W")
+    check("opens the world", t.until(lambda: "▀".encode() in t.seen and b"enter go" in t.seen), t.seen[-300:])
+    t.seen = b""
+    t.read(1.5)
+    check("the world moves, and sends little", 0 < len(t.seen) < 20_000, len(t.seen))
+    t.send(b"q", 1)
+    t.seen = b""
+    t.read(1.5)
+    check("a closed world is still", t.seen == b"", t.seen[:300])
+    t.send(PREFIX + b"W")
+    t.send(b"\r")
+    check("goes from a hero to its pane", t.until(lambda: active()["id"] == right), panes())
+    run("focus", "1")
     t.send(PREFIX + b"a")
     check("jumps to the blocked agent", t.until(lambda: active()["id"] == right), panes())
     run("send", str(right), "printf '\\033]7501;state=working:msg=aGk\\007'", "--enter")

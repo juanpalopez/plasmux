@@ -1,0 +1,479 @@
+/// The world: every agent as a small hero on a map, busy with what its agent is doing. No I/O.
+///
+/// It is drawn in half blocks, two pixels to a cell, so that any terminal with colours shows it.
+namespace plasmux
+
+/// How long each of its pictures stays.
+pub const WORLD_BEAT_NS: u64 = 400_000_000
+/// The least room it can be drawn in.
+pub const WORLD_COLS: u64 = 26
+pub const WORLD_ROWS: u64 = 13
+
+/// The room one hero takes, in pixels, with what it is busy with beside it.
+priv const PLOT_W: u64 = 24
+priv const PLOT_H: u64 = 14
+/// Under each hero: its name, and its state.
+priv const SIGN_ROWS: u64 = 2
+pub const SPEECH_ROWS: u64 = 4
+priv const LARGEST: u64 = 3
+
+/// One agent.
+pub struct Hero {
+    pub pane: u64
+    pub name: str
+    pub program: str
+    pub state: AgentState
+    /// What it said along with its state.
+    pub message: str
+    /// The folder it works in, and its tab.
+    pub place: str
+    pub folder: str
+    /// How long it has been in this state, as text.
+    pub age: str
+}
+
+/// Where the heroes stand.
+@derive(Copy, Eq, Show)
+pub struct Camp {
+    pub cols: u64
+    /// The rows there is room for.
+    pub rows: u64
+    /// Cells for each hero.
+    pub slot_w: u64
+    pub slot_h: u64
+    /// How many pixels wide each pixel of a picture is.
+    pub scale: u64
+}
+
+/// Places `n` heroes in `w` by `h` cells, as large as they can be.
+pub fn camp(n: u64, w: u64, h: u64) -> Camp {
+    let most = std.num.max<u64>(w / PLOT_W, 1)
+    let least_h = PLOT_H / 2 + SIGN_ROWS
+    let best = Camp { cols: most, rows: std.num.max<u64>(h / least_h, 1), slot_w: w / most, slot_h: 0, scale: 0 }
+    let best_gap: u64 = 0
+    for cols in 1..std.num.min<u64>(most, std.num.max<u64>(n, 1)) + 1 {
+        let rows = (n + cols - 1) / cols
+        if rows == 0 || h / rows < least_h { continue }
+        let scale = std.num.min<u64>(std.num.min<u64>(w / cols / PLOT_W, (h / rows - SIGN_ROWS) * 2 / PLOT_H), LARGEST)
+        // Of equals, the one that spreads them most evenly.
+        let gap = std.num.min<u64>(w / cols, (h / rows) * 2)
+        if scale > best.scale || (scale == best.scale && gap > best_gap) {
+            best = Camp { cols, rows, slot_w: w / cols, slot_h: h / rows, scale }
+            best_gap = gap
+        }
+    }
+    if best.scale == 0 {
+        best.scale = 1
+        best.slot_h = h / best.rows
+    }
+    best
+}
+
+/// The hero `dx` and `dy` steps from the one at `at`, staying on the map.
+pub fn step_to(at: u64, n: u64, cols: u64, dx: i64, dy: i64) -> u64 {
+    if n == 0 { return 0 }
+    let to = at.to_i64() + dx + dy * cols.to_i64()
+    if to < 0 || to >= n.to_i64() { at } else { to.to_u64() }
+}
+
+// Pictures
+
+struct Canvas {
+    w: u64
+    h: u64
+    px: Vec<u32>
+}
+
+/// The colours of one hero.
+@derive(Copy)
+struct Dyes {
+    hat: u32
+    coat: u32
+    /// Faded, for an agent that has not said what it does.
+    ghost: bool
+}
+
+priv const NOT_DRAWN: u32 = 0xffffffff
+priv const OUTLINE: u32 = 0x140c12
+
+priv const WIZARD: [str; 7] = [
+    "......hh....",
+    ".....hhh....",
+    "....hhhhh...",
+    "..hhhhhhhhh.",
+    "...ssssss...",
+    "...skskss...",
+    "...wwwwww...",
+]
+priv const KNIGHT: [str; 7] = [
+    "...hhh......",
+    "....mmmm....",
+    "...mmmmmm...",
+    "...mmmmmm...",
+    "...mkkkkm...",
+    "...mskskm...",
+    "...mmssmm...",
+]
+priv const RANGER: [str; 7] = [
+    "............",
+    "....hhhh....",
+    "...hhhhhh...",
+    "..hhhhhhhh..",
+    "..hhsssshh..",
+    "..hhskskhh..",
+    "...hsssshh..",
+]
+priv const DWARF: [str; 7] = [
+    "............",
+    "....mmmm....",
+    "..wmmmmmmw..",
+    "...mmmmmm...",
+    "...sksksh...",
+    "...hssshh...",
+    "...hhhhhh...",
+]
+priv const BODY: [str; 5] = [
+    "..cccccccc..",
+    ".sccccccccs.",
+    "...cooooc...",
+    "...cccccc...",
+    "...bb..bb...",
+]
+priv const BODY_ARMS_UP: [str; 5] = [
+    ".cccccccccc.",
+    "...cccccc...",
+    "...cooooc...",
+    "...cccccc...",
+    "...bb..bb...",
+]
+priv const BODY_ONE_ARM: [str; 5] = [
+    "..ccccccccs.",
+    ".scccccc....",
+    "...cooooc...",
+    "...cccccc...",
+    "...bb..bb...",
+]
+priv const HAMMER_UP: [str; 4] = ["mmm", "mmm", ".o.", ".o."]
+priv const HAMMER_DOWN: [str; 3] = ["...mm", "ooomm", "...mm"]
+priv const ANVIL: [str; 4] = ["mmmmmmm.", ".nnnnn..", "..nnn...", ".nnnnn.."]
+priv const FIRE_A: [str; 6] = ["...f...", "..ff...", "..fyf..", ".fyyff.", ".fyyyf.", "ooooooo"]
+priv const FIRE_B: [str; 6] = [".......", "...ff..", "..fff..", ".ffyyf.", ".fyyyf.", "ooooooo"]
+priv const CHEST: [str; 6] = ["oooooooo", "onnnnnno", ".yyyyyy.", "oyyyyyyo", "oooggooo", "oooooooo"]
+priv const CRY: [str; 8] = ["aaaaaa", "aaeeaa", "aaeeaa", "aaeeaa", "aaaaaa", "aaeeaa", "aaaaaa", ".aa..."]
+priv const ASK: [str; 6] = [".www.", "ww.ww", "...ww", "..ww.", ".....", "..ww."]
+
+/// What each letter in a picture stands for.
+priv fn dye(letter: u8, d: Dyes, t: Theme) -> u32 {
+    let c: u32 = match letter {
+        '.' => return NOT_DRAWN,
+        'h' => d.hat,
+        'c' => d.coat,
+        's' => 0xf0bf95,
+        'k' => 0x20141a,
+        'w' => 0xf4f1e8,
+        'm' => 0xb9c4cf,
+        'n' => 0x6f7a86,
+        'o' => 0x8a5a33,
+        'b' => 0x4b2f20,
+        'f' => 0xf2762e,
+        'y' => 0xffd75a,
+        'g' => 0xfff3b0,
+        'a' => rgb(t.alert, 0xdc1f3a),
+        'e' => rgb(t.on_alert, 0xffffff),
+        _ => 0xff00ff,
+    }
+    if !d.ghost { return c }
+    let grey = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10
+    mix((grey << 16) | (grey << 8) | grey, 0x9aa7b8, 40)
+}
+
+priv fn rgb(c: terminal.Color, other: u32) -> u32 {
+    if c is .Rgb { r, g, b } { (r.to_u32() << 16) | (g.to_u32() << 8) | b.to_u32() } else { other }
+}
+
+/// Fills a square of `scale` pixels. What falls outside is left out.
+priv fn dot(mut c: Canvas, x: i64, y: i64, scale: u64, color: u32) {
+    for dy in 0..scale.to_i64() {
+        for dx in 0..scale.to_i64() {
+            let px = x + dx
+            let py = y + dy
+            if px < 0 || py < 0 || px >= c.w.to_i64() || py >= c.h.to_i64() { continue }
+            c.px[(py * c.w.to_i64() + px).to_u64()] = color
+        }
+    }
+}
+
+/// A corner of a plot, and how large its pixels are.
+@derive(Copy)
+struct Spot {
+    x: i64
+    y: i64
+    scale: u64
+}
+
+/// Draws a picture at `dx`, `dy` of a plot with a dark line around it, so that it stands out on any
+/// ground. `fallen` turns it on its back.
+priv fn stamp(mut c: Canvas, at: Spot, dx: i64, dy: i64, rows: [str], fallen: bool, d: Dyes, t: Theme) {
+    let n = at.scale.to_i64()
+    let tall = rows.len().to_i64()
+    for line in [true, false] {
+        for y in 0..rows.len() {
+            for x in 0..rows[y].len() {
+                let color = dye(rows[y].byte(x), d, t)
+                if color == NOT_DRAWN { continue }
+                let (ox, oy): (i64, i64) = if fallen { (tall - 1 - y.to_i64(), x.to_i64()) } else { (x.to_i64(), y.to_i64()) }
+                let px = at.x + (dx + ox) * n
+                let py = at.y + (dy + oy) * n
+                if !line {
+                    dot(mut c, px, py, at.scale, color)
+                    continue
+                }
+                dot(mut c, px - n, py, at.scale, OUTLINE)
+                dot(mut c, px + n, py, at.scale, OUTLINE)
+                dot(mut c, px, py - n, at.scale, OUTLINE)
+                dot(mut c, px, py + n, at.scale, OUTLINE)
+            }
+        }
+    }
+}
+
+priv fn mark_at(mut c: Canvas, at: Spot, dx: i64, dy: i64, color: u32) {
+    let n = at.scale.to_i64()
+    dot(mut c, at.x + dx * n, at.y + dy * n, at.scale, color)
+}
+
+/// A number that looks random and is always the same for the same place.
+priv fn scatter(x: u64, y: u64) -> u64 {
+    let n = ((x % 4096) * 73 + (y % 4096) * 179 + 11) % 65521
+    n = (n * n + 7919) % 65521
+    (n * 31 + x % 97 + y % 89) % 65521
+}
+
+/// The kind of hero a program is.
+priv fn head_of(program: str) -> [str; 7] {
+    match program {
+        "claude" => WIZARD,
+        "codex" => KNIGHT,
+        "opencode" => RANGER,
+        "gemini" => WIZARD,
+        "aider" => DWARF,
+        _ => {
+            let n: u64 = 0
+            for i in 0..program.len() { n = (n * 7 + program.byte(i).to_u64()) % 65521 }
+            match n % 4 {
+                0 => WIZARD,
+                1 => KNIGHT,
+                2 => RANGER,
+                _ => DWARF,
+            }
+        }
+    }
+}
+
+/// Two agents of one kind wear different colours.
+priv fn dyes_of(h: Hero) -> Dyes {
+    let coats: [u32; 8] = [0x3f7fd1, 0x8f4fc4, 0x2f9e8f, 0xc9563c, 0xc79a2b, 0x5a8f3c, 0xc4518f, 0x5b6bb5]
+    let hats: [u32; 8] = [0x8f4fc4, 0xd8573f, 0x3f7fd1, 0x2f9e8f, 0x5a8f3c, 0xc4518f, 0xc79a2b, 0xd07a2f]
+    let n = h.pane % 8
+    Dyes { hat: hats[n], coat: coats[n], ghost: h.state == .Unknown }
+}
+
+priv fn draw_hero(mut c: Canvas, at: Spot, h: Hero, beat: u64, t: Theme) {
+    let d = dyes_of(h)
+    // Not all in step.
+    let odd = (beat + h.pane) % 2 == 1
+    let whole: Vec<str> = []
+    for row in head_of(h.program) { whole.push(row.clone()) }
+    let body = match h.state {
+        .Done => BODY_ARMS_UP,
+        .Working | .Blocked => BODY_ONE_ARM,
+        _ => BODY,
+    }
+    for row in body { whole.push(row.clone()) }
+    let up: i64 = if odd && (h.state == .Blocked || h.state == .Done) { 0 } else { 1 }
+    match h.state {
+        .Failed => {
+            stamp(mut c, at, 4, 2, whole.view_of(), true, d, t)
+            for x in [6i64, 11, 16] { mark_at(mut c, at, x + if odd { 1 } else { 0 }, 0, 0xffd75a) }
+        }
+        _ => stamp(mut c, at, 1, up, whole.view_of(), false, d, t),
+    }
+    match h.state {
+        .Working => {
+            stamp(mut c, at, 15, 9, ANVIL, false, d, t)
+            if odd {
+                stamp(mut c, at, 11, 4, HAMMER_UP, false, d, t)
+            } else {
+                stamp(mut c, at, 12, 6, HAMMER_DOWN, false, d, t)
+                for (x, y) in [(18i64, 6i64), (20, 7), (19, 4)] { mark_at(mut c, at, x, y, 0xffd75a) }
+            }
+        }
+        .Blocked => stamp(mut c, at, 15, up, CRY, false, d, t),
+        .Done => {
+            for x in [1i64, 11] {
+                mark_at(mut c, at, x + 1, up + 6, 0xf0bf95)
+                mark_at(mut c, at, x + 1, up + 5, 0xf0bf95)
+            }
+            stamp(mut c, at, 15, 7, CHEST, false, d, t)
+            let shine: [(i64, i64); 3] = if odd { [(16, 3), (19, 5), (22, 2)] } else { [(17, 5), (20, 2), (22, 4)] }
+            for (x, y) in shine { mark_at(mut c, at, x, y, 0xfff3b0) }
+        }
+        .Idle => stamp(mut c, at, 16, 7, if odd { FIRE_A } else { FIRE_B }, false, d, t),
+        .Unknown => stamp(mut c, at, 16, 3, ASK, false, d, t),
+        .Failed => (),
+    }
+}
+
+priv fn draw_tree(mut c: Canvas, x: i64, y: i64, scale: u64, dark: bool) {
+    let leaf: u32 = if dark { 0x2f6b46 } else { 0x4f9a52 }
+    let lit: u32 = if dark { 0x3f8557 } else { 0x74b868 }
+    let n = scale.to_i64()
+    for row in 0i64..9 {
+        let half = 1 + (row % 3) + row / 3
+        for k in 0 - half..half + 1 {
+            dot(mut c, x + k * n, y + row * n, scale, if k < 0 && row % 3 == 1 { lit } else { leaf })
+        }
+    }
+    for row in 9i64..11 {
+        for k in 0i64..2 { dot(mut c, x + k * n - n / 2, y + row * n, scale, 0x5b3a24) }
+    }
+}
+
+/// Copies the canvas to the grid, two pixels to a cell.
+priv fn paint(mut g: terminal.Grid, r: Rect, c: Canvas) {
+    for row in 0..c.h / 2 {
+        let x: u64 = 0
+        while x < c.w {
+            let up = c.px[row * 2 * c.w + x]
+            let down = c.px[(row * 2 + 1) * c.w + x]
+            let end = x + 1
+            while end < c.w && c.px[row * 2 * c.w + end] == up && c.px[(row * 2 + 1) * c.w + end] == down { end += 1 }
+            let look = terminal.style_fg_bg(hex(up), hex(down))
+            if up == down {
+                terminal.clear_rect(mut g, terminal.rect(r.x + x, r.y + row, end - x, 1), look)
+            } else {
+                for k in x..end { let _ = terminal.put_str_clipped(mut g, r.x + k, r.y + row, 1, "▀", look) }
+            }
+            x = end
+        }
+    }
+}
+
+/// What an agent that sent no message has to say.
+priv fn plain_speech(s: AgentState) -> str {
+    match s {
+        .Unknown => "It has not said what it is doing.",
+        .Idle => "Resting. Give it something to do.",
+        .Working => "Hard at work.",
+        .Blocked => "It waits for you.",
+        .Done => "The work is done. Come and look.",
+        .Failed => "It stopped on an error.",
+    }
+}
+
+/// Draws the whole area. `chosen` is a pane, `beat` counts the pictures, and without `colours` the
+/// heroes stay away and their signs say it all.
+pub fn draw_world(
+    mut g: terminal.Grid, t: Theme, area: Rect, heroes: Vec<Hero>, chosen: u64, beat: u64, colours: bool, mut hits: Vec<Hit>,
+) {
+    terminal.push_clip(mut g, area_of(area))
+    terminal.clear_rect(mut g, area_of(area), ink(t.text, t.ground))
+    if area.w < WORLD_COLS || area.h < WORLD_ROWS {
+        let _ = terminal.put_str_fit(mut g, area.x, area.y, area.w, "no room for the world here", ink(t.text, t.ground), .Right)
+        terminal.pop_clip(mut g)
+        return
+    }
+    let land = Rect { x: area.x, y: area.y, w: area.w, h: area.h - SPEECH_ROWS }
+    let k = camp(heroes.len(), land.w, land.h)
+    let at: u64 = 0
+    for i in 0..heroes.len() {
+        if heroes[i].pane == chosen { at = i }
+    }
+    // Scrolled just enough to keep the chosen one in sight.
+    let first = (at / k.cols + 1).saturating_sub(k.rows)
+    let spots: Vec<(u64, Spot)> = []
+    for i in first * k.cols..std.num.min<u64>(heroes.len(), (first + k.rows) * k.cols) {
+        let x = (i % k.cols) * k.slot_w + (k.slot_w - PLOT_W * k.scale) / 2
+        let y = (i / k.cols - first) * k.slot_h + (k.slot_h - PLOT_H * k.scale / 2 - SIGN_ROWS) / 2
+        spots.push((i, Spot { x: x.to_i64(), y: (y * 2).to_i64(), scale: k.scale }))
+    }
+    if colours { draw_land(mut g, t, land, spots, heroes, at, beat) }
+    for (i, s) in spots {
+        let h = heroes[i]
+        let here = i == at
+        let bg = if here { t.accent } else { t.ground }
+        let fg = if here { t.on_accent } else { t.text }
+        let w = PLOT_W * k.scale - 2
+        let sign = Rect { x: land.x + s.x.to_u64() + 1, y: land.y + s.y.to_u64() / 2 + PLOT_H * k.scale / 2, w, h: SIGN_ROWS }
+        terminal.clear_rect(mut g, area_of(sign), ink(fg, bg))
+        draw_mark(mut g, sign.x, sign.y, h.state, if here && !h.state.is_urgent() { ink(fg, bg) } else { state_style(t, h.state, bg) })
+        let _ = terminal.put_str_fit(mut g, sign.x + 4, sign.y, w - 5, h.name, bold(fg, bg), .Right)
+        let soft = ink(if here { fg } else { t.quiet }, bg)
+        let end = terminal.put_str_fit(mut g, sign.x + 4, sign.y + 1, w - 5, if h.age.len() > 0 { "${h.state.name()} ${h.age} ·" } else { "${h.state.name()} ·" }, soft, .Right)
+        if end + 4 < sign.x + w {
+            let _ = terminal.put_str_fit(mut g, end + 1, sign.y + 1, sign.x + w - end - 2, h.folder, soft, .Right)
+        }
+        hits.push(Hit { rect: Rect { x: sign.x, y: sign.y - PLOT_H * k.scale / 2, w, h: PLOT_H * k.scale / 2 + SIGN_ROWS }, target: .Pane(h.pane) })
+    }
+    let box = Rect { x: area.x, y: area.y + land.h, w: area.w, h: SPEECH_ROWS }
+    terminal.clear_rect(mut g, area_of(box), ink(t.text, t.ground))
+    terminal.draw_box(mut g, area_of(box), .Single, ink(t.accent, t.ground))
+    let keys = if heroes.is_empty() { " esc close " } else { " enter go   a next that needs you   esc close " }
+    if keys.len() + 4 < box.w { let _ = terminal.put_str(mut g, box.x + 2, box.y + 3, keys, ink(t.quiet, t.ground)) }
+    let count = " ${at + 1} of ${heroes.len()} "
+    if heroes.len() > k.cols * k.rows && box.w > count.len() + 24 {
+        let _ = terminal.put_str(mut g, box.x + box.w - count.len() - 2, box.y, count, ink(t.quiet, t.ground))
+    }
+    let (who, says, place): (str, str, str) = if heroes.is_empty() {
+        ("Nobody here yet", "Start an agent in any pane, for example claude, and it appears here.", "")
+    } else {
+        let h = heroes[at]
+        (h.name.clone(), if h.message.len() > 0 { h.message.clone() } else { plain_speech(h.state) }, h.place.clone())
+    }
+    let _ = terminal.put_str_fit(mut g, box.x + 2, box.y, box.w - 4, " ${who} ", bold(t.accent, t.ground), .Right)
+    let _ = terminal.put_str_fit(mut g, box.x + 2, box.y + 1, box.w - 4, says, ink(t.text, t.ground), .Right)
+    let _ = terminal.put_str_fit(mut g, box.x + 2, box.y + 2, box.w - 4, place, ink(t.quiet, t.ground), .Right)
+    terminal.pop_clip(mut g)
+}
+
+priv fn draw_land(mut g: terminal.Grid, t: Theme, land: Rect, spots: Vec<(u64, Spot)>, heroes: Vec<Hero>, at: u64, beat: u64) {
+    // Night on a dark theme, and day on a light one.
+    let base = rgb(t.ground, 0x101418)
+    let grass = if t.light { mix(0xb5dc93, base, 15) } else { mix(0x244a32, base, 25) }
+    let blade = if t.light { mix(0x8fc272, base, 10) } else { mix(0x35664a, base, 20) }
+    let c = Canvas { w: land.w, h: land.h * 2, px: Vec.filled(land.w * land.h * 2, grass) }
+    let scale: u64 = if spots.is_empty() { 1 } else { spots[0].1.scale }
+    let n = scale.to_i64()
+    for y in 0..c.h / scale {
+        for x in 0..c.w / scale {
+            let roll = scatter(x, y) % 97
+            if roll < 4 { dot(mut c, (x * scale).to_i64(), (y * scale).to_i64(), scale, blade) }
+            if roll == 50 && scatter(y, x) % 5 == 0 {
+                dot(mut c, (x * scale).to_i64(), (y * scale).to_i64(), scale, if scatter(x, y) % 2 == 0 { 0xe8b9c8 } else { 0xf0dc8a })
+            }
+        }
+    }
+    // Trees wherever nobody stands, from the back to the front.
+    for ty in 0..c.h / (13 * scale) + 1 {
+        for tx in 0..c.w / (13 * scale) + 1 {
+            let roll = scatter(tx + 3, ty + 5)
+            if roll % 5 > 2 { continue }
+            let x = (tx * 13 + roll % 7).to_i64() * n
+            let y = (ty * 13 + roll % 4).to_i64() * n
+            let free = true
+            for (_, s) in spots {
+                let clear_x = x + 5 * n < s.x || x - 4 * n > s.x + PLOT_W.to_i64() * n
+                let clear_y = y + 11 * n < s.y || y > s.y + PLOT_H.to_i64() * n + (SIGN_ROWS * 2).to_i64()
+                if !clear_x && !clear_y { free = false }
+            }
+            if free && y + 11 * n <= c.h.to_i64() { draw_tree(mut c, x, y, scale, !t.light) }
+        }
+    }
+    for (i, s) in spots {
+        if i == at {
+            for x in 0i64..12 { mark_at(mut c, s, x + 1, 13, rgb(t.accent, 0xf4c54a)) }
+        }
+        draw_hero(mut c, s, heroes[i], beat, t)
+    }
+    paint(mut g, land, c)
+}

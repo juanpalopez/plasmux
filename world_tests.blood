@@ -1,0 +1,97 @@
+namespace plasmux
+
+priv fn hero(pane: u64, name: str, state: AgentState) -> Hero {
+    Hero { pane, name: name.clone(), program: name.clone(), state, message: "", place: "shop / api", folder: "shop", age: "3m" }
+}
+
+priv fn seen(g: terminal.Grid) -> str {
+    let out = ""
+    for y in 0..g.rows {
+        for x in 0..g.cols { out.push(terminal.cell_text(g, x, y)) }
+        out.push("\n")
+    }
+    out
+}
+
+test "a camp always has room for its heroes, or for as many as fit" {
+    for w in 26u64..180 {
+        for h in 9u64..60 {
+            for n in [0u64, 1, 2, 3, 5, 8, 20] {
+                let k = camp(n, w, h)
+                assert k.scale >= 1 && k.scale <= 3
+                assert k.cols * k.slot_w <= w && k.rows * k.slot_h <= h
+                assert k.slot_w >= 24 * k.scale
+                assert k.slot_h >= 7 * k.scale + 2
+            }
+        }
+    }
+    assert camp(1, 80, 19).scale == 2
+    assert camp(20, 80, 19) == Camp { cols: 3, rows: 2, slot_w: 26, slot_h: 9, scale: 1 }
+}
+
+test "steps stay on the map" {
+    assert step_to(0, 5, 3, -1, 0) == 0
+    assert step_to(0, 5, 3, 0, 1) == 3
+    assert step_to(2, 5, 3, 0, 1) == 2
+    assert step_to(4, 5, 3, 1, 0) == 4
+    assert step_to(0, 0, 3, 1, 1) == 0
+}
+
+test "each hero has its name, its state and a place to click" {
+    let all: Vec<Hero> = [hero(4, "claude", .Working), hero(7, "codex", .Blocked), hero(9, "aider", .Unknown)]
+    let g = terminal.new_grid(90, 30)
+    let hits: Vec<Hit> = []
+    draw_world(mut g, plasma_theme(), Rect { x: 10, y: 0, w: 80, h: 29 }, all, 7, 3, true, mut hits)
+    let text = seen(g)
+    for word in ["claude", "working 3m", "! ", "blocked 3m", "aider", "It waits for you.", "shop / api"] { assert text.contains(word) }
+    assert hits.len() == 3
+    assert hits[1].target == .Pane(7)
+    for h in hits { assert h.rect.x >= 10 && h.rect.x + h.rect.w <= 90 && h.rect.y + h.rect.h <= 25 }
+}
+
+test "working heroes move from one beat to the next" {
+    let all: Vec<Hero> = [hero(4, "claude", .Working)]
+    let a = terminal.new_grid(60, 20)
+    let b = terminal.new_grid(60, 20)
+    let hits: Vec<Hit> = []
+    draw_world(mut a, plasma_theme(), Rect { x: 0, y: 0, w: 60, h: 20 }, all, 4, 0, true, mut hits)
+    draw_world(mut b, plasma_theme(), Rect { x: 0, y: 0, w: 60, h: 20 }, all, 4, 1, true, mut hits)
+    let moved: u64 = 0
+    for y in 0..20u64 {
+        for x in 0..60u64 {
+            if terminal.cell_style(a, x, y) != terminal.cell_style(b, x, y) || terminal.cell_text(a, x, y) != terminal.cell_text(b, x, y) { moved += 1 }
+        }
+    }
+    // Only the hero: the land stands still, so little is sent.
+    assert moved > 0 && moved < 200
+}
+
+test "every state, theme and size draws" {
+    let states: Vec<AgentState> = [.Unknown, .Idle, .Working, .Blocked, .Done, .Failed]
+    let all: Vec<Hero> = []
+    for i in 0..40u64 { all.push(hero(i + 1, if i % 2 == 0 { "opencode" } else { "日本語のとても長い名前" }, states[i % 6])) }
+    let hits: Vec<Hit> = []
+    for t in themes() {
+        for (w, h) in [(1u64, 1u64), (25, 13), (26, 13), (80, 23), (200, 60)] {
+            let g = terminal.new_grid(w, h)
+            draw_world(mut g, t.theme, Rect { x: 0, y: 0, w, h }, all, 40, 1, true, mut hits)
+            assert w < 26 || seen(g).contains("opencode") || seen(g).contains("日本")
+        }
+    }
+}
+
+test "without colours the signs still say it all" {
+    let g = terminal.new_grid(80, 24)
+    let hits: Vec<Hit> = []
+    draw_world(mut g, plasma_theme(), Rect { x: 0, y: 0, w: 80, h: 24 }, [hero(1, "claude", .Failed)], 1, 0, false, mut hits)
+    assert !seen(g).contains("▀")
+    assert seen(g).contains("✗") && seen(g).contains("failed 3m")
+}
+
+test "an empty world says how to fill it" {
+    let g = terminal.new_grid(80, 24)
+    let hits: Vec<Hit> = []
+    draw_world(mut g, plasma_theme(), Rect { x: 0, y: 0, w: 80, h: 24 }, [], 1, 0, true, mut hits)
+    assert seen(g).contains("Nobody here yet")
+    assert hits.is_empty()
+}
