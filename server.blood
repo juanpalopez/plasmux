@@ -957,12 +957,13 @@ pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
     id
 }
 
-/// Opens the view of the agents in a tab of its own. The one that is open makes way for it.
-pub fn open_view(mut s: Server) needs { System, Native } {
+/// Opens the view of the agents in a tab of its own. The one that is open makes way for it. Returns
+/// false when it could not be started, and then nothing changes.
+pub fn open_view(mut s: Server) -> bool needs { System, Native } {
     let from = if s.view_pane != 0 && active_pane(s) == s.view_pane { s.view_from } else { active_pane(s) }
-    if pane_index(s, s.view_pane) is .Some(i) { close_pane(mut s, i) }
+    let old = s.view_pane
     let name = read_view()
-    let me = std.sys.Process.self_path() ?? "plasmux"
+    let me = own_path() ?? "plasmux"
     let args: Vec<str> = [me, "world"]
     let cwd = near(s, from)
     if name != OWN_VIEW {
@@ -972,11 +973,18 @@ pub fn open_view(mut s: Server) needs { System, Native } {
     let id = new_tab(mut s, args, cwd) ?? 0
     if id == 0 {
         s.note = "could not start the view '${name}'"
-        return
+        s.chrome_dirty = true
+        return false
     }
     s.view_pane = id
     s.view_from = from
-    if pane_index(s, id) is .Some(i) { s.panes[i].name = name }
+    if pane_index(s, id) is .Some(i) {
+        s.panes[i].name = name
+        touch(mut s, i)
+    }
+    // Last, because a session ends with its last pane.
+    if pane_index(s, old) is .Some(i) { close_pane(mut s, i) }
+    true
 }
 
 pub fn split_pane(mut s: Server, pane: u64, axis: Axis, args: Vec<str>, cwd: str, focus: bool) -> u64
@@ -1811,7 +1819,10 @@ priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fai
         }
     }
     for i in 0..s.conns.len() {
-        if !s.conns[i].gone && (s.conns[i].tx.len() > 0 || s.conns[i].closing) { flush_conn(mut s, i) }
+        if s.conns[i].gone || (s.conns[i].tx.is_empty() && !s.conns[i].closing) { continue }
+        flush_conn(mut s, i)
+        // It has caught up, and there is something it has not heard.
+        if s.news && s.conns[i].wait is .Changes && s.conns[i].tx.is_empty() { next = now }
     }
     drop_gone(mut s)
     // The loop starts the write, before it waits for anything else.

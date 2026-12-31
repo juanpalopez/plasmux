@@ -424,7 +424,7 @@ pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
                 let id = s.view_pane
                 if id == pane { close_pane(mut s, v) } else { focus_pane(mut s, id) }
             } else {
-                open_view(mut s)
+                let _ = open_view(mut s)
             }
         }
         .NewTab => {
@@ -883,7 +883,7 @@ priv fn on_command(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
     }
     if r.cmd == "view" {
         if s.tabs.is_empty() { return no(mut s, c, "nothing runs in it") }
-        open_view(mut s)
+        if !open_view(mut s) { return no(mut s, c, "could not start the view '${read_view()}'") }
         return yes(mut s, c, s.view_pane)
     }
     if r.cmd == "running" {

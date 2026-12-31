@@ -635,7 +635,9 @@ pub fn Lens.view(l: Lens, area: Rect) -> (u64, u64) { ((area.w * l.cell.w + l.sc
 /// The area for the town, and the box below it.
 pub fn world_areas(cols: u64, rows: u64) -> (Rect, Rect) {
     let h: u64 = if rows >= 30 && cols >= 56 { 8 } else { 5 }
-    (Rect { x: 0, y: 0, w: cols, h: rows - h }, Rect { x: 0, y: rows - h, w: cols, h })
+    // A terminal may be smaller than any of this.
+    let top = rows.saturating_sub(h)
+    (Rect { x: 0, y: 0, w: cols, h: top }, Rect { x: 0, y: top, w: cols, h: rows - top })
 }
 
 /// Writes each hero's name at its feet, the chosen one's and the urgent ones first, and leaves out
@@ -669,11 +671,13 @@ pub fn World.draw_names(w: World, mut g: terminal.Grid, t: Theme, area: Rect, l:
     }
 }
 
-/// The hero at a cell, if there is one: its name, or the one in front there.
-pub fn World.hero_at(w: World, col: u64, row: u64, l: Lens, hits: Vec<Hit>) -> Option<u64> {
+/// The hero at a cell, if there is one: its name, or the one in front there. `area` is where the town
+/// is drawn, and empty when there is only a list.
+pub fn World.hero_at(w: World, col: u64, row: u64, area: Rect, l: Lens, hits: Vec<Hit>) -> Option<u64> {
     for h in hits {
         if h.rect.contains(col, row) && h.target is .Pane(p) { return .Some(p) }
     }
+    if !area.contains(col, row) { return .None }
     let x = ((col * 2 + 1) * l.cell.w / (2 * l.scale)).to_i64() + w.eye.x
     let y = ((row * 2 + 1) * l.cell.h / (2 * l.scale)).to_i64() + w.eye.y
     let found: Option<u64> = .None

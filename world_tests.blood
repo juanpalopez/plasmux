@@ -139,9 +139,11 @@ test "names are at the feet, or at the edge for who is out of sight" {
     let text = seen(g)
     assert text.contains(" agent 1 ") && text.contains(" agent 2 ▸ ")
     assert text.contains("working for 6s  ·  claude  ·  shop (main)")
-    assert w.hero_at(hits[1].rect.x, hits[1].rect.y, HALF, hits) == .Some(2)
+    assert w.hero_at(hits[1].rect.x, hits[1].rect.y, NOWHERE, HALF, hits) == .Some(2)
     let me = w.heroes[0].at
-    assert w.hero_at((me.x - w.eye.x).to_u64(), ((me.y - 12 - w.eye.y) / 2).to_u64(), HALF, []) == .Some(1)
+    assert w.hero_at((me.x - w.eye.x).to_u64(), ((me.y - 12 - w.eye.y) / 2).to_u64(), Rect { x: 0, y: 0, w: 200, h: 100 }, HALF, []) == .Some(1)
+    // Below the town, or in a list, nobody stands.
+    assert w.hero_at((me.x - w.eye.x).to_u64(), ((me.y - 12 - w.eye.y) / 2).to_u64(), NOWHERE, HALF, []) is .None
 }
 
 test "the town goes to a terminal that shows pictures once, and then only what moves" {
@@ -175,4 +177,19 @@ test "long words and short boxes wrap" {
     assert wrapped("one two three four", 9, 3) == ["one two", "three", "four"]
     assert wrapped("one two three four", 9, 2) == ["one two", "three four"]
     assert wrapped("", 9, 2) == [""]
+}
+
+priv const NOWHERE: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+
+test "a terminal too small for the town does no harm" {
+    for rows in 0u64..14 {
+        for cols in 0u64..4 {
+            let (area, box) = world_areas(cols, rows)
+            assert area.h + box.h == rows && box.y == area.h
+            let l = lens_for(area, CellSize { w: 10, h: 20 })
+            let (vw, vh) = l.view(area)
+            let w = new_world()
+            let _ = w.look(vw, vh, true)
+        }
+    }
 }

@@ -160,6 +160,10 @@ pub fn resume(mut s: Server, move back: Vec<Returned>) -> bool needs { System, N
     let homeless: Vec<u64> = []
     for r in move back {
         let id = r.pane
+        if r.note.view {
+            s.view_pane = id
+            s.view_from = r.note.view_from
+        }
         if adopt_pane(mut s, move r) { homeless.push(id) } else { link_put(mut s.hold, H_FREE, id, []) }
     }
     if s.panes.is_empty() { return false }

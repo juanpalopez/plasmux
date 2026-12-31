@@ -26,6 +26,37 @@ priv fn start_watch(session: str) -> std.os.Fd from {} needs { System } fails { 
     fd
 }
 
+/// How long to look for a session that went silent, in milliseconds.
+priv const AWAY_MS: u64 = 5000
+
+/// Reads what there is, and returns how much, which is 0 at the end.
+priv fn hear_some(raw: i32, mut rx: std.bytes.Bytes) -> u64 needs { System } {
+    let f = std.os.from_raw(raw)
+    let n: u64 = try { std.sys.Net.recv(f, mut rx)? } catch { std.sys.IoError { .. } => 0 }
+    let _ = std.os.into_raw(move f)
+    n
+}
+
+/// Watches again after the connection `raw` ended without a word. A session that is over says so; one that
+/// moves to a new version, or whose server crashed, is back in a moment.
+priv fn watch_again(session: str, mut raw: i32) -> bool needs { System } {
+    let path = socket_path(session) ?? ""
+    let end = now_ms() + AWAY_MS
+    while now_ms() < end {
+        std.time.sleep(std.time.millis(20))
+        // Starting a server is for others to do.
+        let there = try { std.sys.Net.close_quiet(dial(path)?); true } catch { std.sys.IoError { .. } => false }
+        if !there { continue }
+        let next: Option<std.os.Fd> = try { .Some(start_watch(session)?) } catch { Refused { .. } | std.sys.IoError { .. } => .None }
+        if move next is .Some(fd) {
+            drop_fd(raw)
+            raw = std.os.into_raw(move fd)
+            return true
+        }
+    }
+    false
+}
+
 /// The newest answer in `rx`, after taking out all that are whole.
 priv fn newest(mut rx: std.bytes.Bytes) -> Option<Reply> {
     let at: u64 = 0
@@ -49,10 +80,15 @@ pub fn run_watch(session: str, json: bool) -> u8 needs { System } fails { std.sy
         Refused { why } => return trouble(why, 1, json)?,
         std.sys.IoError { .. } => return trouble("no session '${session}' is running", 1, json)?,
     }
-    defer std.sys.Net.close_quiet(move fd)
+    // The system closes it when this process ends.
+    let raw = std.os.into_raw(move fd)
     let rx = std.bytes.Bytes.new()
     loop {
-        if std.sys.Net.recv(fd, mut rx)? == 0 { return 0 }
+        if hear_some(raw, mut rx) == 0 {
+            rx.clear()
+            if !watch_again(session, mut raw) { return trouble("session '${session}' has ended", 1, json)? }
+            continue
+        }
         let .Some(r) = newest(mut rx) else { continue }
         // The session has ended, or is too old to know this.
         if !r.ok { return trouble(r.error, 1, json)? }
@@ -67,6 +103,8 @@ struct ViewInfo {
     program: str
     current: bool
 }
+
+priv const OPENING_NS: u64 = 5_000_000_000
 
 /// Lists the views, or keeps `name` for ctrl-b W and opens it in the session.
 pub fn run_view(session: str, name: str, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
@@ -85,8 +123,16 @@ pub fn run_view(session: str, name: str, json: bool) -> u8 needs { System } fail
         return 0
     }
     if !all.contains(name) { return trouble("there is no view '${name}'; its program would be ${view_program(name)}", 1, json)? }
+    let before = read_view()
     if !save_view(name) { return trouble("could not write to your configuration directory", 1, json)? }
-    tell(session, Request { cmd: "view" })
+    // Without a session it is kept for the next one.
+    let fd = try { dial_running(session)? } catch { Refused { .. } | std.sys.IoError { .. } => return finish("", json)? }
+    let r = try { ask(fd, Request { cmd: "view" }, OPENING_NS)? } catch { std.sys.IoError { .. } => Reply { ok: false, error: LOST } }
+    std.sys.Net.close_quiet(move fd)
+    if !r.ok {
+        let _ = save_view(before)
+        return trouble(r.error, 1, json)?
+    }
     finish("", json)?
 }
 
@@ -133,17 +179,18 @@ pub fn run_world(session: str, here: Inside, json: bool) -> u8 needs { Screen } 
     }
     let mine = if here.session == session { here.pane } else { 0 }
     let wake = terminal.WakeChannel.open()
-    let words = play(session, fd, mut h, wake, mine)
+    let raw = std.os.into_raw(move fd)
+    let words = play(session, mut raw, mut h, wake, mine)
     wake.close()
     let _ = h.close()
-    std.sys.Net.close_quiet(move fd)
+    drop_fd(raw)
     // In a view the pane closes with it, and nobody would read this.
     if words.len() > 0 { return trouble(words, 1, json)? }
     0
 }
 
 /// Runs until a person has had enough, and returns what went wrong, or "".
-priv fn play(session: str, fd: std.os.Fd, mut h: terminal.Host, wake: terminal.WakeChannel, mine: u64) -> str needs { Screen } {
+priv fn play(session: str, mut raw: i32, mut h: terminal.Host, wake: terminal.WakeChannel, mine: u64) -> str needs { Screen } {
     let heard = fresh_heard()
     let look = look_of(heard.caps)
     // Whether it can show pictures is the one thing that opening it does not ask.
@@ -157,7 +204,6 @@ priv fn play(session: str, fd: std.os.Fd, mut h: terminal.Host, wake: terminal.W
     let chunk = std.Vec.filled<u8>(65536, 0)
     let rx = std.bytes.Bytes.new()
     let out = std.bytes.Bytes.new()
-    let raw = fd.borrow().raw_fd()
     let beat_at = now_ms()
     let step_at = beat_at
     let moving = false
@@ -192,14 +238,14 @@ priv fn play(session: str, fd: std.os.Fd, mut h: terminal.Host, wake: terminal.W
         let bits = wake.wait_host(mut h, raw, ns)
         if bits < 0 { return "" }
         if (bits & terminal.WAIT_EXTRA) != 0 {
-            let n: u64 = try { std.sys.Net.recv(fd, mut rx)? } catch { std.sys.IoError { .. } => 0 }
+            let n = hear_some(raw, mut rx)
             if newest(mut rx) is .Some(r) {
                 if !r.ok { return r.error.clone() }
                 hear(mut p, r, mine)
             }
             if n == 0 {
-                clear_stage(mut p.stage, mut out)
-                return "session '${session}' has ended"
+                rx.clear()
+                if !watch_again(session, mut raw) { return "session '${session}' has ended" }
             }
         }
         if (bits & terminal.WAIT_RESIZE) != 0 { let _ = terminal.note_host_resize(mut heard.stream, h.size()) }
@@ -232,7 +278,7 @@ priv fn play(session: str, fd: std.os.Fd, mut h: terminal.Host, wake: terminal.W
                 .Mouse { kind, button, col, row, .. } => {
                     if kind == terminal.MOUSE_SCROLL_UP { p.world.chosen = p.world.along(-1) }
                     if kind == terminal.MOUSE_SCROLL_DOWN { p.world.chosen = p.world.along(1) }
-                    if kind == terminal.MOUSE_PRESS && button == 0 && p.world.hero_at(col.to_u64(), row.to_u64(), p.lens, p.hits) is .Some(pane) {
+                    if kind == terminal.MOUSE_PRESS && button == 0 && p.world.hero_at(col.to_u64(), row.to_u64(), town_area(p), p.lens, p.hits) is .Some(pane) {
                         p.world.chosen = pane
                         pick = .Some(pane)
                     }
@@ -321,6 +367,12 @@ priv fn fit(mut p: Playing, size: terminal.Winsize, caps: terminal.Caps) {
         let (vw, vh) = lens.view(world_areas(cols, rows).0)
         let _ = p.world.look(vw, vh, true)
     }
+}
+
+/// Where the town is drawn, or nowhere.
+priv fn town_area(p: Playing) -> Rect {
+    if p.look.depth == 0 || p.grid.cols < WORLD_COLS || p.grid.rows < WORLD_ROWS { return Rect { x: 0, y: 0, w: 0, h: 0 } }
+    world_areas(p.grid.cols, p.grid.rows).0
 }
 
 /// Draws all of it and appends what changed on the terminal. Returns whether the eye still moves.
