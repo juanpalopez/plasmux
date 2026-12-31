@@ -180,3 +180,19 @@ test "a light theme darkens text but not text with its own ground" {
     assert terminal.cell_style(g, 1, 0).fg == .Ansi { idx: 15 }
     assert terminal.cell_style(g, 1, 0).bg == .Ansi { idx: 1 }
 }
+
+test "the help fits a screen of 80 by 24" {
+    let g = terminal.new_grid(80, 24)
+    let area = regions(80, 24, 0).panes
+    let lines = usual_keymap().help()
+    draw_help(mut g, plasma_theme(), area, "ctrl-b", lines)
+    let shown = 0u64
+    for y in 0..24 {
+        let row = row_text(g, y)
+        for l in lines {
+            // Each line ends inside the box.
+            if row.contains(l.1) && row.trim().ends_with("│") { shown += 1 }
+        }
+    }
+    assert shown == lines.len()
+}

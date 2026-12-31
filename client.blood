@@ -66,11 +66,16 @@ priv fn server_env() -> Option<Vec<str>> needs { std.sys.Env } {
 /// Starts the server away from this terminal, so that closing it does not reach the session.
 priv fn start_server(session: str) needs { System } fails { std.sys.IoError } { let _ = start_role(session, ["server"])? }
 
-/// Starts this program again as one of the session's own processes, and returns its number.
-pub fn start_role(session: str, role: Vec<str>) -> u32 needs { System } fails { std.sys.IoError } {
+/// Where this program is.
+pub fn own_path() -> str needs { std.sys.Process } fails { std.sys.IoError } {
     let me = std.sys.Process.self_path()?
     // Linux says this of a program that has been replaced, as an upgrade does. The new one will do.
-    if me.ends_with(" (deleted)") { me = me[0..me.len() - " (deleted)".len()].clone() }
+    if me.ends_with(" (deleted)") { me[0..me.len() - " (deleted)".len()].clone() } else { me }
+}
+
+/// Starts this program again as one of the session's own processes, and returns its number.
+pub fn start_role(session: str, role: Vec<str>) -> u32 needs { System } fails { std.sys.IoError } {
+    let me = own_path()?
     let dir = state_dir()
     std.sys.Fs.make_dir_all(dir) ?? ()
     let cmd = std.sys.command(me)

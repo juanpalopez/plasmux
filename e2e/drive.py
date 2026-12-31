@@ -319,6 +319,63 @@ def main():
     run("status", "blocked", "-m", "need a key", env=inside)
     state = next(p for p in panes() if p["id"] == right)
     check("a pane reports its state", state["state"] == "blocked" and state["message"] == "need a key", state)
+    watch = subprocess.Popen([BINARY, "watch"], env=ENV, stdout=subprocess.PIPE, text=True)
+    first = json.loads(watch.stdout.readline())
+    told = next(p for p in first["panes"] if p["id"] == right)
+    check("a watcher hears how it is", first["open"] and told["agent"] and told["state"] == "blocked", first)
+    run("status", "blocked", "-m", "still need a key", env=inside)
+    told = next(p for p in json.loads(watch.stdout.readline())["panes"] if p["id"] == right)
+    check("and hears of a change", told["message"] == "still need a key" and told["state_ms"] < 60_000, told)
+    watch.kill()
+    watch.communicate()
+    was = active()["id"]
+    tabs = {p["tab"] for p in panes()}
+    t.seen = b""
+    t.send(PREFIX + b"W")
+    check("opens the world", t.until(lambda: "▀".encode() in t.seen and b"enter go" in t.seen), t.seen[-300:])
+    check("in a tab of its own", active()["tab"] not in tabs and active()["title"] == "world", panes())
+    t.read(0.5)
+    t.seen = b""
+    t.read(1.5)
+    check("the world moves, and sends little", 0 < len(t.seen) < 40_000, len(t.seen))
+    t.send(b"q", 1)
+    check("q goes back to where it was opened", active()["id"] == was, panes())
+    t.seen = b""
+    t.read(1.5)
+    check("a closed world is still", t.seen == b"", t.seen[:300])
+    t.send(PREFIX + b"W", 1)
+    t.send(PREFIX + b"W")
+    check("the same key closes it", t.until(lambda: {p["tab"] for p in panes()} == tabs), panes())
+    t.send(PREFIX + b"W", 1)
+    t.send(b"\r")
+    check("goes from a hero to its pane", t.until(lambda: active()["id"] == right), panes())
+    check("and the world closes", t.until(lambda: {p["tab"] for p in panes()} == tabs), panes())
+    # The example that the guide points to.
+    example = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../examples/views/party")
+    shutil.copytree(example, HOME + "/config/plasmux/views/party")
+    t.seen = b""
+    code, out, err = run("view", "party")
+    seen = t.until(lambda: b"THE PARTY" in t.seen and b"still need a key" in t.seen)
+    check("opens a view that someone added", code == 0 and seen, (out, err, t.seen[-300:]))
+    listed = json.loads(run("view", "--json")[1])
+    check("lists the views", [(v["name"], v["current"]) for v in listed] == [("world", False), ("party", True)], listed)
+    check("does not know others", run("view", "nope")[0] == 1)
+    t.until(lambda: "views/party" not in open(HOME + "/state/plasmux/main.json").read(), 2)
+    saved = json.load(open(HOME + "/state/plasmux/main.json"))
+    check("a view is not saved", all("views/party" not in p["cwd"] for p in saved["panes"]) and len(saved["tabs"]) == len(tabs), saved)
+    # One that cannot start changes nothing.
+    os.mkdir(HOME + "/config/plasmux/views/bad")
+    open(HOME + "/config/plasmux/views/bad/run", "w").write("not a program")
+    code, _, err = run("view", "bad")
+    check("says when a view cannot start", code == 1 and "could not start" in err, (code, err))
+    check("and keeps the one there was", any("views/party" in p["cwd"] for p in panes()) and run("view")[1].count("* party") == 1, panes())
+    t.send(PREFIX + b"W")
+    check("the key closes that one too", t.until(lambda: {p["tab"] for p in panes()} == tabs), panes())
+    t.send(PREFIX + b"W", 1)
+    numbers = [p["id"] for p in panes() if p["agent"]]
+    t.send(str(numbers.index(right) + 1).encode())
+    check("a view can go to an agent", t.until(lambda: active()["id"] == right), (numbers, panes()))
+    run("focus", "1")
     t.send(PREFIX + b"a")
     check("jumps to the blocked agent", t.until(lambda: active()["id"] == right), panes())
     run("send", str(right), "printf '\\033]7501;state=working:msg=aGk\\007'", "--enter")
@@ -629,6 +686,78 @@ int renameat(int from_dir, const char *from, int to_dir, const char *to) {
 """
 
 
+def views():
+    """What can go wrong around a view, in a session of its own."""
+    program = shutil.copy(BINARY, HOME + "/replaced")
+    lone = lambda *args: subprocess.run([program, "-s", "lone", *args], capture_output=True, text=True, env=ENV, timeout=30)
+    there = lambda: json.loads(lone("list", "--json").stdout or "[]")
+    first = lone("new", "--", "sleep", "600").stdout.strip()
+    # As an installation does it: another file under the same name.
+    shutil.copy(BINARY, program + ".new")
+    os.replace(program + ".new", program)
+    code = lone("view", "world").returncode
+    check("a view opens after the program was replaced", code == 0 and [p["title"] for p in there()].count("world") == 1, there())
+
+    pid, small = pty.fork()
+    if pid == 0:
+        time.sleep(0.1)
+        os.execve(program, [program, "-s", "lone", "world"], ENV)
+    fcntl.ioctl(small, termios.TIOCSWINSZ, struct.pack("HHHH", 4, 80, 0, 0))
+    seen = b""
+    end = time.time() + 3
+    while time.time() < end and b"no room" not in seen:
+        if select.select([small], [], [], 0.1)[0]:
+            try:
+                seen += os.read(small, 65536)
+            except OSError:
+                break
+    check("a small terminal has no room for the world", b"no room" in seen, seen[-300:])
+    os.write(small, b"q")
+    os.waitpid(pid, 0)
+    os.close(small)
+
+    # A watcher that reads nothing for a while still hears the newest in the end.
+    command = int(re.search(r"K_COMMAND: u8 = (\d+)", open(os.path.dirname(os.path.abspath(__file__)) + "/../wire.blood").read())[1])
+    body = json.dumps({"version": 1, "cmd": "watch"}).encode()
+    with socket.socket(socket.AF_UNIX) as slow:
+        slow.connect(HOME + "/run/lone.sock")
+        slow.sendall(struct.pack("<IB", len(body) + 1, command) + body)
+        deep = HOME + "/" + "/".join(["d" * 200] * 4)
+        os.makedirs(deep)
+        for _ in range(40):
+            lone("new", "--cwd", deep, "--", "sleep", "600")
+        for n in range(12):
+            lone("rename", first, f"name{n}")
+            time.sleep(0.1)
+        lone("rename", first, "the last one")
+        time.sleep(0.3)
+        got = b""
+        slow.settimeout(1.5)
+        try:
+            while part := slow.recv(65536):
+                got += part
+        except TimeoutError:
+            pass
+    check("a slow watcher hears the newest", b"the last one" in got, (len(got), got[-200:]))
+
+    for p in there():
+        if p["title"] != "world":
+            lone("kill", str(p["id"]))
+    check("only the view is left", until(lambda: [p["title"] for p in there()] == ["world"]), there())
+    code = lone("view", "bad").returncode
+    check("a view that cannot start does not end the session", code == 1 and [p["title"] for p in there()] == ["world"], there())
+    lone("stop", "--yes")
+
+
+def until(test, seconds=5):
+    end = time.time() + seconds
+    while time.time() < end:
+        if test():
+            return True
+        time.sleep(0.05)
+    return bool(test())
+
+
 def slow_disk():
     compiler = shutil.which("cc") or shutil.which("clang")
     if not sys.platform.startswith("linux") or not compiler:
@@ -669,6 +798,7 @@ def slow_disk():
 
 try:
     main()
+    views()
     slow_disk()
 finally:
     run("stop")

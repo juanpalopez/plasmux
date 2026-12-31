@@ -194,7 +194,7 @@ def print_noise():
 
 def press_keys():
     after_prefix = [bytes([c]) for c in b'cnp%"o;z!{}bw?[Ta1&x,'] + [
-        b"\x1b[1;5C", b"\x1b[1;5A", b"\x1b[A", b"\x1b[D", b"xy", b"&y", b",ab\r", b"w/a\r", b"wj\r", b"[/x\rv G$y",
+        b"\x1b[1;5C", b"\x1b[1;5A", b"\x1b[A", b"\x1b[D", b"xy", b"&y", b",ab\r", b"w/a\r", b"wj\r", b"W", b"Wlja\r", b"[/x\rv G$y",
     ]  # fmt: skip
     keys = noise(12) if rnd.random() < 0.2 else PREFIX + rnd.choice(after_prefix)
     person.type(keys)
