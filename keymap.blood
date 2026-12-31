@@ -317,7 +317,7 @@ pub fn Keymap.help(m: Keymap) -> Vec<(str, str)> {
         ([.SidebarBy(true), .SidebarBy(false)], "wider or narrower sidebar"),
         ([.Find], "find a pane or an agent in a list"),
         ([.Search], "search the text of every pane"),
-        ([.View], "see your agents at work in a small world"),
+        ([.View], "see your agents in a small town"),
         ([.NextBlocked], "go to the next agent that needs you"),
         ([.Copy, .Paste], "copy mode, paste"),
         ([.Detach], "detach and leave everything running"),

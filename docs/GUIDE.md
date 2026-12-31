@@ -38,7 +38,7 @@ Press the prefix, `ctrl-b`, and then one of these. They are tmux's keys where tm
 | `[` or page up, `]` | copy mode, paste |
 | `w` | find a pane or an agent in a list |
 | `f` | search the text of every pane |
-| `W` | see your agents at work in a [small world](#the-world), or in [a view of your own](#views-of-your-own) |
+| `W` | see your agents at work in a [small town](#the-world), or in [a view of your own](#views-of-your-own) |
 | `a` | go to the agent that has waited for you the longest |
 | `b` | sidebar on or off |
 | `+`, `_` | wider or narrower sidebar |

@@ -379,7 +379,7 @@ usage: plasmux [-s NAME] [command]
                           done, idle, failed or clear
   theme [NAME]            show the themes, or change to one
   view [NAME]             open a view of your agents, or show which there are
-  world                   the small world that is the first of them, in any terminal
+  world                   the small town that is the first of them, in any terminal
   watch                   print every pane as one line of JSON, again after each
                           change; views are made with this
   sound [on|bell|off]     show or change the sound of an agent that is done or
