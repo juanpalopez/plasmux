@@ -980,9 +980,10 @@ priv fn take_letter(mut s: Server, c: u64, i: u64, r: Request) needs { System, N
     }
     // The environment can be wrong or made up, so the name on the message comes from the system.
     let sender = pane_running(s, other_end(s.conns[c].fd))
-    if sender == id { return no(mut s, c, "pane ${id} is this one") }
-    if r.place != "all" && pane_index(s, if sender != 0 { sender } else { r.near }) is .Some(from) {
-        if !are_near(dir_of(s.panes[from]), dir_of(s.panes[i])) {
+    let from = if sender != 0 { sender } else { r.near }
+    if from == id { return no(mut s, c, "pane ${id} is this one") }
+    if r.place != "all" && pane_index(s, from) is .Some(f) {
+        if !are_near(dir_of(s.panes[f]), dir_of(s.panes[i])) {
             return no(mut s, c, "pane ${id} works in another folder; --all reaches it")
         }
     }
@@ -1008,10 +1009,19 @@ priv fn pane_running(s: Server, pid: u32) -> u64 needs { System, Native } {
     0
 }
 
+/// Where a Mac's `sys/un.h` keeps the process at the other end of a Unix socket.
+priv const SOL_LOCAL: i32 = 0
+priv const LOCAL_PEERPID: i32 = 2
+
 /// The process at the other end of a connection, or 0.
 pub fn other_end(fd: i32) -> u32 needs { System } {
     let f = std.os.from_raw(fd)
-    let pid: i32 = try { std.sys.Unix.peer(f)?.pid() ?? 0 } catch { std.sys.IoError { .. } => 0 }
+    // Blood knows who is there on a Mac, but not which process, so that is asked here.
+    let pid: i32 = if std.os.target() is .MacOs {
+        std.os.get_option(f, SOL_LOCAL, LOCAL_PEERPID) ?? 0
+    } else {
+        try { std.sys.Unix.peer(f)?.pid() ?? 0 } catch { std.sys.IoError { .. } => 0 }
+    }
     let _ = std.os.into_raw(move f)
     if pid > 0 { pid.to_u32() } else { 0 }
 }
