@@ -17,9 +17,6 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 ### Fixed
 
 - A background server with no panes no longer stays behind. One that a command such as `plasmux list` had asked something could stay until you stopped it, and one that started just after `plasmux stop` stayed for 10 seconds. It now ends after 3 seconds if nothing connects to it.
-
-### Fixed
-
 - `ctrl-j` reaches programs as itself and no longer as enter, so it starts a new line in agents that use it for that.
 
 ## [0.3.1] - 2026-12-30
