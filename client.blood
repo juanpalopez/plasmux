@@ -569,6 +569,7 @@ pub fn run_request(session: str, r: Request, limit_ns: u64, json: bool) -> u8 ne
             std.sys.Stdio.write_out(out)?
             if reply.total > reply.hits.len() { say("these are the newest; ${reply.total} lines match") }
         }
+        "tell" => std.sys.Stdio.write_out("${reply.text}\n")?,
         "wait" => if r.place == "state" { std.sys.Stdio.write_out("${reply.text}\n")? },
         _ => (),
     }

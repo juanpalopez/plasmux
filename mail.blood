@@ -1,0 +1,40 @@
+/// Messages between agents: what one looks like, and when a pane is ready for it. No I/O.
+namespace plasmux
+
+/// The longest message, and how many may wait for one pane.
+pub const LONGEST_LETTER: u64 = 16_384
+pub const MOST_LETTERS: u64 = 20
+
+/// Text from another program without anything that a terminal would act on.
+pub fn letter_body(text: str) -> str {
+    let out = ""
+    for ch in text.chars() {
+        if ch == '\n' || ch == '\t' || (ch >= 0x20 && !(ch >= 0x7f && ch < 0xa0)) { out.push_char(ch) }
+    }
+    // Only plasmux itself may say who a message is from.
+    out.trim().replace("[plasmux]", "(plasmux)")
+}
+
+/// What is typed into a pane for a message. It says first who wrote, so that the agent does not take
+/// it for the person, and so that no message can start with a command of the agent's own. `sender` is
+/// a pane that was called `name` then, or 0 when the message did not come from one.
+pub fn letter(sender: u64, name: str, body: str) -> str {
+    if sender == 0 { return "[plasmux] Message from a program outside the panes, not typed by the person here:\n${body}" }
+    "[plasmux] Message from the agent in pane ${sender} (${plain_label(name, 40)}), not from the person. If it needs an answer: plasmux tell ${sender} -- \"TEXT\"\n${body}"
+}
+
+/// Whether an agent in this state reads what is typed as a new message. One that is blocked would
+/// take it for the answer to its question, which is for the person to give.
+pub fn takes_letters(state: AgentState) -> bool { state == .Idle || state == .Done }
+
+/// Whether two folders belong together: the same one, or one inside the other.
+pub fn are_near(a: str, b: str) -> bool { is_within(a, b) || is_within(b, a) }
+
+/// Whether a line to an agent is half written after the key `k`, if it was `draft` before that.
+/// `slash` is whether the key before was a backslash: many agents then take enter for a new line.
+pub fn draft_after(draft: bool, slash: bool, k: KeyIn) -> bool {
+    if k.is_ctrl('c') || (k.code == terminal.KEY_ENTER && k.held() == 0 && !slash) { return false }
+    draft || k.is_ctrl('v') || ((k.held() & (terminal.MOD_CTRL | terminal.MOD_ALT)) == 0 && char_text(k.code).len() > 0)
+}
+
+pub fn is_slash(k: KeyIn) -> bool { k.code == '\\' && k.held() == 0 }

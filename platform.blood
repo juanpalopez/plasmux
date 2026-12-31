@@ -43,6 +43,7 @@ priv const VNODE_PATH_MAX: u64 = 1024
 /// And for `PROC_PIDTBSDINFO`: a `proc_bsdinfo`, with the program's name after twelve numbers.
 priv const PROC_PIDTBSDINFO: i32 = 3
 priv const BSD_INFO: i32 = 136
+priv const BSD_PARENT_AT: u64 = 16
 priv const BSD_COMM_AT: u64 = 48
 priv const BSD_COMM_MAX: u64 = 16
 
@@ -141,6 +142,31 @@ pub fn name_of(pid: u32) -> str needs { Posix, std.sys.Fs } {
         return std.bytes.to_str(info.b[BSD_COMM_AT..end]) ?? ""
     }
     ""
+}
+
+/// The process that started `pid`, or 0 when the system will not say.
+pub fn parent_process(pid: u32) -> u32 needs { Posix, std.sys.Fs } {
+    if pid == 0 { return 0 }
+    if std.os.target() is .Linux {
+        return parent_in(std.sys.Fs.read_text("/proc/${pid}/stat") ?? "")
+    }
+    if std.os.target() is .MacOs {
+        let info = VnodePaths { b: [0; 2352] }
+        let got = Posix.proc_pidinfo(pid.to_i32(), PROC_PIDTBSDINFO, 0, mut info, BSD_INFO)
+        if got < BSD_INFO { return 0 }
+        return std.bytes.load_u32_le(info.b[0..BSD_COMM_AT], BSD_PARENT_AT)
+    }
+    0
+}
+
+/// The parent in the text of Linux's `/proc/PID/stat`. The program's name comes before it in
+/// brackets, and may itself hold brackets and spaces.
+pub fn parent_in(stat: str) -> u32 {
+    let parts = stat.split(")")
+    if parts.len() < 2 { return 0 }
+    let rest = parts[parts.len() - 1].trim().split(" ")
+    if rest.len() < 2 { return 0 }
+    (parse_id(rest[1]) ?? 0).to_u32()
 }
 
 /// A session's name becomes a file name, so only plain characters are allowed.

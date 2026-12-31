@@ -43,3 +43,8 @@ test "a request may leave fields out" {
     assert r.version == PROTOCOL
     assert r.args.is_empty()
 }
+
+test "a field from a newer version is passed over" {
+    let r = std.json.decode<Reply>("{\"ok\":true,\"later\":[1]}") ?? Reply { ok: false }
+    assert r.ok
+}
