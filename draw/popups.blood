@@ -121,14 +121,16 @@ pub fn draw_search(mut g: terminal.Grid, t: Theme, area: Rect, k: Seek, mut hits
 /// The list of keys, in a box over the middle of the panes.
 pub fn draw_help(mut g: terminal.Grid, t: Theme, area: Rect, prefix: str, lines: Vec<(str, str)>) {
     let w: u64 = 60
-    let h = lines.len() + 4
+    // On a small screen it does without the empty lines.
+    let gap: u64 = if area.h >= lines.len() + 4 { 1 } else { 0 }
+    let h = lines.len() + 2 + 2 * gap
     if area.w < w || area.h < h { return }
     let r = Rect { x: area.x + (area.w - w) / 2, y: area.y + (area.h - h) / 2, w, h }
     terminal.clear_rect(mut g, area_of(r), ink(t.text, t.ground))
     terminal.draw_box(mut g, area_of(r), .Single, ink(t.accent, t.ground))
     let _ = terminal.put_str(mut g, r.x + 2, r.y, " ${prefix}, then ", bold(t.accent, t.ground))
     for i in 0..lines.len() {
-        let y = r.y + 2 + i
+        let y = r.y + 1 + gap + i
         let _ = terminal.put_str_fit(mut g, r.x + 3, y, 18, lines[i].0, bold(t.accent, t.ground), .Right)
         let _ = terminal.put_str(mut g, r.x + 22, y, lines[i].1, ink(t.text, t.ground))
     }

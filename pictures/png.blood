@@ -1,0 +1,125 @@
+/// Writing a picture as a PNG file. No I/O.
+namespace plasmux
+
+struct BitsOut {
+    out: Vec<u8>
+    held: u64
+    count: u64
+}
+
+priv fn BitsOut.put(mut b: BitsOut, value: u64, bits: u64) {
+    b.held = b.held | (value << b.count)
+    b.count += bits
+    while b.count >= 8 {
+        b.out.push((b.held & 255).to_u8())
+        b.held = b.held >> 8
+        b.count -= 8
+    }
+}
+
+/// Writes a literal or a length in DEFLATE's fixed code.
+priv fn BitsOut.symbol(mut b: BitsOut, s: u64) {
+    let (code, bits): (u64, u64) = if s < 144 { (0x30 + s, 8) } else if s < 256 { (0x190 + s - 144, 9) } else if s < 280 { (s - 256, 7) } else { (0xc0 + s - 280, 8) }
+    b.put(std.compress.deflate.reverse_bits(code.to_u32(), bits).to_u64(), bits)
+}
+
+priv const TRAILS: u64 = 16_384
+priv const WINDOW: u64 = 32_768
+
+/// Packs bytes with DEFLATE: one block, and only the newest match for each place. Flat pictures get
+/// small enough this way, and the one in Blood's library would add 90 KB to the program.
+pub fn deflate(data: [u8]) -> Vec<u8> {
+    let b = BitsOut { out: [], held: 0, count: 0 }
+    b.put(3, 3)
+    let trail: Vec<u64> = Vec.filled(TRAILS, 0)
+    let at: u64 = 0
+    while at < data.len() {
+        let long: u64 = 0
+        let back: u64 = 0
+        if at + 3 <= data.len() {
+            let key = (data[at].to_u64() * 961 + data[at + 1].to_u64() * 31 + data[at + 2].to_u64()) % TRAILS
+            // Kept one too high, so that 0 is none.
+            let last = trail[key]
+            trail[key] = at + 1
+            if last != 0 && at + 1 - last <= WINDOW {
+                back = at + 1 - last
+                while long < 258 && at + long < data.len() && data[at + long - back] == data[at + long] { long += 1 }
+            }
+        }
+        if long < 3 {
+            b.symbol(data[at].to_u64())
+            at += 1
+            continue
+        }
+        let i: u64 = 28
+        while std.compress.deflate.LENGTH_BASE[i].to_u64() > long { i -= 1 }
+        b.symbol(257 + i)
+        b.put(long - std.compress.deflate.LENGTH_BASE[i].to_u64(), std.compress.deflate.LENGTH_EXTRA[i].to_u64())
+        let j: u64 = 29
+        while std.compress.deflate.DIST_BASE[j].to_u64() > back { j -= 1 }
+        b.put(std.compress.deflate.reverse_bits(j.to_u32(), 5).to_u64(), 5)
+        b.put(back - std.compress.deflate.DIST_BASE[j].to_u64(), std.compress.deflate.DIST_EXTRA[j].to_u64())
+        at += long
+    }
+    b.symbol(256)
+    if b.count > 0 { b.put(0, 8 - b.count) }
+    b.out
+}
+
+priv fn chunk(mut out: std.bytes.Bytes, kind: str, body: [u8]) {
+    out.push_u32_be(body.len().to_u32())
+    let crc = std.hash.crc32_from(std.hash.crc32(kind), body)
+    out.push_str(kind)
+    out.push_bytes(body)
+    out.push_u32_be(crc)
+}
+
+/// The picture as a PNG with a palette, each pixel `scale` wide and high. Empty when it has more
+/// colours than fit.
+pub fn png(p: Picture, scale: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let colors: Vec<u32> = []
+    let known: Map<u32, u8> = Map.new()
+    let wide = p.w * scale
+    let raw: Vec<u8> = Vec.with_capacity((wide + 1) * p.h * scale)
+    for y in 0..p.h {
+        // No filter.
+        let from = raw.len()
+        raw.push(0)
+        for x in 0..p.w {
+            let c = p.px[y * p.w + x]
+            let i = try { known.get(c)? } catch { NotFound { .. } => {
+                if colors.len() == 256 { return out }
+                let next = colors.len().to_u8()
+                colors.push(c)
+                known.insert(c, next)
+                next
+            } }
+            for _ in 0..scale { raw.push(i) }
+        }
+        for _ in 1..scale {
+            for k in from..from + wide + 1 { raw.push(raw[k]) }
+        }
+    }
+    out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(wide.to_u32())
+    head.push_u32_be((p.h * scale).to_u32())
+    head.push_bytes([8, 3, 0, 0, 0])
+    chunk(mut out, "IHDR", head.view_of())
+    let rgb: Vec<u8> = []
+    let alpha: Vec<u8> = []
+    for c in colors {
+        for shift in [16u32, 8, 0] { rgb.push(((c >> shift) & 255).to_u8()) }
+        alpha.push((c >> 24).to_u8())
+    }
+    chunk(mut out, "PLTE", rgb.view_of())
+    chunk(mut out, "tRNS", alpha.view_of())
+    let body = std.bytes.Bytes.new()
+    body.push_bytes([0x78, 0x9c])
+    body.push_bytes(deflate(raw.view_of()).view_of())
+    body.push_u32_be(std.compress.deflate.adler32(raw.view_of()))
+    chunk(mut out, "IDAT", body.view_of())
+    chunk(mut out, "IEND", [])
+    out
+}

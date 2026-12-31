@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""A view for plasmux: your agents as a party, one line each. Press a number to go to one, q to close.
+
+To use it, copy this folder to ~/.config/plasmux/views/ and run `plasmux view party`.
+"""
+
+import json
+import os
+import re
+import select
+import subprocess
+import sys
+import termios
+import tty
+
+PLASMUX = os.environ.get("PLASMUX_BIN", "plasmux")
+LOOKS = {"working": "⚒", "blocked": "❗", "done": "★", "idle": "☾", "failed": "✝"}
+
+
+def plain(text):
+    """Names and messages come from other programs, so nothing in them may steer the terminal."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]", " ", text)
+
+
+def draw(agents):
+    print("\033[H\033[2J  THE PARTY\r\n\r")
+    for i, a in enumerate(agents[:9], 1):
+        mood = f"{LOOKS.get(a['state'], '?')} {a['state']}"
+        print(f"  {i}  {plain(a['title'])[:20]:<20}  {mood:<12}{plain(a['message'] or a['cwd'])}\r")
+    print("\r\n  a number goes there, q closes\r", flush=True)
+
+
+# Every line is a full picture of the session, printed at the start and after each change.
+feed = subprocess.Popen([PLASMUX, "watch"], stdout=subprocess.PIPE)
+before = termios.tcgetattr(sys.stdin)
+tty.setcbreak(sys.stdin)
+agents, rest = [], b""
+try:
+    while True:
+        ready = select.select([feed.stdout, sys.stdin], [], [])[0]
+        if feed.stdout in ready:
+            data = os.read(feed.stdout.fileno(), 65536)
+            if not data:
+                break
+            *lines, rest = (rest + data).split(b"\n")
+            if lines:
+                agents = [p for p in json.loads(lines[-1])["panes"] if p["agent"]]
+                draw(agents)
+        if sys.stdin in ready:
+            key = os.read(sys.stdin.fileno(), 1).decode(errors="replace")
+            if key in ("q", ""):
+                break
+            if key.isdigit() and 0 < int(key) <= len(agents):
+                subprocess.run([PLASMUX, "focus", str(agents[int(key) - 1]["id"])])
+                break
+finally:
+    termios.tcsetattr(sys.stdin, termios.TCSADRAIN, before)
+    feed.kill()

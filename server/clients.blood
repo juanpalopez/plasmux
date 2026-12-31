@@ -9,10 +9,16 @@ pub fn send_frame(mut c: Conn, kind: u8, body: [u8]) {
     put_frame(mut c.tx, kind, body)
 }
 
+/// Whether a client has stopped reading. A large picture on its way does not mean that.
+priv fn is_behind(c: Conn) -> bool {
+    let pictures: u64 = if c.view.is_empty() { 0 } else { c.view[0].gallery.queued }
+    c.tx.len() - c.sent > CLIENT_BACKLOG + pictures
+}
+
 /// Leaves out a client that has stopped reading, so that nothing piles up for it.
 priv fn to_viewers(mut s: Server, kind: u8, bytes: [u8]) {
     for i in 0..s.conns.len() {
-        let behind = s.conns[i].tx.len() - s.conns[i].sent > CLIENT_BACKLOG
+        let behind = is_behind(s.conns[i])
         if !s.conns[i].view.is_empty() && !behind { send_frame(mut s.conns[i], kind, bytes) }
     }
 }
@@ -45,6 +51,7 @@ priv fn flush_conn(mut s: Server, i: u64) needs { System } {
     if left == 0 {
         s.conns[i].tx.clear()
         s.conns[i].sent = 0
+        for k in 0..s.conns[i].view.len() { s.conns[i].view[k].gallery.queued = 0 }
         if s.conns[i].closing { s.conns[i].gone = true }
     } else if s.conns[i].sent > 262_144 {
         let done = s.conns[i].sent
@@ -130,6 +137,7 @@ priv fn drop_gone(mut s: Server) needs { System, Native } {
     }
     if left {
         s.unsaved = true
+        s.news = true
         if !has_viewer(s) {
             let pane = active_pane(s)
             report_focus(mut s, pane, false)

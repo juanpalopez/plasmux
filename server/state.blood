@@ -46,6 +46,14 @@ pub struct Pane {
     pub by_fd: i32
     /// That program has ended, and left a result that nobody has seen yet.
     pub over: bool
+    /// Messages from other agents, until this one can take them.
+    pub mail: Vec<str>
+    /// Something was typed that has not been sent with enter yet. A message must not end up in it.
+    pub draft: bool
+    /// The last key was a backslash, after which enter starts a new line in many agents.
+    pub slash: bool
+    /// The agent here has said what it is doing.
+    pub reports: bool
     /// The git branch at `cwd`, if there is one.
     pub branch: str
     /// Has done something since its directory and branch were last read.
@@ -62,6 +70,10 @@ pub struct Pane {
     pub changed_at: u64
     /// Copy mode, when there is one.
     pub copy: Vec<CopyView>
+    /// The size of a cell that its program was told.
+    pub cell: CellSize
+    /// The pictures in it, as of `snap`.
+    pub pinned: Vec<Pinned>
 }
 
 pub struct Tab {
@@ -86,6 +98,7 @@ pub struct View {
     pub full: bool
     pub shape: terminal.CursorShape
     pub hits: Vec<Hit>
+    pub gallery: Gallery
 }
 
 pub enum Prompt {
@@ -120,6 +133,8 @@ pub enum WaitFor {
     State { pane: u64, wanted: str }
     Text { pane: u64, text: str }
     Exit { pane: u64 }
+    /// Never over: hears of every change, for as long as it listens.
+    Changes
 }
 
 pub struct Conn {
@@ -171,6 +186,8 @@ pub struct Server {
     pub next_tab: u64
     pub cols: u64
     pub rows: u64
+    /// The size of a cell for whoever used the screen last, or `NO_CELL` when it shows no pictures.
+    pub cell: CellSize
     pub sidebar: Option<bool>
     /// The width a person gave it. A small screen may show less.
     pub side_w: u64
@@ -203,6 +220,12 @@ pub struct Server {
     pub click_at: (u64, u64)
     pub press_at: (u64, u64)
     pub note: str
+    /// The pane with the view of the agents, and the one it was opened from, or 0.
+    pub view_pane: u64
+    pub view_from: u64
+    /// Something changed that watchers have not heard, and when they last heard something.
+    pub news: bool
+    pub news_at: u64
     /// When people last heard a sound.
     pub alert_at: u64
     pub theme: Theme
@@ -229,12 +252,12 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
     Server {
         session: session.clone(), socket: socket.clone(), state_file: state_file.clone(), poll,
         panes: [], tabs: [], current: 0, conns: [],
-        next_pane: 1, next_tab: 1, cols: 120, rows: 40,
+        next_pane: 1, next_tab: 1, cols: 120, rows: 40, cell: NO_CELL,
         sidebar: .None, side_w: SIDEBAR_WIDTH,
         places: Placement { panes: [], dividers: [] },
         areas: regions(120, 40, 0),
         chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, sought_at: 0, echoed: false, trim: false,
-        hold: no_link(), hold_call: 0, hold_starts: [], hold_pid: 0, settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "", alert_at: 0,
+        hold: no_link(), hold_call: 0, hold_starts: [], hold_pid: 0, settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "", view_pane: 0, view_from: 0, news: false, news_at: 0, alert_at: 0,
         theme: plasma_theme(), keys: usual_keymap(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, move_to: "", mover: -1, lock: -1, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }

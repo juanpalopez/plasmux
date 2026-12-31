@@ -1,6 +1,8 @@
 /// Following the agent in a pane: its state, and telling the person when that is news.
 namespace plasmux
 
+/// How long an agent has to be at rest before it is given the messages that wait for it.
+priv const REST_NS: u64 = 400_000_000
 /// Agents that finish together make one sound.
 priv const ALERT_NS: u64 = 1_000_000_000
 
@@ -11,6 +13,8 @@ pub fn report_state(mut s: Server, i: u64, state: AgentState, message: str, tell
     touch(mut s, i)
     if state == .Unknown {
         unfollow_agent(mut s, i)
+        drop_mail(mut s, i)
+        s.panes[i].reports = false
         if s.panes[i].agent {
             s.panes[i].agent = is_agent(s.panes[i].program)
             s.chrome_dirty = true
@@ -51,13 +55,22 @@ priv fn unfollow_agent(mut s: Server, i: u64) needs { System } {
     std.sys.Net.close_quiet(std.os.from_raw(fd))
 }
 
+/// Messages are for one agent. The next program in its pane may be a shell, which would run them.
+priv fn drop_mail(mut s: Server, i: u64) {
+    s.panes[i].mail.clear()
+    s.panes[i].draft = false
+    s.chrome_dirty = true
+}
+
 /// The agent in a pane has ended. Its result stays until someone has seen it; nothing else it said
 /// is true any more.
 priv fn agent_ended(mut s: Server, i: u64) needs { System, Native } {
     unfollow_agent(mut s, i)
     touch(mut s, i)
+    drop_mail(mut s, i)
     if s.panes[i].state == .Done || s.panes[i].state == .Failed {
         s.panes[i].over = true
+        check_waits(mut s)
     } else {
         report_state(mut s, i, .Unknown, "", 0)
     }
@@ -68,12 +81,49 @@ pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs {
     if s.panes[i].state == state && s.panes[i].message == text { return }
     if is_news(s.panes[i].state, state) { alert(mut s, i, state != .Done) }
     if s.panes[i].state != state { s.panes[i].state_at = std.perf.now_ns() }
-    if state != .Unknown { s.panes[i].agent = true }
+    if state != .Unknown {
+        s.panes[i].agent = true
+        s.panes[i].reports = true
+    }
     s.panes[i].state = state
     s.panes[i].message = text
     touch(mut s, i)
     s.chrome_dirty = true
     check_waits(mut s)
+}
+
+/// Whether a shell is what a person sees in a pane: at its prompt, or running a script.
+pub fn has_shell_in_front(s: Server, i: u64) -> bool needs { System, Native } { is_shell(name_of(in_front(s.panes[i].fd))) }
+
+/// Whether what is typed into a pane now reaches its agent, as a new message.
+priv fn is_ready(s: Server, i: u64) -> bool needs { System, Native } {
+    let p = s.panes[i]
+    if !takes_letters(p.state) || p.over || p.draft || !p.tx.is_empty() { return false }
+    // One that ends when it is done gets the time to do so.
+    if std.perf.now_ns() < p.state_at + REST_NS { return false }
+    // One that works through a single task and ends does not ask for pastes, and would leave the
+    // message to the shell.
+    if !p.term.modes().bracketed_paste { return false }
+    // Another program is in front when the agent was suspended.
+    in_front(p.fd) == (if p.by != 0 { p.by } else { p.pid }) && !has_shell_in_front(s, i)
+}
+
+/// Hands a pane the messages that wait for it, when it is ready.
+pub fn hand_over(mut s: Server, i: u64) needs { System, Native } {
+    if s.panes[i].mail.is_empty() || !is_ready(s, i) { return }
+    let text = ""
+    for l in s.panes[i].mail {
+        if text.len() > 0 { text.push("\n\n") }
+        text.push(l)
+    }
+    s.panes[i].mail.clear()
+    // A wait that follows must hear about this turn, not the one before it.
+    set_state(mut s, i, .Unknown, "")
+    let paste = s.panes[i].term.encode_paste(text)
+    write_pane(mut s, i, paste.view_of())
+    let enter = s.panes[i].term.encode_key(vt.KeyEvent { key: .Enter }, .Both)
+    write_pane(mut s, i, enter.view_of())
+    s.chrome_dirty = true
 }
 
 /// An agent that is done has been noticed once its pane is in front of someone.
@@ -95,7 +145,7 @@ priv fn alert(mut s: Server, i: u64, urgent: bool) needs { System } {
     let front = s.panes[i].id == active_pane(s)
     let kind: u8 = if urgent { 1 } else { 0 }
     for c in 0..s.conns.len() {
-        if s.conns[c].view.is_empty() || s.conns[c].tx.len() - s.conns[c].sent > CLIENT_BACKLOG { continue }
+        if s.conns[c].view.is_empty() || is_behind(s.conns[c]) { continue }
         if front && s.conns[c].view[0].focus == .Some(true) { continue }
         send_frame(mut s.conns[c], K_ALERT, [kind])
         s.alert_at = now

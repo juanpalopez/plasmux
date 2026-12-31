@@ -26,6 +26,12 @@ pub enum Command {
     Status(Request)
     /// Shows the themes, or changes to the one named.
     Theme(str)
+    /// Prints how the panes are, again after each change.
+    Watch
+    /// Shows the views, or opens the one named.
+    View(str)
+    /// The view that comes with plasmux.
+    World
     /// Shows how agents call a person, or changes it.
     Sound(str)
     /// Shows the keys, or loads the file that changes them.
@@ -172,6 +178,13 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
             if name.len() > 0 && theme_named(name) is .None { return wrong("there is no theme '${name}' (plasmux theme shows them)") }
             if w.word() is .Some(more) { extra(word, more) } else { .Theme(name) }
         }
+        "watch" => if w.word() is .Some(more) { extra(word, more) } else { .Watch },
+        "world" => if w.word() is .Some(more) { extra(word, more) } else { .World },
+        "view" => {
+            let name = w.word() ?? ""
+            if name.len() > 0 && !is_session_name(name) { return wrong("'${name}' cannot name a view: use letters, digits, - and _") }
+            if w.word() is .Some(more) { extra(word, more) } else { .View(name) }
+        }
         "sound" => {
             let how = w.word() ?? ""
             if how.len() > 0 && !is_sound(how) { return wrong("sound is on, bell or off") }
@@ -200,6 +213,7 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
             }
             .Status(r)
         }
+        "tell" => parse_tell(mut w, here),
         "read" | "send" | "kill" | "rename" | "focus" => {
             let id = w.word() ?? ""
             let .Some(pane) = pane_of(id, here) else {
@@ -286,6 +300,28 @@ priv fn parse_search(mut w: Words, here: Inside) -> Command {
         }
     }
     if r.text.len() == 0 { return wrong("search for what? give it some text") }
+    .Send(r)
+}
+
+priv fn parse_tell(mut w: Words, here: Inside) -> Command {
+    let id = w.word() ?? ""
+    let pane = parse_id(id) ?? 0
+    if pane == 0 { return wrong("tell needs the number of another pane first (plasmux list shows them)") }
+    let r = Request { cmd: "tell", pane, near: here.pane }
+    let plain = false
+    while (if plain { w.next() } else { w.word() }) is .Some(a) {
+        if !plain && a == "--" {
+            plain = true
+        } else if !plain && a == "--all" {
+            r.place = "all"
+        } else if !plain && a.starts_with("--") {
+            return extra("tell", a)
+        } else {
+            if r.text.len() > 0 { r.text.push(" ") }
+            r.text.push(a)
+        }
+    }
+    if r.text.trim().len() == 0 { return wrong("tell it what? give it some text") }
     .Send(r)
 }
 

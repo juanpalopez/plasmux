@@ -133,13 +133,13 @@ while key := os.read(0, 1):
 """
 
 
-def role_pids(role):
+def role_pids(role, session="main"):
     """The processes of this test's own binary that play `role`."""
     out = subprocess.run(["ps", "-axo", "pid=,stat=,args="], capture_output=True, text=True).stdout
     found = []
     for line in out.splitlines():
         pid, stat, args = line.split(None, 2)
-        if args.startswith(f"{BINARY} -s main {role}") and not stat.startswith("Z"):
+        if args.startswith(f"{BINARY} -s {session} {role}") and not stat.startswith("Z"):
             found.append(int(pid))
     return found
 
@@ -319,6 +319,63 @@ def main():
     run("status", "blocked", "-m", "need a key", env=inside)
     state = next(p for p in panes() if p["id"] == right)
     check("a pane reports its state", state["state"] == "blocked" and state["message"] == "need a key", state)
+    watch = subprocess.Popen([BINARY, "watch"], env=ENV, stdout=subprocess.PIPE, text=True)
+    first = json.loads(watch.stdout.readline())
+    told = next(p for p in first["panes"] if p["id"] == right)
+    check("a watcher hears how it is", first["open"] and told["agent"] and told["state"] == "blocked", first)
+    run("status", "blocked", "-m", "still need a key", env=inside)
+    told = next(p for p in json.loads(watch.stdout.readline())["panes"] if p["id"] == right)
+    check("and hears of a change", told["message"] == "still need a key" and told["state_ms"] < 60_000, told)
+    watch.kill()
+    watch.communicate()
+    was = active()["id"]
+    tabs = {p["tab"] for p in panes()}
+    t.seen = b""
+    t.send(PREFIX + b"W")
+    check("opens the world", t.until(lambda: "▀".encode() in t.seen and b"enter go" in t.seen), t.seen[-300:])
+    check("in a tab of its own", active()["tab"] not in tabs and active()["title"] == "world", panes())
+    t.read(0.5)
+    t.seen = b""
+    t.read(1.5)
+    check("the world moves, and sends little", 0 < len(t.seen) < 40_000, len(t.seen))
+    t.send(b"q", 1)
+    check("q goes back to where it was opened", active()["id"] == was, panes())
+    t.seen = b""
+    t.read(1.5)
+    check("a closed world is still", t.seen == b"", t.seen[:300])
+    t.send(PREFIX + b"W", 1)
+    t.send(PREFIX + b"W")
+    check("the same key closes it", t.until(lambda: {p["tab"] for p in panes()} == tabs), panes())
+    t.send(PREFIX + b"W", 1)
+    t.send(b"\r")
+    check("goes from a hero to its pane", t.until(lambda: active()["id"] == right), panes())
+    check("and the world closes", t.until(lambda: {p["tab"] for p in panes()} == tabs), panes())
+    # The example that the guide points to.
+    example = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../examples/views/party")
+    shutil.copytree(example, HOME + "/config/plasmux/views/party")
+    t.seen = b""
+    code, out, err = run("view", "party")
+    seen = t.until(lambda: b"THE PARTY" in t.seen and b"still need a key" in t.seen)
+    check("opens a view that someone added", code == 0 and seen, (out, err, t.seen[-300:]))
+    listed = json.loads(run("view", "--json")[1])
+    check("lists the views", [(v["name"], v["current"]) for v in listed] == [("world", False), ("party", True)], listed)
+    check("does not know others", run("view", "nope")[0] == 1)
+    t.until(lambda: "views/party" not in open(HOME + "/state/plasmux/main.json").read(), 2)
+    saved = json.load(open(HOME + "/state/plasmux/main.json"))
+    check("a view is not saved", all("views/party" not in p["cwd"] for p in saved["panes"]) and len(saved["tabs"]) == len(tabs), saved)
+    # One that cannot start changes nothing.
+    os.mkdir(HOME + "/config/plasmux/views/bad")
+    open(HOME + "/config/plasmux/views/bad/run", "w").write("not a program")
+    code, _, err = run("view", "bad")
+    check("says when a view cannot start", code == 1 and "could not start" in err, (code, err))
+    check("and keeps the one there was", any("views/party" in p["cwd"] for p in panes()) and run("view")[1].count("* party") == 1, panes())
+    t.send(PREFIX + b"W")
+    check("the key closes that one too", t.until(lambda: {p["tab"] for p in panes()} == tabs), panes())
+    t.send(PREFIX + b"W", 1)
+    numbers = [p["id"] for p in panes() if p["agent"]]
+    t.send(str(numbers.index(right) + 1).encode())
+    check("a view can go to an agent", t.until(lambda: active()["id"] == right), (numbers, panes()))
+    run("focus", "1")
     t.send(PREFIX + b"a")
     check("jumps to the blocked agent", t.until(lambda: active()["id"] == right), panes())
     run("send", str(right), "printf '\\033]7501;state=working:msg=aGk\\007'", "--enter")
@@ -413,6 +470,12 @@ def main():
     check("status outside a session is quiet", run("status", "working") == (0, "", ""))
 
     run("focus", "1")
+    # Agents take the one as a new line and the other as send.
+    t.send(b"stty raw -echo; echo rea$((1))dy; head -c 2 | od -An -tx1; stty sane\r")
+    t.until(lambda: "rea1dy" in screen(1))
+    t.send(b"\n")
+    t.send(b"\r")
+    check("tells ctrl-j from enter", t.until(lambda: "0a 0d" in " ".join(screen(1).split())), screen(1))
     t.send(b"seq 1 30000; echo en$((1))d\r")
     check("keeps up with output", t.until(lambda: "en1d" in screen(1)), screen(1))
     check("keeps history", "29500" in screen(1, 1000))
@@ -614,6 +677,136 @@ def main():
     check("and the window says so", told, t.seen[-300:])
 
 
+# Stands in for an agent. It takes one message at a time, writes down what it got, and runs what
+# comes after "run:". "ask" makes it wait for a key first.
+AGENT = r"""
+import os, subprocess, sys, time, tty
+say = lambda state: os.write(1, b"\033]7501;state=" + state + b"\007")
+log, slow = open(sys.argv[1], "a", buffering=1), float(sys.argv[2])
+tty.setraw(0)
+os.write(1, b"\033[?2004h")
+say(b"idle")
+got, pasting = b"", False
+while data := os.read(0, 1):
+    got += data
+    if got.endswith(b"\033[200~"): pasting = True
+    if got.endswith(b"\033[201~"): pasting = False
+    if data == b"\x04" and not pasting: break
+    if data != b"\r" or pasting: continue
+    text, got = got.decode().replace("\033[200~", "").replace("\033[201~", "").strip(), b""
+    log.write(repr(text) + "\n")
+    say(b"working")
+    time.sleep(slow)
+    if "ask" in text:
+        say(b"blocked")
+        log.write("key " + repr(os.read(0, 1)) + "\n")
+        say(b"working")
+        time.sleep(0.3)
+    if "run:" in text:
+        subprocess.run(text.split("run:", 1)[1], shell=True, start_new_session=True)
+    say(b"done")
+"""
+
+
+def messages():
+    """Agents that write to each other, in a session of their own."""
+    mail = lambda *args, **more: run("-s", "mail", *args, **more)
+    for name in ("one", "one/below", "two"):
+        os.makedirs(f"{HOME}/{name}")
+    with open(HOME + "/agent.py", "w") as f:
+        f.write(AGENT)
+
+    def agent(name, folder, slow="0.2"):
+        pane = mail("new", "--name", name, "--cwd", f"{HOME}/{folder}", "--", sys.executable, HOME + "/agent.py", f"{HOME}/{name}.log", slow)[1].strip()
+        mail("wait", pane, "--state", "idle,done", "--timeout", "5")
+        return pane
+
+    def got(name):
+        with open(f"{HOME}/{name}.log") as f:
+            return f.read().splitlines()
+
+    def until(test, seconds=8):
+        end = time.time() + seconds
+        while time.time() < end and not test():
+            time.sleep(0.05)
+        return test()
+
+    listed = lambda pane: next(p for p in json.loads(mail("list", "--json")[1]) if p["id"] == int(pane))
+    shell = mail("new", "--name", "shell", "--cwd", HOME + "/one")[1].strip()
+    a, b, far = agent("a", "one"), agent("b", "one/below", "1"), agent("far", "two")
+
+    time.sleep(0.5)
+    code, out, err = mail("tell", shell, "echo hello")
+    check("a shell takes no messages", code == 1 and "no agent" in err, (code, out, err))
+    check("an agent at rest gets one at once", mail("tell", b, "first\nline") [:2] == (0, "delivered\n") and until(lambda: len(got("b")) == 1), got("b"))
+    check("with a word on where it came from", "outside the panes" in got("b")[0] and got("b")[0].endswith("first\\nline'"), got("b"))
+    check("one at work gets it later", mail("tell", b, "second")[1] == "waiting\n" and json.loads(mail("tell", b, "third", "--json")[1]) == {"ok": True, "pane": int(b), "delivered": False})
+    check("and shows that they wait", listed(b)["mail"] == 2 and len(got("b")) == 1, listed(b))
+    # The first rest is not the end: two messages are still to come.
+    check("a wait is for all of it", mail("wait", b, "--timeout", "9")[1] == "done\n" and len(got("b")) == 2 and "second" in got("b")[1] and "third" in got("b")[1], got("b"))
+
+    # `a` asks `b`, which answers. Neither says who it is, and one of them claims to be another.
+    tell = f"PLASMUX_PANE={far} {BINARY} tell"
+    mail("send", a, f"run: {tell} {b} 'run: {tell} {a} pong'", "--enter")
+    check("an answer comes back", until(lambda: got("a")[-1:] and got("a")[-1].endswith("\\npong'")), (got("a"), got("b")))
+    check("signed with the real pane", f"agent in pane {a} (a), not from the person" in got("b")[-1] and f"agent in pane {b} (b)" in got("a")[-1], (got("a"), got("b")))
+    mail("wait", a, "--state", "done", "--timeout", "5")
+    mail("send", a, f"run: {tell} {far} hello 2>{HOME}/refused; {tell} {far} --all really", "--enter")
+    check("another folder needs --all", until(lambda: len(got("far")) == 1) and "really" in got("far")[0] and "another folder" in open(HOME + "/refused").read(), got("far"))
+
+    # What waits for a person is not answered by a message.
+    mail("wait", a, "--state", "done", "--timeout", "5")
+    mail("send", a, "ask", "--enter")
+    mail("wait", a, "--state", "blocked", "--timeout", "5")
+    said = mail("tell", a, "yes")[1]
+    time.sleep(0.5)
+    check("a message does not answer a question", said == "waiting\n" and got("a")[-1] == "'ask'", got("a"))
+    mail("send", a, "n")
+    check("it comes after the person's answer", until(lambda: got("a")[-1].endswith("\\nyes'")) and got("a")[-2] == "key b'n'", got("a"))
+
+    # Nor does one end up in what is being written.
+    mail("wait", a, "--state", "done", "--timeout", "5")
+    mail("send", a, "half a ")
+    mail("send", b, "status", "--enter")
+    said = mail("tell", a, "wait for me")[1]
+    # A crash loses no message, and does not forget the half line either.
+    time.sleep(1)
+    os.kill(role_pids("server", "mail")[0], signal.SIGKILL)
+    until(lambda: mail("list")[0] == 0)
+    check("a message waits for a half-written line, through a crash", said == "waiting\n" and listed(a)["mail"] == 1 and "wait for me" not in got("a")[-1], (listed(a), got("a")))
+    mail("send", a, "line, ask", "--enter")
+    mail("wait", a, "--state", "blocked", "--timeout", "5")
+    mail("send", a, "y")
+    check("and comes after it", until(lambda: "wait for me" in got("a")[-1]) and got("a")[-3] == "'half a line, ask'", got("a"))
+
+    # The agent ends with a message to come. The shell that is left must not run it.
+    inner = mail("new", "--name", "inner", "--cwd", HOME + "/one", "--", "sh")[1].strip()
+    mail("send", inner, f"{sys.executable} {HOME}/agent.py {HOME}/inner.log 1", "--enter")
+    mail("wait", inner, "--state", "idle", "--timeout", "5")
+    mail("tell", inner, "work")
+    mail("wait", inner, "--state", "working", "--timeout", "5")
+    said = mail("tell", inner, f"$(touch {HOME}/ran)")[1]
+    os.kill(int(subprocess.run(["pgrep", "-f", HOME + "/inner.log"], capture_output=True, text=True).stdout.split()[0]), signal.SIGKILL)
+    check("a shell does not get what was meant for an agent", said == "waiting\n" and until(lambda: listed(inner)["mail"] == 0) and not os.path.exists(HOME + "/ran") and "Message" not in mail("read", inner)[1], (listed(inner), mail("read", inner)))
+
+    # One that ends as soon as it is done leaves its message to nobody, and holds up no wait.
+    brief = "printf '\\033[?2004h\\033]7501;state=working\\007'; sleep 1; printf '\\033]7501;state=done\\007'"
+    with open(HOME + "/brief.py", "w") as f:
+        f.write(f"import subprocess\nsubprocess.run({brief!r}, shell=True)\n")
+    inner = mail("new", "--name", "brief", "--cwd", HOME + "/one", "--", "sh")[1].strip()
+    mail("send", inner, f"{sys.executable} {HOME}/brief.py", "--enter")
+    mail("wait", inner, "--state", "working", "--timeout", "5")
+    said = mail("tell", inner, f"$(touch {HOME}/ran)")[1]
+    ended = mail("wait", inner, "--timeout", "5")
+    time.sleep(0.6)
+    check("nor when the agent ends as it is done", said == "waiting\n" and ended[1] == "done\n" and not os.path.exists(HOME + "/ran") and "Message" not in mail("read", inner)[1], (said, ended, mail("read", inner)))
+    # A name alone does not show that a program ever says when it is at rest.
+    os.symlink(shutil.which("sleep"), HOME + "/aider")
+    silent = mail("new", "--cwd", HOME + "/one", "--", HOME + "/aider", "60")[1].strip()
+    check("a silent agent takes no messages", mail("tell", silent, "hello")[0] == 1, mail("list"))
+    mail("stop")
+
+
 # Stands in for a busy disk: putting the layout file in place takes a second.
 SLOW = r"""
 #define _GNU_SOURCE
@@ -627,6 +820,146 @@ int renameat(int from_dir, const char *from, int to_dir, const char *to) {
     return real(from_dir, from, to_dir, to);
 }
 """
+
+
+# Shows a red picture behind its text, and says how large its terminal is in pixels.
+PICTURE = r"""
+import base64, fcntl, struct, sys, termios, time
+data = base64.b64encode(b"\xff\0\0" * 30 * 40).decode()
+def size(): return struct.unpack("HHHH", fcntl.ioctl(0, termios.TIOCGWINSZ, b" " * 8))[2:]
+end = time.time() + 5
+while not size()[0] and time.time() < end: time.sleep(0.05)
+print("\x1b[H\x1b[2J\n\n\x1b_Ga=T,f=24,s=30,v=40,i=9,q=2,C=1,z=-1500000000;%s\x1b\\over" % data, flush=True)
+print("pixels %d %d" % size(), flush=True)
+time.sleep(600)
+"""
+
+
+def pictures():
+    """Programs show pictures in their panes, where the terminal can show them."""
+    open(HOME + "/picture.py", "w").write(PICTURE)
+    placed = re.compile(rb"\x1b\[(\d+);(\d+)H\x1b_Ga=p,[^;\x1b]*w=30,h=40")
+    plain = Terminal(100, 30)
+    plain.read(1)
+    t = Terminal(100, 30)
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 1000, 600))
+    check("the terminal is asked if it shows pictures", t.until(lambda: b"\x1b_Gi=31337," in t.seen))
+    t.send(b"\x1b_Gi=31337;OK\x1b\\")
+    code, pane, _ = run("new", "--right", "--", sys.executable, HOME + "/picture.py")
+    pane = pane.strip()
+    check("a picture reaches the terminal", t.until(lambda: placed.search(t.seen)), t.seen[-400:])
+    row, col = map(int, (placed.search(t.seen) or [0, 0, 0]).groups()) if placed.search(t.seen) else (0, 0)
+    check("at its place in the pane", row == 4 and col > 40, (row, col))
+    check("and its data once", t.seen.count(b"_Ga=t,f=24,s=30,v=40") == 1)
+    check("the program knows its size in pixels", t.until(lambda: re.search(r"pixels [1-9]\d+0 [1-9]\d+0", screen(pane))), screen(pane))
+    t.seen = b""
+    t.size(100, 28)
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 1000, 560))
+    check("a resized terminal is told again where it is", t.until(lambda: placed.search(t.seen), 3), t.seen[-300:])
+    t.read(0.3)
+    t.seen = b""
+    t.send(b"\x02c", 0.6)
+    check("it goes when its tab does", b"_Ga=d,d=i," in t.seen, t.seen[-300:])
+    t.seen = b""
+    t.send(b"\x02p", 0.6)
+    check("and comes back without its data", placed.search(t.seen) and b"_Ga=t" not in t.seen, t.seen[-300:])
+    pixels = ("import fcntl, struct, termios, time\nwhile True:\n    print('pixels %d.' % struct.unpack('HHHH', "
+              "fcntl.ioctl(0, termios.TIOCGWINSZ, b' ' * 8))[2], flush=True)\n    time.sleep(0.1)")
+    asker = run("new", "--tab", "--", sys.executable, "-c", pixels)[1].strip()
+    run("focus", asker)
+    last = lambda: (re.findall(r"pixels (\d+)\.", screen(asker)) or ["none"])[-1]
+    with_pictures = t.until(lambda: last() not in ("0", "none"))
+    other = Terminal(100, 28)
+    check("programs hear when the terminal in use shows none", with_pictures and other.until(lambda: last() == "0"), last())
+    other.send(b"\x02d", 0.3)
+    os.close(other.fd)
+    run("kill", asker)
+    run("focus", pane)
+    t.send(b" ", 0.3)
+    plain.read(0.3)
+    check("a terminal without pictures gets none", b"over" in plain.seen and b"_Ga=" not in plain.seen)
+    t.seen = b""
+    run("kill", pane)
+    check("the terminal forgets it with its pane", t.until(lambda: b"_Ga=d,d=I," in t.seen), t.seen[-300:])
+    run("view", "world")
+    check("the town is sharp in a pane", t.until(lambda: b"_Ga=t,f=100" in t.seen))
+    t.seen = b""
+    t.send(b"\x02d", 0.5)
+    check("nothing stays behind", b"_Ga=d,d=A" in t.seen, t.seen[-300:])
+    run("stop", "--yes")
+    os.close(plain.fd)
+
+
+def views():
+    """What can go wrong around a view, in a session of its own."""
+    program = shutil.copy(BINARY, HOME + "/replaced")
+    lone = lambda *args: subprocess.run([program, "-s", "lone", *args], capture_output=True, text=True, env=ENV, timeout=30)
+    there = lambda: json.loads(lone("list", "--json").stdout or "[]")
+    first = lone("new", "--", "sleep", "600").stdout.strip()
+    # As an installation does it: another file under the same name.
+    shutil.copy(BINARY, program + ".new")
+    os.replace(program + ".new", program)
+    code = lone("view", "world").returncode
+    check("a view opens after the program was replaced", code == 0 and [p["title"] for p in there()].count("world") == 1, there())
+
+    pid, small = pty.fork()
+    if pid == 0:
+        time.sleep(0.1)
+        os.execve(program, [program, "-s", "lone", "world"], ENV)
+    fcntl.ioctl(small, termios.TIOCSWINSZ, struct.pack("HHHH", 4, 80, 0, 0))
+    seen = b""
+    end = time.time() + 3
+    while time.time() < end and b"no room" not in seen:
+        if select.select([small], [], [], 0.1)[0]:
+            try:
+                seen += os.read(small, 65536)
+            except OSError:
+                break
+    check("a small terminal has no room for the world", b"no room" in seen, seen[-300:])
+    os.write(small, b"q")
+    os.waitpid(pid, 0)
+    os.close(small)
+
+    # A watcher that reads nothing for a while still hears the newest in the end.
+    command = int(re.search(r"K_COMMAND: u8 = (\d+)", open(os.path.dirname(os.path.abspath(__file__)) + "/../wire/frames.blood").read())[1])
+    body = json.dumps({"version": 1, "cmd": "watch"}).encode()
+    with socket.socket(socket.AF_UNIX) as slow:
+        slow.connect(HOME + "/run/lone.sock")
+        slow.sendall(struct.pack("<IB", len(body) + 1, command) + body)
+        deep = HOME + "/" + "/".join(["d" * 200] * 4)
+        os.makedirs(deep)
+        for _ in range(40):
+            lone("new", "--cwd", deep, "--", "sleep", "600")
+        for n in range(12):
+            lone("rename", first, f"name{n}")
+            time.sleep(0.1)
+        lone("rename", first, "the last one")
+        time.sleep(0.3)
+        got = b""
+        slow.settimeout(1.5)
+        try:
+            while part := slow.recv(65536):
+                got += part
+        except TimeoutError:
+            pass
+    check("a slow watcher hears the newest", b"the last one" in got, (len(got), got[-200:]))
+
+    for p in there():
+        if p["title"] != "world":
+            lone("kill", str(p["id"]))
+    check("only the view is left", until(lambda: [p["title"] for p in there()] == ["world"]), there())
+    code = lone("view", "bad").returncode
+    check("a view that cannot start does not end the session", code == 1 and [p["title"] for p in there()] == ["world"], there())
+    lone("stop", "--yes")
+
+
+def until(test, seconds=5):
+    end = time.time() + seconds
+    while time.time() < end:
+        if test():
+            return True
+        time.sleep(0.05)
+    return bool(test())
 
 
 def slow_disk():
@@ -667,13 +1000,38 @@ def slow_disk():
         slow("stop")
 
 
+def late_servers():
+    """A server that starts only after its session was stopped has nothing to do, and has to end."""
+    start = time.time()
+    late = {name: subprocess.Popen([BINARY, "-s", name, "server"], env=ENV, stderr=subprocess.DEVNULL) for name in ("unmet", "met")}
+    took = {}
+    try:
+        while run("-s", "met", "list")[0] != 0 and time.time() < start + 5:
+            time.sleep(0.02)
+        while len(took) < 2 and time.time() < start + 20:
+            took.update({name: time.time() - start for name, p in late.items() if name not in took and p.poll() is not None})
+            time.sleep(0.05)
+        check("a server that no client finds ends soon", took.get("unmet", 99) < 8, took)
+        check("one that a client only asked something ends too", took.get("met", 0) > 8, took)
+    finally:
+        for p in late.values():
+            p.kill()
+            p.wait()
+
+
 try:
     main()
+    messages()
+    pictures()
+
+
+    views()
     slow_disk()
+    late_servers()
 finally:
     run("stop")
     # After a failure something may be left, and the two would go on replacing each other.
-    left = role_pids("holder") + role_pids("server")
+    left = [pid for session in ("main", "mail") for role in ("holder", "server") for pid in role_pids(role, session)]
     for sig in (signal.SIGSTOP, signal.SIGKILL):
         for pid in left:
             os.kill(pid, sig)

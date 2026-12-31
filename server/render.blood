@@ -99,7 +99,10 @@ pub fn build_chrome(s: Server, c: u64) -> Chrome {
         let p = s.panes[i]
         if p.state == .Blocked { blocked += 1 }
         if p.state == .Unknown && !p.agent { continue }
-        let detail = if p.message.len() > 0 { p.message.clone() } else { whereabouts(s, t, i) }
+        let waiting = p.mail.len()
+        let detail = if waiting > 0 && p.state != .Blocked && p.state != .Failed {
+            if waiting == 1 { "1 message waits" } else { "${waiting} messages wait" }
+        } else if p.message.len() > 0 { p.message.clone() } else { whereabouts(s, t, i) }
         rows.push(SideRow { pane: p.id, name: pane_label(p), detail, state: p.state, active: p.id == front })
     }
     for t in 0..s.tabs.len() {
@@ -139,11 +142,18 @@ priv fn cursor_shape(shape: vt.CursorShape, blink: bool) -> terminal.CursorShape
     }
 }
 
+/// Whether something is open on top of the panes.
+priv fn is_covered(c: Conn) -> bool { c.help || has_list(c) }
+
 /// Draws one client's frame and queues the bytes that change its terminal into it.
 priv fn draw_client(mut s: Server, c: u64) needs { System } {
     // The list changes size with what it shows, so what it no longer covers is drawn again.
     let all = s.conns[c].view[0].full || (s.chrome_dirty && has_list(s.conns[c]))
     if all { terminal.clear(mut s.conns[c].view[0].grid) }
+    let pictures = hang(mut s, c)
+    let holes = holes(pictures, s.cell)
+    // The ground comes back where a picture was, and goes where there is one now.
+    let reground = holes != s.conns[c].view[0].gallery.holes
     let links = s.conns[c].view[0].look.links
     let front = active_pane(s)
     let shape: terminal.CursorShape = .Default
@@ -152,9 +162,10 @@ priv fn draw_client(mut s: Server, c: u64) needs { System } {
         let q = s.places.panes[k]
         let .Some(i) = pane_index(s, q.pane) else { continue }
         let copying = !s.panes[i].copy.is_empty()
-        if all || s.panes[i].full || s.panes[i].dirty {
+        let whole = all || s.panes[i].full || reground
+        if whole || s.panes[i].dirty {
             let sel: Option<vt.Selection> = if copying { s.panes[i].copy[0].selection() } else { .None }
-            let _ = draw_pane(mut s.conns[c].view[0].grid, q.rect, s.panes[i].snap, all || s.panes[i].full, sel, links, s.theme)
+            let _ = draw_pane(mut s.conns[c].view[0].grid, q.rect, s.panes[i].snap, whole, sel, links, s.theme, holes)
         }
         if q.pane != front || s.conns[c].help || has_list(s.conns[c]) { continue }
         if copying {
@@ -197,13 +208,17 @@ priv fn draw_client(mut s: Server, c: u64) needs { System } {
         s.conns[c].view[0].hits = hits
     }
     s.scratch.clear()
+    let scrolls = s.conns[c].view[0].enc.stats.scrolls
     let n = terminal.diff(mut s.conns[c].view[0].grid, mut s.conns[c].view[0].enc, mut s.scratch)
+    s.conns[c].view[0].gallery.holes = holes
+    // A terminal scrolls its pictures along with the text.
+    if s.conns[c].view[0].enc.stats.scrolls != scrolls { s.conns[c].view[0].gallery.again = true }
+    n += show_pictures(mut s, c, pictures)
     if shape != s.conns[c].view[0].shape {
         terminal.write_cursor_shape(mut s.scratch, shape)
         s.conns[c].view[0].shape = shape
         n += 1
     }
-    s.conns[c].view[0].full = false
     if n > 0 {
         let v = s.scratch.view_of()
         put_frame(mut s.conns[c].tx, K_OUTPUT, v)
@@ -229,6 +244,7 @@ priv fn render(mut s: Server, now: u64) -> u64 needs { System } {
         s.panes[i].sync_since = 0
         let snap = std.mem.replace(mut s.panes[i].snap, vt.Snapshot.empty())
         s.panes[i].term.snapshot_into(mut snap)
+        s.panes[i].pinned = pinned(s.panes[i].term, snap)
         s.panes[i].snap = snap
         s.panes[i].term.clear_dirty()
     }

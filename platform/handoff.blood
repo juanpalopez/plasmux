@@ -192,9 +192,9 @@ pub fn still_there(fd: i32, pid: u32) -> bool needs { Handoff } {
 }
 
 /// Tells the terminal behind `fd`, and so the programs in it, a new size.
-pub fn set_size(fd: i32, rows: u64, cols: u64) needs { Handoff } {
+pub fn set_size(fd: i32, size: pty.WinSize) needs { Handoff } {
     let request = if std.os.target() is .MacOs { SET_SIZE_MACOS } else { SET_SIZE_LINUX }
-    let _ = Handoff.ioctl(fd, request, Size { rows: rows.to_u16(), cols: cols.to_u16(), wide: 0, high: 0 })
+    let _ = Handoff.ioctl(fd, request, Size { rows: size.rows, cols: size.cols, wide: size.xpixel, high: size.ypixel })
 }
 
 /// Whether process `pid`, which led a session, has ended, or waits only for its parent to notice.

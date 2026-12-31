@@ -43,7 +43,7 @@ It puts `plasmux` in `~/.local/bin`, after checking the download's SHA-256. Befo
 
 ## Build from source
 
-You need Blood 0.0.26 and Clang 16 or newer, on Linux (x86-64 or arm64) or macOS 15+ with Apple silicon. See [Blood's install instructions](https://github.com/anomalyco/blood#get-started).
+You need Blood 0.0.28 and Clang 16 or newer, on Linux (x86-64 or arm64) or macOS 15+ with Apple silicon. See [Blood's install instructions](https://github.com/anomalyco/blood#get-started).
 
 ```sh
 blood pkg fetch
@@ -66,6 +66,7 @@ Run `plasmux` to open your session and again to come back to it. `plasmux -s wor
 | `z`, `x`, `&` | zoom, close the pane, close the tab |
 | `w` | find a pane or an agent in a list, blocked ones first |
 | `f` | search the text of every pane |
+| `W` | see your agents at work in a small RPG town, or in [a view that you made](docs/GUIDE.md#views-of-your-own) |
 | `a` | go to the agent that has waited for you the longest |
 | `[` or page up, `]` | copy mode, paste |
 | `b`, `T`, `,` | sidebar on or off, next theme, rename the tab |
@@ -82,6 +83,7 @@ pane=$(plasmux new --right --name tests -- npm test)
 plasmux read "$pane" --lines 100
 plasmux wait "$pane" --exit --timeout 600
 plasmux list --json
+plasmux tell 3 "the tests pass again"   # a message for the agent in pane 3
 ```
 
 `plasmux --help` lists every command, and [the guide](docs/GUIDE.md#commands) explains them.

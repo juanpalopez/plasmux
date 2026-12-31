@@ -18,6 +18,7 @@ pub fn answer_json(r: Request, reply: Reply) -> str {
     o.push("ok", .Bool { value: true })
     if reply.pane != 0 { o.push("pane", number(reply.pane)) }
     if r.cmd == "read" { o.push("text", .Str { value: reply.text.trim_end().clone() }) }
+    if r.cmd == "tell" { o.push("delivered", .Bool { value: reply.text == "delivered" }) }
     if r.cmd == "wait" && r.place == "state" { o.push("state", .Str { value: reply.text.clone() }) }
     if r.cmd == "wait" && r.place == "exit" { o.push("code", number(reply.code)) }
     "${std.json.encode((move o).finish())}\n"

@@ -27,6 +27,16 @@ pub fn act(mut s: Server, c: u64, a: Action) needs { System, Native } {
     let n = s.tabs.len()
     match a {
         .Detach => say_bye(mut s.conns[c], "detached"),
+        .View => {
+            // Seen by whoever pressed this, it goes. Elsewhere, it comes to the front.
+            let there = pane_index(s, s.view_pane)
+            if there is .Some(v) {
+                let id = s.view_pane
+                if id == pane { close_pane(mut s, v) } else { focus_pane(mut s, id) }
+            } else {
+                let _ = open_view(mut s)
+            }
+        }
         .NewTab => {
             let cwd = near(s, pane)
             let _ = try { new_tab(mut s, [], cwd)? } catch { std.sys.IoError { .. } => failed(mut s) }

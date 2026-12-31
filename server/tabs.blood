@@ -1,6 +1,18 @@
 /// Tabs, splits, focus and the size each pane gets.
 namespace plasmux
 
+/// Gives a pane and its program the size it has on the screen.
+priv fn size_pane(mut s: Server, i: u64, r: Rect) needs { System, Native } {
+    s.panes[i].rows = r.h
+    s.panes[i].cols = r.w
+    s.panes[i].cell = s.cell
+    size_term(mut s.panes[i].term, r.h, r.w, s.cell)
+    s.panes[i].pty.resize(r.h, r.w, s.cell)
+}
+
+/// Whether a pane has the size it should have at `r`.
+priv fn is_sized(s: Server, i: u64, r: Rect) -> bool { s.panes[i].rows == r.h && s.panes[i].cols == r.w && s.panes[i].cell == s.cell }
+
 /// The pane that takes over from `pane`: the one before it, or the one after when it is first.
 priv fn after(l: Layout, pane: u64) -> Option<u64> {
     let all = l.panes()
@@ -45,18 +57,16 @@ pub fn arrange(mut s: Server) needs { System, Native } {
         if q.rect.is_empty() { continue }
         let .Some(i) = pane_index(s, q.pane) else { continue }
         s.panes[i].full = true
-        if s.panes[i].rows == q.rect.h && s.panes[i].cols == q.rect.w { continue }
+        if is_sized(s, i, q.rect) { continue }
         // It has the wrong size on purpose, for a moment longer.
         if s.settle_at != 0 && s.panes[i].pty.is_returned() { continue }
-        s.panes[i].rows = q.rect.h
-        s.panes[i].cols = q.rect.w
-        s.panes[i].term.resize(q.rect.h, q.rect.w)
+        let wraps = s.panes[i].rows != q.rect.h || s.panes[i].cols != q.rect.w
+        size_pane(mut s, i, q.rect)
         // Lines wrap anew, so places in the old text mean nothing now.
-        if !s.panes[i].copy.is_empty() {
+        if wraps && !s.panes[i].copy.is_empty() {
             s.panes[i].copy.clear()
             s.panes[i].term.scroll(.Bottom)
         }
-        s.panes[i].pty.resize(q.rect.h, q.rect.w)
         touch(mut s, i)
         take_events(mut s, i)
     }
@@ -66,7 +76,10 @@ pub fn arrange(mut s: Server) needs { System, Native } {
         for q in s.places.panes {
             if q.pane == s.panes[i].id { shown = true }
         }
-        if !shown { s.panes[i].snap = vt.Snapshot.empty() }
+        if !shown {
+            s.panes[i].snap = vt.Snapshot.empty()
+            s.panes[i].pinned.clear()
+        }
     }
     redraw_all(mut s)
 }
@@ -88,6 +101,36 @@ pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
     s.current = s.tabs.len() - 1
     arrange(mut s)
     id
+}
+
+/// Opens the view of the agents in a tab of its own. The one that is open makes way for it. Returns
+/// false when it could not be started, and then nothing changes.
+pub fn open_view(mut s: Server) -> bool needs { System, Native } {
+    let from = if s.view_pane != 0 && active_pane(s) == s.view_pane { s.view_from } else { active_pane(s) }
+    let old = s.view_pane
+    let name = read_view()
+    let me = own_path() ?? "plasmux"
+    let args: Vec<str> = [me, "world"]
+    let cwd = near(s, from)
+    if name != OWN_VIEW {
+        args = [view_program(name)]
+        cwd = view_dir(name)
+    }
+    let id = new_tab(mut s, args, cwd) ?? 0
+    if id == 0 {
+        s.note = "could not start the view '${name}'"
+        s.chrome_dirty = true
+        return false
+    }
+    s.view_pane = id
+    s.view_from = from
+    if pane_index(s, id) is .Some(i) {
+        s.panes[i].name = name
+        touch(mut s, i)
+    }
+    // Last, because a session ends with its last pane.
+    if pane_index(s, old) is .Some(i) { close_pane(mut s, i) }
+    true
 }
 
 pub fn split_pane(mut s: Server, pane: u64, axis: Axis, args: Vec<str>, cwd: str, focus: bool) -> u64

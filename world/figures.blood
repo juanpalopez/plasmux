@@ -1,0 +1,237 @@
+/// How the heroes and what happens to them look. No I/O.
+namespace plasmux
+
+@derive(Copy, Eq, Show)
+pub enum Head { Wizard, Knight, Ranger, Dwarf, Mage }
+
+@derive(Copy, Eq, Show)
+pub enum Pose { Front, FrontA, FrontB, Back, BackA, BackB, Side, SideA, SideB, Reach, Lift, Cheer, Sit }
+
+@derive(Copy, Eq, Show)
+pub enum Effect { Fire1, Fire2, Fire3, Call, Hurt, Ask, Zz, HammerUp, HammerDown, Spark1, Spark2, Star1, Star2, Shadow, Ring }
+
+/// One picture that can stand in the town.
+@derive(Copy, Eq, Show)
+pub enum Art {
+    Hero { head: Head, hat: u8, coat: u8, pose: Pose, left: bool, ghost: bool }
+    Effect { what: Effect, left: bool }
+}
+
+/// A picture and where its corner is. `near` says what covers what.
+@derive(Copy, Eq, Show)
+pub struct Piece {
+    pub art: Art
+    /// The same for one thing for as long as it is there.
+    pub who: u32
+    pub x: i64
+    pub y: i64
+    pub near: u64
+}
+
+/// The kind of hero a program is.
+priv fn head_of(program: str) -> Head {
+    match program {
+        "claude" => .Wizard,
+        "codex" => .Knight,
+        "opencode" => .Ranger,
+        "gemini" => .Mage,
+        _ => {
+            let n: u64 = 0
+            for i in 0..program.len() { n = (n * 7 + program.byte(i).to_u64()) % 65521 }
+            [Head.Dwarf, .Ranger, .Mage, .Knight][n % 4]
+        }
+    }
+}
+
+/// Two agents of one kind wear different colours.
+priv fn dyes_of(pane: u64) -> (u8, u8) {
+    let pairs: [(u8, u8); 10] = [(4, 1), (0, 1), (3, 5), (2, 0), (1, 0), (0, 4), (5, 3), (1, 2), (4, 3), (2, 1)]
+    pairs[pane % 10]
+}
+
+priv fn body_of(p: Pose) -> [str; 10] {
+    match p {
+        .Front => BODY_FRONT,
+        .FrontA => BODY_FRONT_A,
+        .FrontB => BODY_FRONT_B,
+        .Back => BODY_BACK,
+        .BackA => BODY_BACK_A,
+        .BackB => BODY_BACK_B,
+        .Side => BODY_SIDE,
+        .SideA => BODY_SIDE_A,
+        .SideB => BODY_SIDE_B,
+        .Reach => BODY_REACH,
+        .Lift => BODY_LIFT,
+        .Cheer => BODY_CHEER,
+        .Sit => BODY_SIT,
+    }
+}
+
+priv fn head_art(h: Head, side: bool) -> [str; 12] {
+    match h {
+        .Wizard => if side { WIZARD_SIDE } else { WIZARD_FRONT },
+        .Knight => if side { KNIGHT_SIDE } else { KNIGHT_FRONT },
+        .Ranger => if side { RANGER_SIDE } else { RANGER_FRONT },
+        .Dwarf => if side { DWARF_SIDE } else { DWARF_FRONT },
+        .Mage => if side { MAGE_SIDE } else { MAGE_FRONT },
+    }
+}
+
+/// What the letters of a hero stand for, with `d` as the dye of what is dyed. From behind, hair or
+/// a hood takes the place of the face.
+priv fn inks_of(d: [u32; 6], h: Head, behind: bool) -> Vec<(u8, u32)> {
+    let out: Vec<(u8, u32)> = [('l', d[4]), ('h', d[3]), ('d', d[2]), ('c', d[3]), ('r', d[4]), ('R', d[2])]
+    let hair: Vec<(u8, u32)> = if !behind { [] } else {
+        match h {
+            .Wizard => [('s', 0xf4f1e8), ('S', 0xc3c3cf), ('k', 0xf4f1e8)],
+            .Knight => [('k', 0xb7bfc4), ('e', 0xb7bfc4)],
+            .Ranger => [('s', d[3]), ('S', d[3]), ('k', d[3])],
+            .Dwarf | .Mage => [('s', d[3]), ('S', d[2]), ('k', d[3])],
+        }
+    }
+    for (letter, color) in HERO_INKS {
+        let other = false
+        for (l, _) in hair {
+            if l == letter { other = true }
+        }
+        if !other { out.push((letter, color)) }
+    }
+    for pair in hair { out.push(pair) }
+    out
+}
+
+/// Draws a picture.
+pub fn paint_art(a: Art) -> Picture {
+    match a {
+        .Hero { head, hat, coat, pose, left, ghost } => {
+            let p = blank(16, 24)
+            let side = pose is .Side | .SideA | .SideB | .Reach | .Lift
+            let behind = pose is .Back | .BackA | .BackB
+            p.write(1, 13, body_of(pose), inks_of(DYES[coat.to_u64()], head, false).view_of())
+            p.write(1, if pose == .Sit { 3 } else { 1 }, head_art(head, side), inks_of(DYES[hat.to_u64()], head, behind).view_of())
+            let q = p.outlined()
+            if ghost { q = q.faded() }
+            if left { q.flipped() } else { q }
+        }
+        .Effect { what, left } => {
+            let p = match what {
+                .Fire1 => drawing(FIRE1, EFFECT_INKS, true),
+                .Fire2 => drawing(FIRE2, EFFECT_INKS, true),
+                .Fire3 => drawing(FIRE3, EFFECT_INKS, true),
+                .Call => drawing(CALL, EFFECT_INKS, true),
+                .Hurt => drawing(HURT, EFFECT_INKS, true),
+                .Ask => drawing(ASK, EFFECT_INKS, true),
+                .Zz => drawing(ZZ, EFFECT_INKS, true),
+                .HammerUp => drawing(HAMMER_UP, EFFECT_INKS, true),
+                .HammerDown => drawing(HAMMER_DOWN, EFFECT_INKS, true),
+                .Spark1 => drawing(SPARK1, EFFECT_INKS, false),
+                .Spark2 => drawing(SPARK2, EFFECT_INKS, false),
+                .Star1 => drawing(STAR1, EFFECT_INKS, false),
+                .Star2 => drawing(STAR2, EFFECT_INKS, false),
+                .Shadow => oval(15, 5, 0x50100820, false),
+                .Ring => oval(23, 9, 0xfff4c54a, true),
+            }
+            if left { p.flipped() } else { p }
+        }
+    }
+}
+
+/// An oval that fills its picture, or only its edge.
+priv fn oval(w: u64, h: u64, c: u32, edge: bool) -> Picture {
+    let p = blank(w, h)
+    let rx = (w / 2).to_i64()
+    let ry = (h / 2).to_i64()
+    for y in 0 - ry..ry + 1 {
+        for x in 0 - rx..rx + 1 {
+            if !in_oval(x, y, rx, ry) { continue }
+            let deep = in_oval(x - 1, y, rx, ry) && in_oval(x + 1, y, rx, ry) && in_oval(x, y - 1, rx, ry) && in_oval(x, y + 1, rx, ry)
+            if edge && deep { continue }
+            p.dot(x + rx, y + ry, c)
+        }
+    }
+    p
+}
+
+priv fn in_oval(x: i64, y: i64, rx: i64, ry: i64) -> bool {
+    let (w, h) = (2 * rx + 1, 2 * ry + 1)
+    4 * (x * x * h * h + y * y * w * w) <= w * w * h * h
+}
+
+/// How a hero stands or walks now.
+priv fn pose_of(h: Hero, beat: u64) -> (Pose, bool) {
+    if !h.path.is_empty() {
+        let k = h.steps / 2 % 4
+        return match h.facing {
+            .Down => ([Pose.FrontA, .Front, .FrontB, .Front][k], false),
+            .Up => ([Pose.BackA, .Back, .BackB, .Back][k], false),
+            .Left => ([Pose.SideA, .Side, .SideB, .Side][k], true),
+            .Right => ([Pose.SideA, .Side, .SideB, .Side][k], false),
+        }
+    }
+    let odd = (beat + h.pane) % 2 == 1
+    match h.state {
+        // Every second five at the forge stand on the other side of the anvil.
+        .Working => (if odd { .Reach } else { .Lift }, h.slot % 10 >= 5),
+        .Done => (if odd { .Cheer } else { .Front }, false),
+        .Idle | .Failed => (.Sit, false),
+        .Blocked | .Unknown => (.Front, false),
+    }
+}
+
+/// Everything in the town that is not always there.
+pub fn World.pieces(w: World) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    let fire: Effect = [Effect.Fire1, .Fire2, .Fire3][w.beat % 3]
+    put_effect(mut out, 1, fire, false, 111, 220, 0)
+    for h in w.heroes {
+        let who = ((h.pane % 100_000) * 8 + 8).to_u32()
+        let (hat, coat) = dyes_of(h.pane)
+        let (pose, left) = pose_of(h, w.beat)
+        let (x, y) = (h.at.x, h.at.y)
+        let odd = (w.beat + h.pane) % 2 == 1
+        let ghost = h.state == .Unknown && h.path.is_empty()
+        let up: i64 = if h.path.is_empty() && odd && (ghost || h.state == .Blocked) { 1 } else { 0 }
+        out.push(Piece { art: .Effect { what: .Shadow, left: false }, who, x: x - 7, y: y - 3, near: 0 })
+        if h.pane == w.chosen { out.push(Piece { art: .Effect { what: .Ring, left: false }, who: who + 1, x: x - 11, y: y - 5, near: 1 }) }
+        out.push(Piece {
+            art: .Hero { head: head_of(h.program), hat, coat, pose, left, ghost }, who: who + 2, x: x - 8, y: y - 23 - up, near: near_at(y),
+        })
+        if !h.path.is_empty() { continue }
+        let side: i64 = if left { -1 } else { 1 }
+        match h.state {
+            .Working => if odd {
+                put_effect(mut out, who + 3, .HammerDown, left, x + 11 * side, y - 7, 1)
+                put_effect(mut out, who + 4, if w.beat % 4 < 2 { .Spark1 } else { .Spark2 }, false, x + 15 * side, y - 11, 2)
+            } else {
+                put_effect(mut out, who + 3, .HammerUp, left, x + 9 * side, y - 15, 1)
+            },
+            .Blocked => put_effect(mut out, who + 3, .Call, false, x, y - 25 - up, 400),
+            .Failed => put_effect(mut out, who + 3, .Hurt, false, x + 1, y - 24, 400),
+            .Unknown => put_effect(mut out, who + 3, .Ask, false, x, y - 26 - up, 400),
+            .Idle => if (w.beat / 2 + h.pane) % 3 != 0 { put_effect(mut out, who + 3, .Zz, false, x + 13, y - 20 - (w.beat % 2).to_i64(), 400) },
+            .Done => {
+                put_effect(mut out, who + 3, if odd { .Star1 } else { .Star2 }, false, x - 12, y - 18, 400)
+                put_effect(mut out, who + 4, if odd { .Star2 } else { .Star1 }, false, x + 13, y - 14, 400)
+            }
+        }
+    }
+    out.sort_by_key { p => p.near }
+    out
+}
+
+priv fn near_at(y: i64) -> u64 { (std.num.max<i64>(y, 0) * 8 + 8).to_u64() }
+
+/// Adds an effect that stands on `x`, `y`.
+priv fn put_effect(mut out: Vec<Piece>, who: u32, what: Effect, left: bool, x: i64, y: i64, above: u64) {
+    let (w, h): (i64, i64) = match what {
+        .Fire1 | .Fire2 | .Fire3 => (16, 14),
+        .Call => (14, 15),
+        .Hurt | .Ask => (if what == .Ask { 11 } else { 12 }, 10),
+        .Zz => (9, 7),
+        .HammerUp => (7, 8),
+        .HammerDown => (9, 7),
+        .Spark1 | .Spark2 => (7, 4),
+        _ => (7, 5),
+    }
+    out.push(Piece { art: .Effect { what, left }, who, x: x - w / 2, y: y - h + 1, near: near_at(y) + above })
+}

@@ -51,7 +51,8 @@ The code is in one folder per part of the program. Blood puts every file of a pa
 - `client/` attaches a terminal. `remote/` does the same over `ssh`.
 - `server/` is the background server: `state.blood` has its types, `loop.blood` the event loop, and `input.blood`, `mouse.blood`, `actions.blood` and `commands.blood` what clients ask of it.
 - `holder/` is the holder and the server's side of it. `wire/` is the socket protocol.
-- `draw/` has the layout, the themes and all drawing. `input/` has the keys and the key map. `panes/` has copy mode and search. `agents/` has agent states and hooks. None of these do I/O.
+- `draw/` has the layout, the themes and all drawing. `input/` has the keys and the key map. `panes/` has copy mode and search. `pictures/` makes pictures, sends them to terminals and places those of panes. `agents/` has agent states, hooks and the messages that agents send each other. None of these do I/O.
+- `world/` is the built-in view of the agents, `plasmux world`; only its `play.blood` does I/O. `cli/watch.blood` feeds and opens views.
 - `platform/` is what plasmux asks of the operating system.
 
 Name a file after what is in it, and split one that holds two subjects. Do not add folders such as `util` or `common`, a `src` folder, or a file with its folder's name: this is Blood's own [style](https://github.com/anomalyco/blood/blob/main/docs/style.md).
@@ -63,6 +64,7 @@ Name a file after what is in it, and split one that holds two subjects. Do not a
 - Hidden panes are parsed but never drawn. Send clients only the rows that changed.
 - Treat everything from a shell, a socket or a saved file as untrusted. Bad input must never stop the server, because a crash loses history and exit codes. The holder must never stop at all: keep it small, and never parse there what a pane printed.
 - Remote access runs over the user's own `ssh`: `remote/ssh.blood` starts it here, `remote/relay.blood` relays bytes there, and `remote/rules.blood` decides what the far side may do. It may only draw, ring, report its state and offer clipboard text. Never act on anything else it sends. Do not use Blood's TLS or cryptography for it; they are unaudited.
+- A view of the agents is a program in a pane that uses only `plasmux watch` and the other commands. The built-in one, `plasmux world`, gets no other way in: what it needs, everyone's view gets. Its pictures are ours, made by `tools/world/make.py`, which writes `world/art.blood`.
 - Agent states come from explicit signals first. When unsure, show `unknown`; do not guess.
 
 ## Blood

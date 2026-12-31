@@ -66,6 +66,8 @@ pub fn run_screen(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, cwd: st
     let wake = terminal.WakeChannel.open()
     let words = screen_loop(fd, mut h, mut heard, wake, cwd, mut far)
     wake.close()
+    // Takes away the pictures that it shows, and frees them.
+    if far.is_empty() && heard.caps.kitty_graphics { let _ = h.write("\x1b_Ga=d,d=A,q=2\x1b\\") }
     words
 }
 
@@ -77,6 +79,9 @@ priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, wake:
     let out = std.bytes.Bytes.new()
     let tamed = std.bytes.Bytes.new()
     let raw = fd.borrow().raw_fd()
+    // Whether the server passes on pictures, and what it was told of them.
+    let able = false
+    let cell = NO_CELL
     let ws = h.size()
     put_frame(mut out, K_ATTACH, attach_body(Attach {
         version: PROTOCOL, cols: ws.ws_col, rows: ws.ws_row, look, cwd: cwd.clone(),
@@ -127,6 +132,11 @@ priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, wake:
                     far_state(mut h, far[0], st.0, st.1)
                 }
                 if f.kind == K_ALERT && (far.is_empty() || may_sound(mut far[0])) { sound_alert(mut h, f.to > f.from && rx.byte(f.from) == 1) }
+                // A session on another machine may only draw text.
+                if f.kind == K_ABLE && far.is_empty() {
+                    able = true
+                    ask_pictures(mut h, heard.caps)
+                }
                 if f.kind == K_BYE { return std.bytes.to_str(rx.view_range(f.from, f.to)) ?? "ended" }
                 at = f.to
             }
@@ -170,7 +180,30 @@ priv fn screen_loop(fd: std.os.Fd, mut h: terminal.Host, mut heard: Heard, wake:
             put_look(mut body, look)
             put_frame(mut out, K_LOOK, body.view_of())
         }
+        if able {
+            let now_cell = picture_cell(h.size(), heard.caps)
+            if now_cell != cell {
+                cell = now_cell
+                put_frame(mut out, K_CELL, size_body(cell.w.to_u16(), cell.h.to_u16()).view_of())
+            }
+        }
     }
+}
+
+/// The number that the terminal package knows an answer about pictures by.
+priv const PICTURE_ASK: u32 = 31337
+
+/// Asks the terminal whether it can show pictures, the one thing that opening it does not ask.
+pub fn ask_pictures(mut h: terminal.Host, caps: terminal.Caps) needs { Screen } {
+    // Apple's Terminal would print the question.
+    if caps.in_screen || caps.kind is .AppleTerminal { return }
+    let _ = h.write("\x1b_Gi=${PICTURE_ASK},s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\")
+}
+
+/// The size of a cell in a terminal that shows pictures, or `NO_CELL`.
+pub fn picture_cell(size: terminal.Winsize, caps: terminal.Caps) -> CellSize {
+    if !caps.kitty_graphics || size.ws_col == 0 || size.ws_row == 0 { return NO_CELL }
+    cell_size((size.ws_xpixel / size.ws_col).to_u64(), (size.ws_ypixel / size.ws_row).to_u64())
 }
 
 priv fn last_words(fd: std.os.Fd, mut rx: std.bytes.Bytes) -> Option<str> needs { System } {

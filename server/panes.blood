@@ -80,7 +80,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
     let options = pty.SpawnOptions {
         cwd: if there { cwd.clone() } else { std.sys.Env.var("HOME") ?? "/" },
         env: .Overlay { set, unset },
-        size: pty.WinSize.new(r.to_u16(), c.to_u16()),
+        size: win_size(r, c, s.cell),
     }
     let child = pty.Pty.spawn(program, rest.view_of(), options)?
     let fd = child.wait_handle().as_raw_fd() ?? -1
@@ -88,6 +88,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
     unblock(fd)
     let exit_fd = exit_watch(pid)
     let term = vt.Terminal.new(r, c)
+    size_term(mut term, r, c, s.cell)
     dress(mut term, s.theme)
     s.next_pane += 1
     let p = Pane {
@@ -97,11 +98,11 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         rows: r, cols: c,
         reports_cwd: false, agent: is_agent(leaf(program)),
         name: "", program: plain_label(leaf(program), 40), given: !args.is_empty(), title: "", cwd: cwd.clone(),
-        state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true, by: 0, by_fd: -1, over: false,
+        state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true, by: 0, by_fd: -1, over: false, mail: [], draft: false, slash: false, reports: false,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: std.perf.now_ns(), cold: false, reap: exit_fd < 0, changed_at: std.perf.now_ns(),
-        copy: [],
+        copy: [], cell: s.cell, pinned: [],
     }
     watch(mut s.poll, fd, TOKEN_PANE | id, mut p.watched, 1)
     if exit_fd >= 0 {
@@ -150,13 +151,13 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
         reports_cwd: note.reports_cwd, agent: note.agent,
         name: plain_label(note.name, 80), program: plain_label(note.program, 40), given: note.given, title: plain_label(note.title, 80),
         cwd: note.cwd.clone(), state: agent_state(note.state) ?? .Unknown, message: plain_label(note.message, 200),
-        state_at: std.num.min<u64>(note.state_at, now), branch: "", moved: true, by: 0, by_fd: -1, over: note.by_ended,
+        state_at: std.num.min<u64>(note.state_at, now), branch: "", moved: true, by: 0, by_fd: -1, over: note.by_ended, mail: note.mail.clone(), draft: note.draft, slash: false, reports: note.reports,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: now, cold: true, reap: exit_fd < 0, changed_at: now,
-        copy: [],
+        copy: [], cell: NO_CELL, pinned: [],
     }
-    p.pty.resize(shown, cols)
+    p.pty.resize(shown, cols, NO_CELL)
     if nudge { s.settle_at = now + SETTLE_NS }
     watch(mut s.poll, fd, TOKEN_PANE | id, mut p.watched, 1)
     if exit_fd >= 0 {
@@ -174,6 +175,12 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
 }
 
 /// Tells a pane's emulator the theme, for programs that ask.
+/// A terminal answers programs that ask for its size in pixels, and works out how many cells a picture takes.
+priv fn size_term(mut t: vt.Terminal, rows: u64, cols: u64, cell: CellSize) {
+    let pixels: Option<vt.PixelSize> = if cell == NO_CELL { .None } else { .Some(vt.PixelSize.new((cols * cell.w).to_u32(), (rows * cell.h).to_u32())) }
+    t.resize_with_pixels(vt.GridSize { rows, cols }, pixels)
+}
+
 priv fn dress(mut term: vt.Terminal, t: Theme) {
     term.set_palette(t.palette())
     term.set_color_scheme(if t.light { .Light } else { .Dark })
@@ -388,6 +395,8 @@ pub fn copy_text(mut s: Server, text: str) needs { System } {
 /// to end, and made to if it takes too long.
 pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
     let gone = s.panes[i].id
+    let back = if gone == s.view_pane && active_pane(s) == gone { s.view_from } else { 0 }
+    if gone == s.view_pane { s.view_pane = 0 }
     let fd = s.panes[i].fd
     let exit_fd = s.panes[i].exit_fd
     watch(mut s.poll, fd, 0, mut s.panes[i].watched, 0)
@@ -420,6 +429,7 @@ pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
     s.unsaved = true
     if s.tabs.is_empty() { s.ended = true }
     arrange(mut s)
+    if back != 0 { focus_pane(mut s, back) }
     check_waits(mut s)
 }
 

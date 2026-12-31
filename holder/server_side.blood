@@ -23,9 +23,15 @@ pub struct PaneNote {
     pub by: u32 = 0
     /// It has ended, and left a result that nobody has seen yet.
     pub by_ended: bool = false
+    pub mail: Vec<str> = []
+    pub draft: bool = false
+    pub reports: bool = false
     /// The size of the whole session.
     pub all_cols: u64 = 0
     pub all_rows: u64 = 0
+    /// It shows the view of the agents, and was opened from pane `view_from`.
+    pub view: bool = false
+    pub view_from: u64 = 0
 }
 
 /// A pane as it came back.
@@ -59,7 +65,7 @@ pub fn note_of(p: Pane, all_cols: u64, all_rows: u64) -> PaneNote {
     PaneNote {
         rows: p.rows, cols: p.cols, name: p.name.clone(), program: p.program.clone(), given: p.given, title: p.title.clone(),
         cwd: p.cwd.clone(), reports_cwd: p.reports_cwd, agent: p.agent, state: p.state.name(),
-        message: p.message.clone(), state_at: p.state_at, by: p.by, by_ended: p.over, all_cols, all_rows,
+        message: p.message.clone(), state_at: p.state_at, by: p.by, by_ended: p.over, mail: p.mail.clone(), draft: p.draft, reports: p.reports, all_cols, all_rows,
     }
 }
 
@@ -213,8 +219,14 @@ pub fn keep_term(mut s: Server, i: u64) {
 }
 
 priv fn put_note(mut s: Server, i: u64) {
-    let text = std.json.encode(note_of(s.panes[i], s.cols, s.rows))
-    link_put(mut s.hold, H_NOTE, s.panes[i].id, text)
+    let id = s.panes[i].id
+    let note = note_of(s.panes[i], s.cols, s.rows)
+    if id == s.view_pane {
+        note.view = true
+        note.view_from = s.view_from
+    }
+    let text = std.json.encode(note)
+    link_put(mut s.hold, H_NOTE, id, text)
 }
 
 /// Call before a pane's terminal is closed.

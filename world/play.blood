@@ -1,0 +1,285 @@
+/// `plasmux world`: runs the town in a terminal. It uses nothing that other views could not.
+namespace plasmux
+
+/// What the loop below keeps of the terminal and the town.
+struct Playing {
+    grid: terminal.Grid
+    enc: terminal.Encoder
+    look: TermLook
+    size: terminal.Winsize
+    theme_name: str
+    theme: Theme
+    world: World
+    land: Picture
+    album: Album
+    stage: Stage
+    hits: Vec<Hit>
+    lens: Lens
+    /// Someone can see it, as far as we know.
+    seen: bool
+    dirty: bool
+    fresh: bool
+}
+
+priv fn now_ms() -> u64 { std.perf.now_ns() / 1_000_000 }
+
+/// Shows the town in this terminal. In a pane of the session itself it is a view: going to an agent
+/// ends it. Anywhere else it stays.
+pub fn run_world(session: str, here: Inside, json: bool) -> u8 needs { Screen } fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) || !std.sys.Stdio.is_tty(1) { return trouble("the world needs a terminal; 'plasmux watch' works without one", 1, json)? }
+    let fd = try { start_watch(session)? } catch {
+        Refused { why } => return trouble(why, 1, json)?,
+        std.sys.IoError { .. } => return trouble("no session '${session}' is running", 1, json)?,
+    }
+    let h = terminal.Host.open_options(terminal.HostOptions {})
+    if h.status() != 0 {
+        let _ = h.close()
+        std.sys.Net.close_quiet(move fd)
+        return trouble("this terminal cannot be used", 1, json)?
+    }
+    let mine = if here.session == session { here.pane } else { 0 }
+    let wake = terminal.WakeChannel.open()
+    let raw = std.os.into_raw(move fd)
+    let words = play(session, mut raw, mut h, wake, mine)
+    wake.close()
+    let _ = h.close()
+    drop_fd(raw)
+    // In a view the pane closes with it, and nobody would read this.
+    if words.len() > 0 { return trouble(words, 1, json)? }
+    0
+}
+
+/// Runs until a person has had enough, and returns what went wrong, or "".
+priv fn play(session: str, mut raw: i32, mut h: terminal.Host, wake: terminal.WakeChannel, mine: u64) -> str needs { Screen } {
+    let heard = fresh_heard()
+    let look = look_of(heard.caps)
+    ask_pictures(mut h, heard.caps)
+    let p = Playing {
+        grid: terminal.new_grid(1, 1), enc: terminal.new_encoder(look.sync), look, size: terminal.winsize_cells(0, 0),
+        theme_name: "", theme: plasma_theme(), world: new_world(), land: blank(0, 0), album: Album { all: [] }, stage: new_stage(),
+        hits: [], lens: HALF, seen: true, dirty: true, fresh: true,
+    }
+    let input = std.bytes.Bytes.with_capacity(4096)
+    let chunk = std.Vec.filled<u8>(65536, 0)
+    let rx = std.bytes.Bytes.new()
+    let out = std.bytes.Bytes.new()
+    let beat_at = now_ms()
+    let step_at = beat_at
+    let moving = false
+    loop {
+        let size = h.size()
+        fit(mut p, size, heard.caps)
+        let now = now_ms()
+        if p.seen && p.world.begun {
+            if now >= beat_at + REST_MS {
+                beat_at = now
+                p.world.beat += 1
+                p.dirty = true
+            }
+            if now >= step_at + WALK_MS && (moving || p.world.is_walking()) {
+                step_at = now
+                p.world.step()
+                p.dirty = true
+            }
+        }
+        if p.dirty && p.seen && p.world.begun {
+            out.clear()
+            moving = draw_world(mut p, now, mut out)
+            if !h.write(out.view_of()) { return "" }
+            p.dirty = false
+        }
+        let due = heard.stream.wait_deadline(0)
+        if p.seen && p.world.begun {
+            let next = if moving || p.world.is_walking() { std.num.min<u64>(step_at + WALK_MS, beat_at + REST_MS) } else { beat_at + REST_MS }
+            due = soonest(due, next * 1_000_000)
+        }
+        let ns: i64 = if due == 0 { -1 } else { due.saturating_sub(std.perf.now_ns()).to_i64() }
+        let bits = wake.wait_host(mut h, raw, ns)
+        if bits < 0 { return "" }
+        if (bits & terminal.WAIT_EXTRA) != 0 {
+            let n = hear_some(raw, mut rx)
+            if newest(mut rx) is .Some(r) {
+                if !r.ok { return r.error.clone() }
+                hear(mut p, r, mine)
+            }
+            if n == 0 {
+                rx.clear()
+                if !watch_again(session, mut raw) { return "session '${session}' has ended" }
+                // A new server has none of the pictures that the old one was given.
+                p.fresh = true
+                p.dirty = true
+            }
+        }
+        if (bits & terminal.WAIT_RESIZE) != 0 { let _ = terminal.note_host_resize(mut heard.stream, h.size()) }
+        let report = false
+        if (bits & terminal.WAIT_INPUT) != 0 {
+            let n = h.read(1, mut chunk)
+            if n < 0 { return "" }
+            report = h.last_read_was_report()
+            input.push_bytes(chunk[0..n.to_u64()])
+        }
+        let at = std.perf.now_ns()
+        let pick: Option<u64> = .None
+        let over = false
+        loop {
+            let ev = if report {
+                terminal.decode_host_report(mut heard.stream, input.view_of(), at)
+            } else {
+                terminal.decode(mut heard.stream, input.view_of(), at)
+            }
+            if ev is .None { break }
+            let _ = heard.caps.apply_decoded(heard.stream.cursor, ev, input.view_of())
+            if !(ev is .Mode { mode: 1016, .. }) { heard.modes.hear(ev, heard.stream.cursor.form) }
+            match ev {
+                .Key { code, mods, kind, .. } => if kind != terminal.KEY_RELEASE {
+                    if code == 'q' || code == terminal.KEY_ESCAPE || (code == 'c' && mods != 0) { over = true }
+                    if code == terminal.KEY_ENTER { pick = .Some(p.world.chosen) }
+                    on_world_key(mut p.world, code)
+                    p.dirty = true
+                },
+                .Mouse { kind, button, col, row, .. } => {
+                    if kind == terminal.MOUSE_SCROLL_UP { p.world.chosen = p.world.along(-1) }
+                    if kind == terminal.MOUSE_SCROLL_DOWN { p.world.chosen = p.world.along(1) }
+                    if kind == terminal.MOUSE_PRESS && button == 0 && p.world.hero_at(col.to_u64(), row.to_u64(), town_area(p), p.lens, p.hits) is .Some(pane) {
+                        p.world.chosen = pane
+                        pick = .Some(pane)
+                    }
+                    if kind != terminal.MOUSE_MOVE { p.dirty = true }
+                }
+                _ => (),
+            }
+        }
+        terminal.compact_input(mut heard.stream, mut input)
+        if !h.apply(mut heard.modes) { return "" }
+        if look_of(heard.caps) != p.look {
+            p.look = look_of(heard.caps)
+            p.fresh = true
+            p.dirty = true
+        }
+        if pick is .Some(pane) && pane != 0 {
+            tell(session, Request { cmd: "focus", pane })
+            if mine != 0 { over = true }
+        }
+        if over {
+            out.clear()
+            clear_stage(mut p.stage, mut out)
+            let _ = h.write(out.view_of())
+            return ""
+        }
+    }
+}
+
+priv fn on_world_key(mut w: World, code: u32) {
+    let dir: Option<Facing> = if code == terminal.KEY_LEFT || code == 'h' {
+        .Some(.Left)
+    } else if code == terminal.KEY_RIGHT || code == 'l' {
+        .Some(.Right)
+    } else if code == terminal.KEY_UP || code == 'k' {
+        .Some(.Up)
+    } else if code == terminal.KEY_DOWN || code == 'j' {
+        .Some(.Down)
+    } else {
+        .None
+    }
+    if dir is .Some(d) { w.chosen = w.toward(d) }
+    if code == terminal.KEY_TAB { w.chosen = w.along(1) }
+    if code == 'a' { w.chosen = w.next_urgent() ?? w.chosen }
+}
+
+/// Takes in what the session said.
+priv fn hear(mut p: Playing, r: Reply, mine: u64) {
+    let tab: u64 = 0
+    let front: u64 = 0
+    for q in r.panes {
+        if q.id == mine { tab = q.tab }
+        if q.active { front = q.tab }
+    }
+    // Nobody looks at a tab that is not in front, so there it rests and takes no time.
+    p.seen = mine == 0 || (r.open && tab == front)
+    if r.text != p.theme_name {
+        p.theme_name = r.text.clone()
+        p.theme = theme_named(r.text) ?? plasma_theme()
+        p.land = town(!p.theme.light)
+        p.fresh = true
+    }
+    let first = !p.world.begun
+    p.world.hear(r.panes, now_ms())
+    if first {
+        let (area, _) = world_areas(p.grid.cols, p.grid.rows)
+        let (vw, vh) = p.lens.view(area)
+        let _ = p.world.look(vw, vh, true)
+    }
+    p.dirty = true
+}
+
+/// Fits everything to the terminal, and to what it can show.
+priv fn fit(mut p: Playing, size: terminal.Winsize, caps: terminal.Caps) {
+    let cols = std.num.clamp<u64>(size.ws_col.to_u64(), 1, 1000)
+    let rows = std.num.clamp<u64>(size.ws_row.to_u64(), 1, 1000)
+    let cell = picture_cell(size, caps)
+    let lens = if cell == NO_CELL { HALF } else { lens_for(world_areas(cols, rows).0, cell) }
+    if cols == p.grid.cols && rows == p.grid.rows && lens == p.lens { return }
+    p.grid = terminal.new_grid(cols, rows)
+    p.lens = lens
+    p.fresh = true
+    p.dirty = true
+    if rows > 8 {
+        let (vw, vh) = lens.view(world_areas(cols, rows).0)
+        let _ = p.world.look(vw, vh, true)
+    }
+}
+
+/// Where the town is drawn, or nowhere.
+priv fn town_area(p: Playing) -> Rect {
+    if p.look.depth == 0 || p.grid.cols < WORLD_COLS || p.grid.rows < WORLD_ROWS { return Rect { x: 0, y: 0, w: 0, h: 0 } }
+    world_areas(p.grid.cols, p.grid.rows).0
+}
+
+/// Draws all of it and appends what changed on the terminal. Returns whether the eye still moves.
+priv fn draw_world(mut p: Playing, now: u64, mut out: std.bytes.Bytes) -> bool {
+    let colours = p.look.depth != 0
+    if p.fresh {
+        p.enc.sync = p.look.sync
+        p.enc.bce = p.look.bce
+        p.enc.rep = p.look.rep
+        p.enc.explicit_cursor_pos = p.look.place_wide
+        p.enc.depth = match p.look.depth {
+            0 => .Mono,
+            1 => .C16,
+            2 => .C256,
+            _ => .Truecolor,
+        }
+        clear_stage(mut p.stage, mut out)
+        out.push_str("\x1b[0m\x1b[2J")
+        terminal.invalidate(mut p.grid)
+        p.fresh = false
+    }
+    let (cols, rows) = (p.grid.cols, p.grid.rows)
+    terminal.clear(mut p.grid)
+    terminal.hide_cursor(mut p.grid)
+    p.hits.clear()
+    let t = p.theme
+    if cols < WORLD_COLS || rows < WORLD_ROWS {
+        let _ = terminal.put_str_fit(mut p.grid, 0, 0, cols, "no room for the world here", ink(t.text, t.ground), .Right)
+        let _ = terminal.diff(mut p.grid, mut p.enc, mut out)
+        return false
+    }
+    let (area, box) = world_areas(cols, rows)
+    let moving = false
+    if colours {
+        let (vw, vh) = p.lens.view(area)
+        moving = p.world.look(vw, vh, false)
+        if p.lens == HALF {
+            let scene = p.world.scene(p.land, mut p.album, vw, vh)
+            draw_half(mut p.grid, area, scene)
+        } else {
+            p.world.stage(mut p.stage, p.land, mut p.album, area, p.lens, mut out)
+        }
+        p.world.draw_names(mut p.grid, t, area, p.lens, mut p.hits)
+    } else {
+        p.world.draw_list(mut p.grid, t, area, mut p.hits)
+    }
+    p.world.draw_box(mut p.grid, t, box, now, colours)
+    let _ = terminal.diff(mut p.grid, mut p.enc, mut out)
+    moving
+}
