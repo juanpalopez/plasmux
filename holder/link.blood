@@ -1,0 +1,196 @@
+/// The connection between the server and the holder, which carries open terminals as well as bytes.
+namespace plasmux
+
+/// For a change to a frame between the two. A holder outlives an upgrade of plasmux, so a new server
+/// must go on understanding what an old holder says.
+priv const HOLD_VERSION: u8 = 1
+/// Server to holder: the first frame.
+pub const H_HELLO: u8 = 1
+/// Either way: a terminal comes with this frame. Its pane, and the program's process number.
+pub const H_TERM: u8 = 2
+/// Either way: a pane, and what the server wants to know about it later.
+pub const H_NOTE: u8 = 3
+/// Either way: a pane, and the bytes that bring its screen back.
+pub const H_SCREEN: u8 = 4
+/// Server to holder: a pane has closed.
+pub const H_FREE: u8 = 5
+/// Server to holder: the session ended on purpose.
+pub const H_END: u8 = 6
+/// Holder to server: that was everything.
+pub const H_DONE: u8 = 7
+/// Either way: a pane, and the bytes that bring back the other screen, which a full-screen program
+/// draws on, over the one in `H_SCREEN`.
+pub const H_OVER: u8 = 8
+/// Server to holder: it is about to become another version of plasmux. The holder answers `H_DONE`
+/// once it has everything that came before. One from before 0.3 says nothing.
+pub const H_MOVE: u8 = 9
+/// More than any session has. Past it, terminals are not kept.
+priv const MOST_HELD: u64 = 4096
+/// How much one side lets the other fall behind.
+priv const LINK_BACKLOG: u64 = 67_108_864
+
+/// A descriptor waiting for the bytes in front of it to go.
+@derive(Copy)
+priv struct Rider {
+    at: u64
+    fd: i32
+}
+
+/// One end of the socket between the server and the holder. Nothing here waits.
+pub struct Link {
+    pub fd: i32
+    pub rx: std.bytes.Bytes
+    pub tx: std.bytes.Bytes
+    pub sent: u64
+    pub riders: Vec<Rider>
+    /// Terminals that have arrived, in the order of the frames they came with.
+    pub came: Vec<i32>
+    /// What the poll list is asked about it: see `watch`.
+    pub watched: u8
+    pub gone: bool
+}
+
+pub fn link_new(fd: i32) -> Link {
+    Link { fd, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent: 0, riders: [], came: [], watched: 0, gone: false }
+}
+
+pub fn no_link() -> Link {
+    let l = link_new(-1)
+    l.gone = true
+    l
+}
+
+priv fn drop_fd(fd: i32) needs { std.os.Libc } {
+    if fd >= 0 { std.os.close_quiet(move std.os.from_raw(fd)) }
+}
+
+pub fn link_close(mut l: Link) needs { std.os.Libc } {
+    drop_fd(l.fd)
+    for fd in l.came { drop_fd(fd) }
+    l.came.clear()
+    l.riders.clear()
+    l.fd = -1
+    l.gone = true
+}
+
+pub fn link_behind(l: Link) -> bool { l.sent < l.tx.len() }
+
+/// Queues a frame about a pane.
+pub fn link_put(mut l: Link, kind: u8, pane: u64, body: [u8]) {
+    if l.gone { return }
+    if l.tx.len() - l.sent > LINK_BACKLOG || body.len() + 64 > MAX_FRAME {
+        // Without this frame the other side would be wrong about the pane, so start over.
+        if l.tx.len() - l.sent > LINK_BACKLOG { l.gone = true }
+        return
+    }
+    l.tx.push_u32_le((body.len() + 9).to_u32())
+    l.tx.push_byte(kind)
+    l.tx.push_u64_le(pane)
+    l.tx.push_bytes(body)
+}
+
+/// Queues a terminal. `fd` must stay open until it has gone, or `link_forget` is called.
+pub fn link_put_term(mut l: Link, pane: u64, pid: u32, fd: i32) {
+    if l.gone { return }
+    l.riders.push(Rider { at: l.tx.len(), fd })
+    let body = std.bytes.Bytes.with_capacity(4)
+    body.push_u32_le(pid)
+    link_put(mut l, H_TERM, pane, body.view_of())
+}
+
+/// Call before closing `fd`: when it is still waiting to go, the link cannot be used any more.
+pub fn link_forget(mut l: Link, fd: i32) {
+    for r in l.riders {
+        if r.fd == fd { l.gone = true }
+    }
+}
+
+/// Sends what the socket will take now.
+pub fn link_flush(mut l: Link) needs { Handoff, std.sys.Net } {
+    while !l.gone && l.sent < l.tx.len() {
+        let end = std.num.min<u64>(l.tx.len(), l.sent + 262_144)
+        let fd: i32 = -1
+        if !l.riders.is_empty() {
+            if l.riders[0].at == l.sent {
+                fd = l.riders[0].fd
+                if l.riders.len() > 1 { end = std.num.min<u64>(end, l.riders[1].at) }
+                // A few bytes go whole or not at all.
+                end = std.num.min<u64>(end, l.sent + 16)
+            } else {
+                end = std.num.min<u64>(end, l.riders[0].at)
+            }
+        }
+        let n: u64 = 0
+        if fd >= 0 {
+            n = try { send_with(l.fd, fd, l.tx.view_range(l.sent, end))? } catch {
+                std.os.Errno { code } => {
+                    if code != std.os.EAGAIN { l.gone = true }
+                    0
+                }
+            }
+            if n > 0 { l.riders.drop_front(1) }
+        } else {
+            let f = std.os.from_raw(l.fd)
+            n = try { std.sys.Net.send_vectored2(f, l.tx.view_range(l.sent, end), [])? } catch {
+                std.sys.IoError { kind, .. } => {
+                    if !(kind is .WouldBlock) { l.gone = true }
+                    0
+                }
+            }
+            let _ = std.os.into_raw(move f)
+        }
+        if n == 0 { return }
+        l.sent += n
+    }
+    if l.sent > 0 && l.sent == l.tx.len() {
+        l.tx = std.bytes.Bytes.new()
+        l.sent = 0
+    }
+}
+
+/// Reads what has arrived. Frames are then in `rx` and terminals in `came`.
+pub fn link_read(mut l: Link) needs { Handoff, std.os.Libc } {
+    let buf = std.Vec.filled<u8>(65536, 0)
+    for _ in 0..64u64 {
+        if l.gone { return }
+        let fd: i32 = -1
+        let n = try { receive_with(l.fd, mut buf, mut fd)? } catch {
+            std.os.Errno { code } => {
+                if code != std.os.EAGAIN { l.gone = true }
+                return
+            }
+        }
+        if fd >= 0 { l.came.push(fd) }
+        if n == 0 { l.gone = true }
+        if l.came.len() > MOST_HELD { l.gone = true }
+        l.rx.push_bytes(buf[0..n])
+        if n < buf.len() && fd < 0 { return }
+    }
+}
+
+/// One frame from the other side, checked.
+@derive(Copy)
+pub struct Told {
+    pub kind: u8
+    pub pane: u64
+    pub from: u64
+    pub to: u64
+}
+
+/// The frame at `at`, or nothing when it has not all come. Marks the link gone when it makes no
+/// sense.
+pub fn link_next(mut l: Link, at: u64) -> Option<Told> {
+    match scan_frame(l.rx, at) {
+        .Partial => .None,
+        .Bad => { l.gone = true; .None }
+        .Whole(f) => {
+            if f.to - f.from < 8 { l.gone = true; return .None }
+            .Some(Told { kind: f.kind, pane: std.bytes.load_u64_le(l.rx.view_of(), f.from), from: f.from + 8, to: f.to })
+        }
+    }
+}
+
+/// Frees what has been read, and the room a big frame needed.
+pub fn link_done(mut l: Link, at: u64) {
+    if at == l.rx.len() { l.rx = std.bytes.Bytes.new() } else { l.rx.consume(at) }
+}

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Draws the town of plasmux's world. Every picture is made here from scratch; nothing is copied
-from a game or an asset pack. make.py turns it into world_art.blood."""
+from a game or an asset pack. make.py turns it into world/art.blood."""
 
 import math
 import random

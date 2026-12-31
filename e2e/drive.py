@@ -593,7 +593,7 @@ def main():
     check("bad messages do not stop the server", len(panes()) == len(before), panes())
 
     # Only a shell at its prompt has nothing to lose. A job behind one counts as much as one in front.
-    command = int(re.search(r"K_COMMAND: u8 = (\d+)", open(os.path.dirname(os.path.abspath(__file__)) + "/../wire.blood").read())[1])
+    command = int(re.search(r"K_COMMAND: u8 = (\d+)", open(os.path.dirname(os.path.abspath(__file__)) + "/../wire/frames.blood").read())[1])
 
     def running():
         with socket.socket(socket.AF_UNIX) as c:
@@ -921,7 +921,7 @@ def views():
     os.close(small)
 
     # A watcher that reads nothing for a while still hears the newest in the end.
-    command = int(re.search(r"K_COMMAND: u8 = (\d+)", open(os.path.dirname(os.path.abspath(__file__)) + "/../wire.blood").read())[1])
+    command = int(re.search(r"K_COMMAND: u8 = (\d+)", open(os.path.dirname(os.path.abspath(__file__)) + "/../wire/frames.blood").read())[1])
     body = json.dumps({"version": 1, "cmd": "watch"}).encode()
     with socket.socket(socket.AF_UNIX) as slow:
         slow.connect(HOME + "/run/lone.sock")

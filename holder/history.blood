@@ -1,0 +1,90 @@
+/// A pane's screen and history as text that draws it again.
+namespace plasmux
+
+/// Bytes that bring a new emulator to where `t` is: its text, cursor and what the program has
+/// switched on, or its keys and mouse would mean something else from then on.
+pub fn screen_text(t: vt.Terminal, lines: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let m = t.modes()
+    if t.is_alt_screen() { out.push_str("\x1b[?1049h\x1b[H") }
+    out.push_str(t.format_vt(lines))
+    // Both ways, because the screen under this one may have left them the other way.
+    push_mode(mut out, "?1", m.app_cursor)
+    out.push_str(if m.app_keypad { "\x1b=" } else { "\x1b>" })
+    push_mode(mut out, "20", m.newline_mode)
+    push_mode(mut out, "4", m.insert_mode)
+    push_mode(mut out, "?5", m.reverse_video)
+    push_mode(mut out, "?2004", m.bracketed_paste)
+    push_mode(mut out, "?1004", m.focus_events)
+    push_mode(mut out, "?2031", m.color_scheme_reports)
+    push_mode(mut out, "?2048", m.in_band_resize)
+    push_mode(mut out, "?1007", m.alt_scroll)
+    for old in ["?9", "?1000", "?1002", "?1003", "?1005", "?1006", "?1015", "?1016"] { push_mode(mut out, old, false) }
+    match m.mouse_tracking {
+        .None => (),
+        .X10 => out.push_str("\x1b[?9h"),
+        .Normal => out.push_str("\x1b[?1000h"),
+        .Button => out.push_str("\x1b[?1002h"),
+        .Any => out.push_str("\x1b[?1003h"),
+    }
+    match m.mouse_encoding {
+        .X10 => (),
+        .Utf8 => out.push_str("\x1b[?1005h"),
+        .Sgr => out.push_str("\x1b[?1006h"),
+        .Urxvt => out.push_str("\x1b[?1015h"),
+        .SgrPixel => out.push_str("\x1b[?1016h"),
+    }
+    match m.modify_other_keys {
+        .Off => out.push_str("\x1b[>4;0m"),
+        .Other => out.push_str("\x1b[>4;1m"),
+        .All => out.push_str("\x1b[>4;2m"),
+    }
+    let keys = t.kitty_flags().bits()
+    if keys != 0 { out.push_str("\x1b[=${keys};1u") }
+    out
+}
+
+/// The same for the screen under the one that a full-screen program draws on.
+pub fn screen_under(t: vt.Terminal, lines: u64) -> std.bytes.Bytes {
+    let copy = t.clone()
+    copy.feed_str("\x1b[?1049l")
+    screen_text(copy, std.num.min<u64>(lines, copy.scrollback_len()))
+}
+
+/// As much of a pane's history, with its screen, as fits in `most` bytes.
+priv fn history_text(t: vt.Terminal, most: u64) -> std.bytes.Bytes {
+    let lines = t.scrollback_len()
+    let text = screen_text(t, lines)
+    while text.len() > most && lines > 0 {
+        // A little less than its share, as lines differ in length.
+        lines = std.num.min<u64>(lines * most / text.len() * 9 / 10, lines - 1)
+        text = screen_text(t, lines)
+    }
+    text
+}
+
+/// The most that one of `sizes` may have so that all together stay within `limit`. The small ones
+/// keep what they have.
+pub fn fair_share(sizes: Vec<u64>, limit: u64) -> u64 {
+    let order = sizes.clone()
+    order.sort()
+    let left = limit
+    for i in 0..order.len() {
+        let each = left / (order.len() - i)
+        if order[i] > each { return each }
+        left -= order[i]
+    }
+    limit
+}
+
+priv fn push_mode(mut out: std.bytes.Bytes, mode: str, on: bool) {
+    out.push_str("\x1b[${mode}${if on { "h" } else { "l" }}")
+}
+
+/// The history of a pane, also when a full-screen program covers it.
+priv fn full_text(t: vt.Terminal, most: u64) -> std.bytes.Bytes {
+    if !t.is_alt_screen() { return history_text(t, most) }
+    let copy = t.clone()
+    copy.feed_str("\x1b[?1049l")
+    history_text(copy, most)
+}

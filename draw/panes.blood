@@ -1,0 +1,209 @@
+/// Draws what is in the panes, their titles and the lines between them.
+namespace plasmux
+
+priv fn color_of(c: ui.tokens.PackedColor, plain: terminal.Color) -> terminal.Color {
+    match vt.Color.from_packed(c) {
+        .Default => plain,
+        .Indexed(i) => if i < 16 { .Ansi { idx: i } } else { .Palette { idx: i } },
+        .Rgb { r, g, b } => .Rgb { r, g, b },
+    }
+}
+
+priv fn style_of(s: vt.Style, t: Theme) -> terminal.Style {
+    let bits: u16 = s.attrs
+    match s.underline {
+        .None => (),
+        .Curly => { bits = bits | terminal.ATTR_UNDERCURL.bits }
+        _ => { bits = bits | terminal.ATTR_UNDERLINE.bits }
+    }
+    let bg = color_of(s.bg, t.ground)
+    let fg = color_of(s.fg, t.text)
+    if bg == t.ground && fg is .Ansi { idx } { fg = t.basic(idx) }
+    terminal.style_full(fg, bg, terminal.Attr { bits })
+}
+
+/// The cells of viewport row `row` that a selection covers, or an empty range.
+pub fn selected_cols(sel: vt.Selection, abs_row: u64, cols: u64) -> (u64, u64) {
+    let (a, b) = sel.ordered()
+    if abs_row < a.abs_row || abs_row > b.abs_row { return (0, 0) }
+    if sel.kind == .Line { return (0, cols) }
+    if sel.kind == .Block {
+        let lo = std.num.min<u64>(a.col, b.col)
+        let hi = std.num.max<u64>(a.col, b.col)
+        return (lo, std.num.min<u64>(hi + 1, cols))
+    }
+    let from = if abs_row == a.abs_row { a.col } else { 0 }
+    let to = if abs_row == b.abs_row { b.col + 1 } else { cols }
+    (std.num.min<u64>(from, cols), std.num.min<u64>(to, cols))
+}
+
+/// Copies a pane's rows into the grid: all of them, or only the ones that changed. Returns how
+/// many rows it drew. In `holes` it leaves the ground to the terminal, so that pictures show there.
+pub fn draw_pane(
+    mut g: terminal.Grid,
+    r: Rect,
+    snap: vt.Snapshot,
+    all: bool,
+    sel: Option<vt.Selection>,
+    links: bool,
+    theme: Theme,
+    holes: Vec<Rect>,
+) -> u64 {
+    let drawn = draw_rows(mut g, r, r, snap, all, sel, links, theme)
+    if holes.is_empty() { return drawn }
+    let clear = Theme { ground: .Default, ..theme }
+    for h in holes {
+        if !r.contains(h.x, h.y) { continue }
+        for y in h.y..std.num.min<u64>(h.y + h.h, r.y + r.h) {
+            // A wide character at an edge is drawn whole, or it would be lost.
+            let from = if h.x > r.x && terminal.cell_width(g, h.x, y) == 0 { h.x - 1 } else { h.x }
+            let to = std.num.min<u64>(h.x + h.w, r.x + r.w)
+            if to < r.x + r.w && terminal.cell_width(g, to, y) == 0 { to += 1 }
+            let _ = draw_rows(mut g, r, Rect { x: from, y, w: to - from, h: 1 }, snap, all, sel, links, clear)
+        }
+    }
+    drawn
+}
+
+/// Draws the part of a pane at `r` that is inside `only`.
+priv fn draw_rows(
+    mut g: terminal.Grid,
+    r: Rect,
+    only: Rect,
+    snap: vt.Snapshot,
+    all: bool,
+    sel: Option<vt.Selection>,
+    links: bool,
+    theme: Theme,
+) -> u64 {
+    if r.is_empty() { return 0 }
+    terminal.push_clip(mut g, area_of(r))
+    terminal.push_clip(mut g, area_of(only))
+    let drawn: u64 = 0
+    let top = snap.scroll.scrollback_len.saturating_sub(snap.scroll.viewport_offset)
+    let blank = ink(theme.text, theme.ground)
+    for i in only.y - r.y..std.num.min<u64>(only.y - r.y + only.h, r.h) {
+        if i >= snap.rows.len() {
+            if all { terminal.clear_rect(mut g, terminal.rect(r.x, r.y + i, r.w, 1), blank) }
+            continue
+        }
+        if !all && !snap.rows[i].dirty { continue }
+        drawn += 1
+        let y = r.y + i
+        terminal.clear_rect(mut g, terminal.rect(r.x, y, r.w, 1), blank)
+        for b in snap.rows[i].bg_spans {
+            if b.start_col >= r.w { continue }
+            let w = std.num.min<u64>(b.end_col, r.w) - b.start_col
+            let bg = color_of(vt.Color.to_packed(b.color), theme.ground)
+            terminal.clear_rect(mut g, terminal.rect(r.x + b.start_col, y, w, 1), ink(theme.text, bg))
+        }
+        for run in snap.rows[i].runs {
+            if run.start_col >= r.w { continue }
+            let room = std.num.min<u64>(run.end_col, r.w) - run.start_col
+            let _ = terminal.put_str_clipped(mut g, r.x + run.start_col, y, room, run.text, style_of(run.style, theme))
+        }
+        if links {
+            for l in snap.rows[i].links {
+                if l.start_col >= r.w || !safe_link(l.uri) { continue }
+                let slot = terminal.link_slot(mut g, l.uri)
+                for c in l.start_col..std.num.min<u64>(l.end_col, r.w) { stamp_link(mut g, r.x + c, y, slot) }
+            }
+        }
+        if sel is .Some(s) {
+            let (from, to) = selected_cols(s, top + i, r.w)
+            for c in from..to {
+                if only.contains(r.x + c, y) { flip(mut g, r.x + c, y) }
+            }
+        }
+    }
+    terminal.pop_clip(mut g)
+    terminal.pop_clip(mut g)
+    drawn
+}
+
+/// A link from a program is written into the client's terminal, so it may hold no control bytes.
+priv fn safe_link(uri: str) -> bool {
+    if uri.len() == 0 || uri.len() > 2048 { return false }
+    for i in 0..uri.len() {
+        let c = uri.byte(i)
+        if c < 0x21 || c > 0x7e { return false }
+    }
+    true
+}
+
+/// Points a cell at link `slot`, which the encoder writes as OSC 8.
+priv fn stamp_link(mut g: terminal.Grid, x: u64, y: u64, slot: u64) {
+    if x >= g.cols || y >= g.rows { return }
+    let at = y * g.cols + x
+    let shift = ui.tokens.CELL_FLAGS_SHIFT
+    let kept = g.next_a.get(at) & ((1u64 << shift) - 1)
+    if slot < (1u64 << (64 - shift)) {
+        g.next_a.set(at, kept | (slot << shift))
+        terminal.mark_row_damaged(mut g, y)
+    }
+}
+
+/// Swaps a cell's colours, which marks it as selected.
+priv fn flip(mut g: terminal.Grid, x: u64, y: u64) {
+    if x >= g.cols || y >= g.rows { return }
+    let at = y * g.cols + x
+    let bit = terminal.ATTR_REVERSE.bits.to_u64() << 32
+    g.next_a.set(at, g.next_a.get(at) ^ bit)
+    terminal.mark_row_damaged(mut g, y)
+}
+
+/// The lines beside the active pane are lit.
+pub fn draw_dividers(mut g: terminal.Grid, rail: Rect, places: Placement, chrome: Chrome) {
+    let t = chrome.theme
+    for y in rail.y..rail.y + rail.h {
+        if rail.w > 0 { put(mut g, rail.x, y, "│", ink(t.border, t.ground)) }
+    }
+    for d in places.dividers {
+        // A pane's title is the line above it.
+        if d.axis == .Column { continue }
+        for y in d.rect.y..d.rect.y + d.rect.h {
+            let lit = false
+            for p in places.panes {
+                if p.pane != chrome.active_pane { continue }
+                let beside = p.rect.x + p.rect.w == d.rect.x || p.rect.x == d.rect.x + 1
+                lit = beside && y >= p.title.y && y < p.rect.y + p.rect.h
+            }
+            put(mut g, d.rect.x, y, "│", ink(if lit { t.accent } else { t.border }, t.ground))
+        }
+    }
+}
+
+/// One row over each pane: its state, its program and where it is.
+pub fn draw_titles(mut g: terminal.Grid, panes: Vec<Placed>, chrome: Chrome, mut hits: Vec<Hit>) {
+    let t = chrome.theme
+    for p in panes {
+        if p.title.is_empty() { continue }
+        let r = p.title
+        let active = p.pane == chrome.active_pane
+        let bg = if active { t.accent } else { t.chosen }
+        let fg = if active { t.on_accent } else { t.text }
+        terminal.push_clip(mut g, area_of(r))
+        terminal.clear_rect(mut g, area_of(r), ink(fg, bg))
+        hits.push(Hit { rect: r, target: .Pane(p.pane) })
+        for title in chrome.titles {
+            if title.pane != p.pane { continue }
+            let right = r.x + r.w
+            if chrome.zoomed && r.w > 24 {
+                right -= 8
+                let _ = terminal.put_str(mut g, right, r.y, "zoomed", ink(fg, bg))
+            }
+            let x = r.x + 1
+            if title.state != .Unknown {
+                let look = if active && !title.state.is_urgent() { ink(fg, bg) } else { state_style(t, title.state, bg) }
+                draw_mark(mut g, r.x, r.y, title.state, look)
+                x = r.x + 4
+            }
+            if x >= right { continue }
+            let end = terminal.put_str_fit(mut g, x, r.y, right - x, title.text, bold(fg, bg), .Right)
+            if end + 6 < right {
+                let _ = terminal.put_str_fit(mut g, end + 1, r.y, right - end - 2, title.path, ink(if active { fg } else { t.quiet }, bg), .Right)
+            }
+        }
+        terminal.pop_clip(mut g)
+    }
+}

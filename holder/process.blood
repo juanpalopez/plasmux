@@ -1,0 +1,263 @@
+/// The holder: a small second process that keeps a copy of every open terminal, so that programs
+/// run on when the server ends without warning. It starts a new server and gives the terminals
+/// back. It draws nothing, understands nothing of what it keeps, and sleeps until it is told
+/// something. The server and the holder talk in frames over a Unix socket of their own.
+namespace plasmux
+
+/// How many callers may be about to say what they are.
+priv const MOST_CALLERS: u64 = 16
+/// A server gone this often in this time is not started again until a person asks.
+priv const MOST_CRASHES: u64 = 3
+priv const CRASH_NS: u64 = 60_000_000_000
+/// How long a new server waits for the holder to give everything back.
+priv const TAKE_NS: u64 = 3_000_000_000
+
+/// A terminal in the holder's keeping.
+pub struct Held {
+    pub pane: u64
+    pub pid: u32
+    pub fd: i32
+    pub note: std.bytes.Bytes
+    pub screen: std.bytes.Bytes
+    pub over: std.bytes.Bytes
+}
+
+pub struct Holder {
+    pub held: Vec<Held>
+    pub ended: bool
+    /// The server goes on as another program, so its link will end and that is no crash.
+    pub moving: bool
+}
+
+priv fn held_index(h: Holder, pane: u64) -> Option<u64> {
+    for i in 0..h.held.len() {
+        if h.held[i].pane == pane { return .Some(i) }
+    }
+    .None
+}
+
+priv fn let_go(mut h: Holder, i: u64) needs { std.os.Libc } {
+    let old = try { h.held.remove(i)? } catch { NotFound {} => return }
+    drop_fd(old.fd)
+}
+
+/// Does what the server asks in the frames that have arrived.
+pub fn hear_server(mut h: Holder, mut l: Link) needs { std.os.Libc } {
+    let at: u64 = 0
+    while !l.gone && !h.ended {
+        let .Some(t) = link_next(mut l, at) else { break }
+        at = t.to
+        match t.kind {
+            H_TERM => {
+                // The terminal always arrives with or before its frame.
+                if l.came.is_empty() || t.to - t.from != 4 { l.gone = true; break }
+                let fd = l.came[0]
+                l.came.drop_front(1)
+                let pid = std.bytes.load_u32_le(l.rx.view_of(), t.from)
+                if held_index(h, t.pane) is .Some(i) { let_go(mut h, i) }
+                if h.held.len() >= MOST_HELD {
+                    drop_fd(fd)
+                } else {
+                    h.held.push(Held { pane: t.pane, pid, fd, note: std.bytes.Bytes.new(), screen: std.bytes.Bytes.new(), over: std.bytes.Bytes.new() })
+                }
+            }
+            H_NOTE => if held_index(h, t.pane) is .Some(i) { h.held[i].note = copy_of(l.rx.view_range(t.from, t.to)) },
+            H_SCREEN => if held_index(h, t.pane) is .Some(i) {
+                h.held[i].screen = copy_of(l.rx.view_range(t.from, t.to))
+                h.held[i].over = std.bytes.Bytes.new()
+            },
+            H_OVER => if held_index(h, t.pane) is .Some(i) { h.held[i].over = copy_of(l.rx.view_range(t.from, t.to)) },
+            H_FREE => if held_index(h, t.pane) is .Some(i) { let_go(mut h, i) },
+            H_END => h.ended = true,
+            H_MOVE => {
+                h.moving = true
+                link_put(mut l, H_DONE, 0, [])
+            }
+            _ => (),
+        }
+    }
+    link_done(mut l, at)
+}
+
+priv fn copy_of(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    out.push_bytes(b)
+    out
+}
+
+/// Queues everything held for a new server. `plain` leaves the screens out, in case one of them is
+/// what the last server could not survive.
+pub fn give_back(h: Holder, mut l: Link, plain: bool) {
+    for t in h.held {
+        link_put_term(mut l, t.pane, t.pid, t.fd)
+        link_put(mut l, H_NOTE, t.pane, t.note.view_of())
+        if plain { continue }
+        if !t.screen.is_empty() { link_put(mut l, H_SCREEN, t.pane, t.screen.view_of()) }
+        if !t.over.is_empty() { link_put(mut l, H_OVER, t.pane, t.over.view_of()) }
+    }
+    link_put(mut l, H_DONE, 0, [])
+}
+
+/// Runs the holder until its session ends.
+pub fn run_holder(session: str) -> u8 needs { System, Native } fails { std.sys.IoError } {
+    let dir = try { socket_dir()? } catch { Refused { .. } => return 1 }
+    let path = "${dir}/${session}.hold"
+    let lock = std.sys.Fs.open("${path}.lock", .ReadWriteCreate)?
+    let alone = try { std.sys.Fs.lock(lock, .ExclusiveNonBlocking)?; true } catch { std.sys.IoError { .. } => false }
+    let code: u8 = if alone {
+        try { keep_at(session, path)?; 0 } catch { std.sys.IoError { .. } => 1 }
+    } else {
+        0
+    }
+    std.sys.Fs.close_quiet(move lock)
+    code
+}
+
+priv fn keep_at(session: str, path: str) needs { System, Native } fails { std.sys.IoError } {
+    std.sys.Fs.remove(path) ?? ()
+    let listener = std.os.into_raw(std.sys.Unix.listen_with_mode(path, 8, 384)?)
+    unblock(listener)
+    let h = Holder { held: [], ended: false, moving: false }
+    let ran: Result<(), std.sys.IoError> = try { keep(mut h, session, listener)?; .Ok(()) } catch { e => .Err(e) }
+    std.sys.Fs.remove(path) ?? ()
+    drop_fd(listener)
+    while !h.held.is_empty() { let_go(mut h, 0) }
+    if ran is .Err(e) { fail e }
+}
+
+priv const HOLD_LISTENER: u64 = 1
+priv const HOLD_SERVER: u64 = 2
+/// And the caller's descriptor.
+priv const HOLD_CALLER: u64 = 1 << 32
+
+priv fn keep(mut h: Holder, session: str, listener: i32) needs { System, Native } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register(mut poll, listener, std.sys.Token { raw: HOLD_LISTENER }, std.sys.Interest.of(.Readable))?
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let server = no_link()
+    // Whoever has connected but not yet said that it is a server.
+    let callers: Vec<Link> = []
+    let crashes: Vec<u64> = []
+    let first_end = std.perf.now_ns() + TAKE_NS
+    let met = false
+    // When a server that was started here should have called by now, or 0.
+    let expected: u64 = 0
+    loop {
+        // Started by a server that never came.
+        if !met && std.perf.now_ns() >= first_end { break }
+        let until = if met { expected } else { first_end }
+        let wait: Option<u64> = if until == 0 { .None } else { .Some(until.saturating_sub(std.perf.now_ns())) }
+        let _ = std.sys.Poll.wait(mut poll, mut ready, wait)?
+        for ev in ready {
+            if ev.token.raw == HOLD_SERVER && server.fd >= 0 {
+                if ev.readable || ev.hangup || ev.error { link_read(mut server) }
+                hear_server(mut h, mut server)
+                link_flush(mut server)
+            }
+            if (ev.token.raw & HOLD_CALLER) == 0 { continue }
+            let .Some(i) = callers.find_index(|c| c.fd.to_u64() == ev.token.raw - HOLD_CALLER) else { continue }
+            link_read(mut callers[i])
+            let .Some(t) = link_next(mut callers[i], 0) else { continue }
+            if t.kind != H_HELLO || t.to - t.from != 1 || callers[i].rx.byte(t.from) != HOLD_VERSION {
+                callers[i].gone = true
+                continue
+            }
+            met = true
+            expected = 0
+            // There is only ever one, so the one before has ended, even if that is not known yet.
+            if server.fd >= 0 && !h.moving { note_crash(mut crashes) }
+            h.moving = false
+            forget_link(mut poll, mut server)
+            // It is watched under another name from now on.
+            let fd = callers[i].fd
+            watch(mut poll, fd, 0, mut callers[i].watched, 0)
+            server = std.mem.replace(mut callers[i], no_link())
+            link_done(mut server, t.to)
+            // A server that already has every program gives them all anew.
+            if t.pane == 1 {
+                while !h.held.is_empty() { let_go(mut h, 0) }
+            }
+            give_back(h, mut server, recent(crashes) >= 2)
+            hear_server(mut h, mut server)
+            link_flush(mut server)
+        }
+        for ev in ready {
+            if ev.token.raw == HOLD_LISTENER { answer_caller(listener, mut callers) }
+        }
+        if h.ended { break }
+        let i: u64 = 0
+        while i < callers.len() {
+            if callers[i].gone || callers.len() > MOST_CALLERS {
+                forget_link(mut poll, mut callers[i])
+                let _ = try { callers.remove(i)? } catch { NotFound {} => break }
+                continue
+            }
+            let fd = callers[i].fd
+            watch(mut poll, fd, HOLD_CALLER + fd.to_u64(), mut callers[i].watched, 1)
+            i += 1
+        }
+        let lost = server.gone && server.fd >= 0
+        if lost {
+            forget_link(mut poll, mut server)
+            if h.held.is_empty() { break }
+        }
+        if lost && h.moving {
+            h.moving = false
+            expected = std.perf.now_ns() + TAKE_NS
+            continue
+        }
+        // One that ended before it could call counts as well.
+        if lost || (expected != 0 && std.perf.now_ns() >= expected) {
+            expected = 0
+            note_crash(mut crashes)
+            if recent(crashes) < MOST_CRASHES {
+                expected = std.perf.now_ns() + TAKE_NS
+                try { let _ = start_role(session, ["server", "--again"])? } catch {
+                    std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("plasmux: could not start a new server: ${kind}"),
+                }
+            }
+        }
+        if server.fd >= 0 {
+            let fd = server.fd
+            watch(mut poll, fd, HOLD_SERVER, mut server.watched, if link_behind(server) { 3 } else { 1 })
+        }
+    }
+    link_close(mut server)
+    for i in 0..callers.len() { link_close(mut callers[i]) }
+}
+
+priv fn forget_link(mut poll: std.sys.Poller, mut l: Link) needs { System } {
+    if l.fd >= 0 {
+        let fd = l.fd
+        watch(mut poll, fd, 0, mut l.watched, 0)
+    }
+    link_close(mut l)
+}
+
+priv fn note_crash(mut crashes: Vec<u64>) needs { System } {
+    crashes.push(std.perf.now_ns())
+    if crashes.len() > MOST_CRASHES { crashes.drop_front(1) }
+    std.sys.Stdio.eprintln("plasmux: the server ended without warning, ${recent(crashes)} in the last minute")
+}
+
+priv fn recent(crashes: Vec<u64>) -> u64 {
+    let now = std.perf.now_ns()
+    let n: u64 = 0
+    for at in crashes { if now.saturating_sub(at) < CRASH_NS { n += 1 } }
+    n
+}
+
+/// Lets one new caller in, when it is the same person.
+priv fn answer_caller(listener: i32, mut callers: Vec<Link>) needs { System, Native } {
+    let l = std.os.from_raw(listener)
+    let next: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(l)?) } catch { std.sys.IoError { .. } => .None }
+    let _ = std.os.into_raw(move l)
+    match move next {
+        .None => (),
+        .Some(client) => {
+            let same = try { std.sys.Unix.peer(client)?.uid() == my_uid() } catch { std.sys.IoError { .. } => false }
+            if same { callers.push(link_new(std.os.into_raw(move client))) } else { std.sys.Net.close_quiet(move client) }
+        }
+    }
+}

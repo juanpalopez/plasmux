@@ -1,0 +1,88 @@
+/// Sending clients the pictures that programs show in their panes.
+namespace plasmux
+
+/// Works out which pictures a client shows now, and sends the ones its terminal does not have yet.
+/// The frame is then whole, unless there was more to send than fits.
+priv fn hang(mut s: Server, c: u64) -> Vec<Put> {
+    s.conns[c].view[0].full = false
+    let out: Vec<Put> = []
+    let cell = s.conns[c].view[0].gallery.cell
+    // For a cell of another size the program would have to draw something else.
+    if cell == NO_CELL || cell != s.cell { return out }
+    let covered = is_covered(s.conns[c])
+    for q in s.places.panes {
+        let .Some(i) = pane_index(s, q.pane) else { continue }
+        for p in s.panes[i].pinned {
+            // Text can only cover the ones far back.
+            if covered && p.z >= DEEP { continue }
+            let .Some(put) = fit_picture(p, q.rect, cell, 0) else { continue }
+            let known = s.conns[c].view[0].gallery.number(q.pane, p.image, p.gen)
+            if known is .None { known = send_image(mut s, c, i, p) }
+            let .Some(id) = known else {
+                // The old one stays until the new one is there.
+                if s.conns[c].view[0].gallery.before(q.pane, p.image, put) is .Some(old) { out.push(old) }
+                continue
+            }
+            out.push(Put { id, ..put })
+        }
+    }
+    out
+}
+
+/// So much of a picture goes into one frame.
+priv const PART: u64 = 786_432
+
+priv fn send_image(mut s: Server, c: u64, i: u64, p: Pinned) -> Option<u32> {
+    // It may have gone since the pane was last drawn.
+    let .Some(at) = s.panes[i].term.sink.kitty.get_image(p.image) else { return .None }
+    let img = s.panes[i].term.sink.kitty.images[at]
+    if img.root_gen != p.gen { return .None }
+    let data = match img.root {
+        .Rgb(b) | .Rgba(b) => b.view_of(),
+        .Png { bytes, .. } => bytes.view_of(),
+    }
+    if data.len() == 0 || data.len() > LARGEST { return .None }
+    if s.conns[c].tx.len() - s.conns[c].sent > CLIENT_BACKLOG {
+        // The rest follows once the client has taken this in.
+        s.conns[c].view[0].full = true
+        return .None
+    }
+    let id = s.conns[c].view[0].gallery.add(s.panes[i].id, p.image, p.gen, data.len())
+    let form = picture_form(img)
+    let from: u64 = 0
+    while from < data.len() {
+        s.scratch.clear()
+        from = send_part(mut s.scratch, id, form, data, from, PART)
+        put_frame(mut s.conns[c].tx, K_OUTPUT, s.scratch.view_of())
+        s.conns[c].view[0].gallery.queued += s.scratch.len()
+    }
+    .Some(id)
+}
+
+priv const SYNC_OFF: str = "\x1b[?2026l"
+
+/// Adds to the frame in `scratch` what puts the pictures where they are now. Returns how much that is.
+priv fn show_pictures(mut s: Server, c: u64, now: Vec<Put>) -> u64 {
+    if now.is_empty() && s.conns[c].view[0].gallery.sent.is_empty() { return 0 }
+    let out = std.bytes.Bytes.new()
+    let gone: Vec<u32> = []
+    for g in s.conns[c].view[0].gallery.sent {
+        let there = false
+        if pane_index(s, g.pane) is .Some(i) && s.panes[i].term.sink.kitty.get_image(g.image) is .Some(at) {
+            there = s.panes[i].term.sink.kitty.images[at].root_gen == g.gen
+        }
+        if !there { gone.push(g.id) }
+    }
+    s.conns[c].view[0].gallery.tidy(now, gone, mut out)
+    put_pictures(mut out, s.conns[c].view[0].gallery.shown, now, s.conns[c].view[0].gallery.again)
+    s.conns[c].view[0].gallery.shown = now.clone()
+    s.conns[c].view[0].gallery.again = false
+    if out.is_empty() { return 0 }
+    // Text and pictures change together, where the terminal can do that.
+    let text = s.scratch.len().saturating_sub(SYNC_OFF.len())
+    let whole = s.scratch.view_range(text, s.scratch.len()) == b"\x1b[?2026l"
+    if whole { s.scratch.truncate(text) }
+    s.scratch.push_bytes(out.view_of())
+    if whole { s.scratch.push_str(SYNC_OFF) }
+    out.len()
+}

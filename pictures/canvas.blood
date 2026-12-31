@@ -1,0 +1,83 @@
+/// Small pictures made of letters, and how to draw one on another. No I/O.
+namespace plasmux
+
+/// Pixels as 0xAARRGGBB, where 0 is nothing at all.
+pub struct Picture {
+    pub w: u64
+    pub h: u64
+    pub px: Vec<u32>
+}
+
+pub const SOLID: u32 = 0xff000000
+priv const LINE: u32 = 0xff1c1426
+
+pub fn blank(w: u64, h: u64) -> Picture { Picture { w, h, px: Vec.filled(w * h, 0) } }
+
+pub fn Picture.at(p: Picture, x: i64, y: i64) -> u32 {
+    if x < 0 || y < 0 || x >= p.w.to_i64() || y >= p.h.to_i64() { return 0 }
+    p.px[(y * p.w.to_i64() + x).to_u64()]
+}
+
+pub fn Picture.dot(mut p: Picture, x: i64, y: i64, c: u32) {
+    if x < 0 || y < 0 || x >= p.w.to_i64() || y >= p.h.to_i64() { return }
+    let i = (y * p.w.to_i64() + x).to_u64()
+    let share = c >> 24
+    if share == 255 { p.px[i] = c }
+    if share > 0 && share < 255 { p.px[i] = SOLID | mix(p.px[i] & 0xffffff, c & 0xffffff, share * 100 / 255) }
+}
+
+/// Puts `q` on `p` with its corner at `x`, `y`. What falls outside is left out.
+pub fn Picture.paste(mut p: Picture, q: Picture, x: i64, y: i64) {
+    for j in 0..q.h {
+        for i in 0..q.w { p.dot(x + i.to_i64(), y + j.to_i64(), q.px[j * q.w + i]) }
+    }
+}
+
+/// Draws rows of letters. A letter that `inks` does not know is left out.
+pub fn Picture.write(mut p: Picture, x: i64, y: i64, rows: [str], inks: [(u8, u32)]) {
+    for j in 0..rows.len() {
+        for i in 0..rows[j].len() {
+            for (letter, color) in inks {
+                if rows[j].byte(i) == letter { p.dot(x + i.to_i64(), y + j.to_i64(), SOLID | color) }
+            }
+        }
+    }
+}
+
+/// A dark line around everything, so that it stands out on any ground.
+pub fn Picture.outlined(p: Picture) -> Picture {
+    let out = p.clone()
+    for y in 0..p.h.to_i64() {
+        for x in 0..p.w.to_i64() {
+            if p.at(x, y) == 0 && (p.at(x - 1, y) | p.at(x + 1, y) | p.at(x, y - 1) | p.at(x, y + 1)) != 0 { out.dot(x, y, LINE) }
+        }
+    }
+    out
+}
+
+pub fn Picture.flipped(p: Picture) -> Picture {
+    let out = blank(p.w, p.h)
+    for y in 0..p.h {
+        for x in 0..p.w { out.px[y * p.w + p.w - 1 - x] = p.px[y * p.w + x] }
+    }
+    out
+}
+
+/// Grey and see-through.
+pub fn Picture.faded(p: Picture) -> Picture {
+    let out = p.clone()
+    for c in mut out.px {
+        if c == 0 { continue }
+        let grey = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10
+        c = 0xb0000000 | mix((grey << 16) | (grey << 8) | grey, 0x9fb4d8, 45)
+    }
+    out
+}
+
+/// Rows of letters as a picture of their own, with room for the line around it.
+pub fn drawing(rows: [str], inks: [(u8, u32)], line: bool) -> Picture {
+    let edge: u64 = if line { 1 } else { 0 }
+    let p = blank(rows[0].len() + 2 * edge, rows.len() + 2 * edge)
+    p.write(edge.to_i64(), edge.to_i64(), rows, inks)
+    if line { p.outlined() } else { p }
+}

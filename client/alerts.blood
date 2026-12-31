@@ -1,0 +1,48 @@
+/// The clipboard and the sounds of the machine that the person sits at.
+namespace plasmux
+
+/// Puts text on this person's clipboard. Every terminal is asked with OSC 52, which also works over
+/// SSH; Apple's Terminal does not know it, so a Mac is asked directly as well.
+pub fn set_clipboard(mut h: terminal.Host, text: str) needs { Screen } {
+    if text.len() == 0 { return }
+    let _ = h.write(terminal.clip_seq(text))
+    if !(std.os.target() is .MacOs) || std.sys.Env.var("SSH_CONNECTION") is .Some(_) { return }
+    pbcopy(text) ?? ()
+}
+
+priv fn pbcopy(text: str) needs { System } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.command("/usr/bin/pbcopy"), std.sys.SpawnOptions {
+        stdin: .Pipe, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+    })?
+    let wrote = try { child.write_all(text)?; true } catch { std.sys.IoError { .. } => false }
+    child.close_stdin()
+    let _ = child.close()?
+    if !wrote { fail std.sys.io(.BrokenPipe, "pbcopy") }
+}
+
+/// Plays one of the Mac's own sounds, or rings the terminal's bell. Over SSH only the bell reaches
+/// the person.
+priv fn sound_alert(mut h: terminal.Host, urgent: bool) needs { Screen } {
+    let how = read_sound()
+    if how == "off" { return }
+    if how == "on" && plays_sounds() && play_sound(urgent) { return }
+    let _ = h.write("\x07")
+}
+
+priv fn plays_sounds() -> bool needs { System } {
+    std.os.target() is .MacOs && std.sys.Env.var("SSH_CONNECTION") is .None
+}
+
+/// The shell leaves at once and the sound plays on, so that nobody's screen waits for it.
+priv fn play_sound(urgent: bool) -> bool needs { System } {
+    let name = if urgent { "Sosumi" } else { "Glass" }
+    let cmd = std.sys.command("/bin/sh")
+    cmd.args = ["-c", "/usr/bin/afplay /System/Library/Sounds/${name}.aiff &"]
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+            stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true,
+        })?
+        let _ = child.close()?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}

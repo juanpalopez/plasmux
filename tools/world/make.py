@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes world_art.blood, the pictures of `plasmux world`.
+"""Writes world/art.blood, the pictures of `plasmux world`.
 
 usage: python3 tools/world/make.py [PICTURE.png]
 
@@ -30,7 +30,7 @@ from heroes import (
 )
 from town import RAMP, C, H, W, h, main_map
 
-OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "world_art.blood")
+OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "world", "art.blood")
 
 
 def number(c):

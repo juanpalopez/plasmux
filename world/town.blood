@@ -1,0 +1,44 @@
+/// The town that the world is set in, by day and at dusk.
+namespace plasmux
+
+/// A light at dusk: where, and how far it reaches.
+priv const LIGHTS: [(i64, i64, i64); 8] = [
+    (186, 162, 26), (262, 162, 26), (262, 106, 24), (186, 106, 24), (146, 172, 24), (284, 172, 24), (111, 214, 40), (108, 98, 34),
+]
+
+/// Windows, flames and lamps, which dusk leaves as they are.
+priv const GLOWS: [u32; 4] = [0xffd873, 0xfff0b0, 0xfbe07c, 0xfff6c4]
+
+/// The town by day or at dusk, or nothing when its data is damaged.
+pub fn town(dusk: bool) -> Picture {
+    let p = blank(TOWN_W, TOWN_H)
+    let packed: Vec<u8> = std.enc.base64_decode_vec(TOWN, .Standard) ?? []
+    let all: Vec<u8> = std.compress.deflate.inflate_raw(packed.view_of(), TOWN_W * TOWN_H) ?? []
+    if all.len() != TOWN_W * TOWN_H { return p }
+    for i in 0..all.len() {
+        let c = TOWN_COLORS[std.num.min<u64>(all[i].to_u64(), TOWN_COLORS.len() - 1)]
+        p.px[i] = SOLID | if dusk { at_dusk(c, (i % TOWN_W).to_i64(), (i / TOWN_W).to_i64()) } else { c }
+    }
+    p
+}
+
+priv fn at_dusk(c: u32, x: i64, y: i64) -> u32 {
+    for g in GLOWS {
+        if g == c { return c }
+    }
+    // In steps, as a painter with few colours would.
+    let lit: u32 = 0
+    for (lx, ly, reach) in LIGHTS {
+        let dx = x - lx
+        let dy = (y - ly) * 115 / 100
+        let far = dx * dx + dy * dy
+        for step in 1i64..=3 {
+            let r = reach * 13 * (5 - step) / 50
+            if far <= r * r { lit = std.num.max<u32>(lit, step.to_u32()) }
+        }
+    }
+    let red = ((c >> 16) & 255) * (52 + lit * 16) / 100
+    let green = ((c >> 8) & 255) * (52 + lit * 12) / 100
+    let blue = (c & 255) * (80 + lit * 2) / 100
+    (std.num.min<u32>(red, 255) << 16) | (std.num.min<u32>(green, 255) << 8) | std.num.min<u32>(blue, 255)
+}

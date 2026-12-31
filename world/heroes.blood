@@ -1,0 +1,332 @@
+/// The world: every agent as a hero in a small town, who walks to where its work is. This is what
+/// happens there; `world/screen.blood` shows it and `world/play.blood` runs it. No I/O.
+namespace plasmux
+
+/// How long each picture of what stands still stays, and of what walks.
+pub const REST_MS: u64 = 400
+pub const WALK_MS: u64 = 100
+/// How far a hero walks in one of those, in pixels of the town.
+priv const STRIDE: i64 = 5
+
+/// A place in the town, in its pixels. For a hero it is where the feet are.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub x: i64
+    pub y: i64
+}
+
+// Where the roads meet, and then where the road from the south comes in.
+priv const CROSSINGS: [(i64, i64); 9] = [
+    (118, 146), (186, 152), (224, 184), (264, 150), (334, 148), (224, 208), (140, 216), (312, 214), (206, 240),
+]
+
+priv const PLAZA: u64 = 2
+priv const SOUTH: u64 = 9
+priv const SOUTH_AT: Spot = Spot { x: 224, y: 268 }
+/// The next crossing on the way from each to the plaza.
+priv const TO_PLAZA: [u64; 10] = [1, 2, 2, 2, 3, 2, 5, 5, 5, 5]
+
+priv const FORGE: [(i64, i64); 10] = [
+    (49, 121), (81, 121), (109, 137), (45, 141), (77, 143), (111, 121), (79, 121), (139, 137), (75, 141), (107, 143),
+]
+
+priv const FOUNTAIN: [(i64, i64); 9] = [
+    (204, 184), (244, 184), (224, 196), (172, 164), (276, 164), (172, 182), (274, 184), (204, 206), (246, 208),
+]
+
+priv const TREASURE: [(i64, i64); 6] = [(356, 162), (334, 160), (378, 164), (316, 156), (345, 174), (368, 178)]
+priv const CAMP: [(i64, i64); 7] = [(90, 214), (133, 218), (128, 202), (94, 202), (111, 197), (122, 232), (148, 206)]
+priv const TENT: [(i64, i64); 6] = [(302, 224), (336, 226), (370, 224), (319, 243), (353, 243), (290, 236)]
+priv const GRAVES: [(i64, i64); 6] = [(152, 248), (176, 246), (164, 266), (188, 266), (140, 256), (200, 252)]
+
+priv fn crossing(i: u64) -> Spot {
+    if i == SOUTH { return SOUTH_AT }
+    Spot { x: CROSSINGS[i].0, y: CROSSINGS[i].1 }
+}
+
+/// The crossing beside the place where heroes in this state are.
+priv fn gate(s: AgentState) -> u64 {
+    match s {
+        .Working => 0,
+        .Blocked => PLAZA,
+        .Done => 4,
+        .Idle => 6,
+        .Failed => 7,
+        .Unknown => 8,
+    }
+}
+
+/// Where the hero at `slot` of a place stands. More than there is room for stand close together.
+priv fn stand(s: AgentState, slot: u64) -> Spot {
+    let all: [(i64, i64)] = match s {
+        .Working => FORGE,
+        .Blocked => FOUNTAIN,
+        .Done => TREASURE,
+        .Idle => CAMP,
+        .Failed => TENT,
+        .Unknown => GRAVES,
+    }
+    let (x, y) = all[slot % all.len()]
+    let round = (slot / all.len() % 4).to_i64()
+    Spot { x: x + round * 5, y: y + round * 3 }
+}
+
+/// The crossings from one to another, both included. Every road leads to the plaza.
+pub fn way(from: u64, to: u64) -> Vec<u64> {
+    let up: Vec<u64> = [from]
+    while up[up.len() - 1] != PLAZA { up.push(TO_PLAZA[up[up.len() - 1]]) }
+    let down: Vec<u64> = [to]
+    while down[down.len() - 1] != PLAZA { down.push(TO_PLAZA[down[down.len() - 1]]) }
+    // What both have at the end is only walked as far as where they meet.
+    while up.len() > 1 && down.len() > 1 && up[up.len() - 2] == down[down.len() - 2] {
+        let _ = up.pop() ?? 0
+        let _ = down.pop() ?? 0
+    }
+    for i in 1..down.len() { up.push(down[down.len() - 1 - i]) }
+    up
+}
+
+@derive(Copy, Eq, Show)
+pub enum Facing { Down, Up, Left, Right }
+
+pub struct Hero {
+    pub pane: u64
+    pub name: str
+    pub program: str
+    pub state: AgentState
+    /// What it said along with its state.
+    pub message: str
+    pub place: str
+    /// Since when it has been in this state, in milliseconds of the caller's clock.
+    pub since: u64
+    pub at: Spot
+    pub facing: Facing
+    /// Where it still has to walk to, the next first.
+    pub path: Vec<Spot>
+    pub slot: u64
+    pub steps: u64
+    /// Its pane has closed, so it walks out of town.
+    pub leaving: bool
+}
+
+pub struct World {
+    pub heroes: Vec<Hero>
+    /// The pane of the hero that a person looks at, or 0.
+    pub chosen: u64
+    pub beat: u64
+    /// The corner of the town that shows.
+    pub eye: Spot
+    pub begun: bool
+}
+
+pub fn new_world() -> World { World { heroes: [], chosen: 0, beat: 0, eye: Spot { x: 0, y: 0 }, begun: false } }
+
+pub fn World.index(w: World, pane: u64) -> Option<u64> {
+    for i in 0..w.heroes.len() {
+        if w.heroes[i].pane == pane && !w.heroes[i].leaving { return .Some(i) }
+    }
+    .None
+}
+
+priv fn free_slot(w: World, pane: u64, s: AgentState) -> u64 {
+    let slot: u64 = 0
+    loop {
+        let taken = false
+        for h in w.heroes {
+            if h.pane != pane && !h.leaving && h.state == s && h.slot == slot { taken = true }
+        }
+        if !taken { return slot }
+        slot += 1
+    }
+}
+
+priv fn apart(a: Spot, b: Spot) -> i64 { (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) }
+
+/// Sends a hero from where it is to `to`, along the roads.
+priv fn send_off(mut h: Hero, gate: u64, to: Spot) {
+    let from: u64 = SOUTH
+    for i in 0..CROSSINGS.len() {
+        if apart(h.at, crossing(i)) < apart(h.at, crossing(from)) { from = i }
+    }
+    h.path.clear()
+    for i in way(from, gate) { h.path.push(crossing(i)) }
+    h.path.push(to)
+}
+
+priv fn place_text(p: PaneInfo) -> str {
+    let dir = plain_label(leaf(p.cwd), 40)
+    if p.branch.len() > 0 { "${dir} (${plain_label(p.branch, 60)})" } else { dir }
+}
+
+/// Takes in how the panes are now. Whoever is there at first already stands in their place;
+/// everyone after that comes up the road.
+pub fn World.hear(mut w: World, panes: Vec<PaneInfo>, now_ms: u64) {
+    for i in 0..w.heroes.len() {
+        let there = false
+        for p in panes {
+            if p.id == w.heroes[i].pane && p.agent { there = true }
+        }
+        if there || w.heroes[i].leaving { continue }
+        w.heroes[i].leaving = true
+        send_off(mut w.heroes[i], SOUTH, SOUTH_AT)
+    }
+    for p in panes {
+        if !p.agent { continue }
+        let state = agent_state(p.state) ?? .Unknown
+        let i = w.index(p.id) ?? w.heroes.len()
+        let new = i == w.heroes.len()
+        if new {
+            w.heroes.push(Hero {
+                pane: p.id, name: "", program: "", state, message: "", place: "", since: 0, at: SOUTH_AT, facing: .Up, path: [], slot: 0,
+                steps: 0, leaving: false,
+            })
+        }
+        if new || w.heroes[i].state != state {
+            w.heroes[i].state = state
+            w.heroes[i].slot = free_slot(w, p.id, state)
+            let to = stand(state, w.heroes[i].slot)
+            if w.begun { send_off(mut w.heroes[i], gate(state), to) } else { w.heroes[i].at = to }
+        }
+        w.heroes[i].name = plain_label(p.title, 40)
+        w.heroes[i].program = plain_label(p.program, 40)
+        w.heroes[i].message = plain_label(p.message, 400)
+        w.heroes[i].place = place_text(p)
+        w.heroes[i].since = now_ms.saturating_sub(p.state_ms)
+    }
+    w.begun = true
+    if w.index(w.chosen) is .None { w.chosen = w.first(panes) }
+}
+
+/// Whom to look at first: who has waited longest for a person, or else who is in front.
+priv fn World.first(w: World, panes: Vec<PaneInfo>) -> u64 {
+    let best: Option<u64> = .None
+    for i in 0..w.heroes.len() {
+        let h = w.heroes[i]
+        if !h.state.is_urgent() || h.leaving { continue }
+        let .Some(b) = best else {
+            best = .Some(i)
+            continue
+        }
+        let o = w.heroes[b]
+        if h.state.urgency() > o.state.urgency() || (h.state == o.state && h.since < o.since) { best = .Some(i) }
+    }
+    if best is .Some(i) { return w.heroes[i].pane }
+    for p in panes {
+        if p.active && w.index(p.id) is .Some(_) { return p.id }
+    }
+    for h in w.heroes {
+        if !h.leaving { return h.pane }
+    }
+    0
+}
+
+/// The next hero that stands still until a person comes, after the chosen one and going round.
+pub fn World.next_urgent(w: World) -> Option<u64> {
+    let from = w.index(w.chosen) ?? 0
+    let n = w.heroes.len()
+    for k in 1..n + 1 {
+        let h = w.heroes[(from + k) % n]
+        if h.state.is_urgent() && !h.leaving { return .Some(h.pane) }
+    }
+    .None
+}
+
+/// The nearest hero in a direction, or the chosen one again.
+pub fn World.toward(w: World, dir: Facing) -> u64 {
+    let .Some(from) = w.index(w.chosen) else { return w.chosen }
+    let a = w.heroes[from].at
+    let best = w.chosen
+    let least: i64 = std.i64.MAX
+    for h in w.heroes {
+        if h.leaving || h.pane == w.chosen { continue }
+        let dx = h.at.x - a.x
+        let dy = h.at.y - a.y
+        let (ahead, aside): (i64, i64) = match dir {
+            .Left => (0 - dx, dy),
+            .Right => (dx, dy),
+            .Up => (0 - dy, dx),
+            .Down => (dy, dx),
+        }
+        if ahead <= 0 || aside.abs() > ahead * 3 { continue }
+        let far = ahead + aside.abs() * 2
+        if far < least {
+            least = far
+            best = h.pane
+        }
+    }
+    best
+}
+
+/// The hero `by` places further on in the order of the tabs, going round.
+pub fn World.along(w: World, by: i64) -> u64 {
+    let all: Vec<u64> = []
+    for h in w.heroes {
+        if !h.leaving { all.push(h.pane) }
+    }
+    for i in 0..all.len() {
+        let n = all.len().to_i64()
+        if all[i] == w.chosen { return all[((i.to_i64() + by + n) % n).to_u64()] }
+    }
+    w.chosen
+}
+
+pub fn World.is_walking(w: World) -> bool {
+    for h in w.heroes {
+        if !h.path.is_empty() { return true }
+    }
+    false
+}
+
+/// Moves everyone who walks one step on.
+pub fn World.step(mut w: World) {
+    for h in mut w.heroes {
+        if h.path.is_empty() { continue }
+        h.steps += 1
+        let left = STRIDE
+        while left > 0 && !h.path.is_empty() {
+            let to = h.path[0]
+            let far = apart(h.at, to).to_u64().isqrt().to_i64()
+            let dx = to.x - h.at.x
+            let dy = to.y - h.at.y
+            if far <= left {
+                h.at = to
+                h.path.drop_front(1)
+                left -= std.num.max<i64>(far, 1)
+                continue
+            }
+            h.facing = if dx.abs() >= dy.abs() { if dx < 0 { .Left } else { .Right } } else if dy < 0 { .Up } else { .Down }
+            h.at = Spot { x: h.at.x + round_div(dx * left, far), y: h.at.y + round_div(dy * left, far) }
+            left = 0
+        }
+    }
+    w.heroes.retain(|h| !h.leaving || !h.path.is_empty())
+}
+
+priv fn round_div(a: i64, b: i64) -> i64 { if a < 0 { 0 - (b / 2 - a) / b } else { (a + b / 2) / b } }
+
+/// Has the eye follow the chosen hero, so that it stays away from the edges of a view of `vw` by
+/// `vh` pixels. Returns whether it is still on its way.
+pub fn World.look(mut w: World, vw: u64, vh: u64, at_once: bool) -> bool {
+    let to = w.eye
+    let (w1, h1) = (vw.to_i64(), vh.to_i64())
+    if w.index(w.chosen) is .Some(i) {
+        let a = w.heroes[i].at
+        // The middle third is free to walk in.
+        to.x = std.num.clamp<i64>(to.x, a.x - w1 * 2 / 3, a.x - w1 / 3)
+        to.y = std.num.clamp<i64>(to.y, a.y - 12 - h1 * 3 / 5, a.y - 12 - h1 * 2 / 5)
+        if at_once { to = Spot { x: a.x - w1 / 2, y: a.y - 12 - h1 / 2 } }
+    }
+    to.x = std.num.clamp<i64>(to.x, 0, std.num.max<i64>(TOWN_W.to_i64() - w1, 0))
+    to.y = std.num.clamp<i64>(to.y, 0, std.num.max<i64>(TOWN_H.to_i64() - h1, 0))
+    if at_once { w.eye = to }
+    let was = w.eye
+    w.eye = Spot { x: ease(was.x, to.x), y: ease(was.y, to.y) }
+    w.eye != to
+}
+
+/// A third of the way, and at least a few pixels.
+priv fn ease(from: i64, to: i64) -> i64 {
+    let d = to - from
+    if d.abs() <= 3 { return to }
+    from + if d < 0 { std.num.min<i64>(d / 3, -3) } else { std.num.max<i64>(d / 3, 3) }
+}

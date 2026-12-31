@@ -1,0 +1,265 @@
+/// Puts the world on a screen: the town, its names and boxes, as letters or as real pictures. No I/O.
+namespace plasmux
+
+/// The least room it can be shown in.
+pub const WORLD_COLS: u64 = 26
+pub const WORLD_ROWS: u64 = 13
+
+/// Pictures that have been drawn before.
+pub struct Album {
+    pub all: Vec<(Art, Picture)>
+}
+
+pub fn Album.find(mut a: Album, art: Art) -> u64 {
+    for i in 0..a.all.len() {
+        if a.all[i].0 == art { return i }
+    }
+    a.all.push((art, paint_art(art)))
+    a.all.len() - 1
+}
+
+/// The part of the town that shows, as one picture of `vw` by `vh`.
+pub fn World.scene(w: World, land: Picture, mut album: Album, vw: u64, vh: u64) -> Picture {
+    let c = blank(vw, vh)
+    for y in 0..vh {
+        for x in 0..vw {
+            let here = land.at(x.to_i64() + w.eye.x, y.to_i64() + w.eye.y)
+            c.px[y * vw + x] = if here == 0 { SOLID } else { here }
+        }
+    }
+    for p in w.pieces() {
+        let i = album.find(p.art)
+        c.paste(album.all[i].1, p.x - w.eye.x, p.y - w.eye.y)
+    }
+    c
+}
+
+/// Copies a picture to the grid in half blocks, two pixels to a cell.
+pub fn draw_half(mut g: terminal.Grid, r: Rect, c: Picture) {
+    for row in 0..std.num.min<u64>(c.h / 2, r.h) {
+        let x: u64 = 0
+        while x < std.num.min<u64>(c.w, r.w) {
+            let up = c.px[row * 2 * c.w + x]
+            let down = c.px[(row * 2 + 1) * c.w + x]
+            let look = terminal.style_fg_bg(hex(up & 0xffffff), hex(down & 0xffffff))
+            let _ = terminal.put_str_clipped(mut g, r.x + x, r.y + row, 1, if up == down { " " } else { "▀" }, look)
+            x += 1
+        }
+    }
+}
+
+/// How the town's pixels fall on the cells: each is `scale` pixels of the screen wide, and a cell
+/// is `cell` of those.
+@derive(Copy, Eq, Show)
+pub struct Lens {
+    pub scale: u64
+    pub cell: CellSize
+}
+
+/// Half blocks: a cell is one pixel wide and two high.
+pub const HALF: Lens = Lens { scale: 1, cell: CellSize { w: 1, h: 2 } }
+
+/// The whole pixels that fill an area with the town and never leave a gap, so that they stay sharp.
+pub fn lens_for(area: Rect, cell: CellSize) -> Lens {
+    let across = (area.w * cell.w + TOWN_W - 1) / TOWN_W
+    let down = (area.h * cell.h + TOWN_H - 1) / TOWN_H
+    Lens { scale: std.num.clamp<u64>(std.num.max<u64>(across, down), 2, 8), cell }
+}
+
+/// How many of the town's pixels show in an area.
+pub fn Lens.view(l: Lens, area: Rect) -> (u64, u64) { ((area.w * l.cell.w + l.scale - 1) / l.scale, (area.h * l.cell.h + l.scale - 1) / l.scale) }
+
+/// The area for the town, and the box below it.
+pub fn world_areas(cols: u64, rows: u64) -> (Rect, Rect) {
+    let h: u64 = if rows >= 30 && cols >= 56 { 8 } else { 5 }
+    // A terminal may be smaller than any of this.
+    let top = rows.saturating_sub(h)
+    (Rect { x: 0, y: 0, w: cols, h: top }, Rect { x: 0, y: top, w: cols, h: rows - top })
+}
+
+/// Writes each hero's name at its feet, the chosen one's and the urgent ones first, and leaves out
+/// those that would cover another. The ground of each covers the picture behind it. One who is out
+/// of sight has the name at the edge, with an arrow.
+pub fn World.draw_names(w: World, mut g: terminal.Grid, t: Theme, area: Rect, l: Lens, mut hits: Vec<Hit>) {
+    for round in 0u64..3 {
+        for h in w.heroes {
+            let first: u64 = if h.pane == w.chosen { 0 } else if h.state.is_urgent() { 1 } else { 2 }
+            if first != round || h.leaving { continue }
+            let name = plain_label(h.name, 18)
+            let (right, low) = (area.w.to_i64(), area.h.to_i64())
+            let mid = (h.at.x - w.eye.x) * l.scale.to_i64() / l.cell.w.to_i64()
+            let row = ((h.at.y + 2 - w.eye.y) * l.scale.to_i64() + l.cell.h.to_i64() - 1) / l.cell.h.to_i64()
+            let head = ((h.at.y - 12 - w.eye.y) * l.scale.to_i64()) / l.cell.h.to_i64()
+            let text = if mid < 0 { " ◂ ${name} " } else if mid >= right { " ${name} ▸ " } else if head < 0 { " ▴ ${name} " } else if head >= low { " ▾ ${name} " } else { " ${name} " }
+            let wide = std.text.str_width(text)
+            if wide + 2 > area.w { continue }
+            let col = std.num.clamp<i64>(mid - wide.to_i64() / 2, 0, right - wide.to_i64())
+            row = std.num.clamp<i64>(row, 0, low - 1)
+            let r = Rect { x: area.x + col.to_u64(), y: area.y + row.to_u64(), w: wide, h: 1 }
+            let covered = false
+            for o in hits {
+                if o.rect.y == r.y && r.x < o.rect.x + o.rect.w && o.rect.x < r.x + r.w { covered = true }
+            }
+            if covered { continue }
+            let look = if first == 0 { bold(t.on_accent, t.accent) } else if first == 1 { bold(t.on_alert, t.alert) } else { ink(t.text, t.ground) }
+            let _ = terminal.put_str(mut g, r.x, r.y, text, look)
+            hits.push(Hit { rect: r, target: .Pane(h.pane) })
+        }
+    }
+}
+
+/// The hero at a cell, if there is one: its name, or the one in front there. `area` is where the town
+/// is drawn, and empty when there is only a list.
+pub fn World.hero_at(w: World, col: u64, row: u64, area: Rect, l: Lens, hits: Vec<Hit>) -> Option<u64> {
+    for h in hits {
+        if h.rect.contains(col, row) && h.target is .Pane(p) { return .Some(p) }
+    }
+    if !area.contains(col, row) { return .None }
+    let x = ((col * 2 + 1) * l.cell.w / (2 * l.scale)).to_i64() + w.eye.x
+    let y = ((row * 2 + 1) * l.cell.h / (2 * l.scale)).to_i64() + w.eye.y
+    let found: Option<u64> = .None
+    let front: i64 = -1
+    for h in w.heroes {
+        if h.leaving || (x - h.at.x).abs() > 9 || y > h.at.y + 1 || y < h.at.y - 24 || h.at.y < front { continue }
+        front = h.at.y
+        found = .Some(h.pane)
+    }
+    found
+}
+
+/// What an agent that sent no message has to say.
+priv fn plain_speech(s: AgentState) -> str {
+    match s {
+        .Unknown => "I have not said what I am doing.",
+        .Idle => "Resting by the fire. Give me something to do.",
+        .Working => "Hard at work at the forge.",
+        .Blocked => "I cannot go on without you.",
+        .Done => "The work is done. Come and look.",
+        .Failed => "I stopped on an error.",
+    }
+}
+
+/// The box that says who is chosen and what they said.
+pub fn World.draw_box(w: World, mut g: terminal.Grid, t: Theme, r: Rect, now_ms: u64, colours: bool) {
+    terminal.clear_rect(mut g, area_of(r), ink(t.text, t.ground))
+    terminal.draw_box(mut g, area_of(r), .Single, ink(t.accent, t.ground))
+    let keys = if w.heroes.is_empty() { " q close " } else { " arrows look   enter go   a next that needs you   q close " }
+    if keys.len() + 4 < r.w { let _ = terminal.put_str(mut g, r.x + 2, r.y + r.h - 1, keys, ink(t.quiet, t.ground)) }
+    let .Some(i) = w.index(w.chosen) else {
+        let _ = terminal.put_str_fit(mut g, r.x + 2, r.y, r.w - 4, " Nobody here yet ", bold(t.accent, t.ground), .Right)
+        let _ = terminal.put_str_fit(mut g, r.x + 2, r.y + 1, r.w - 4, "Start an agent in any pane, for example claude, and it walks into town.", ink(t.text, t.ground), .Right)
+        return
+    }
+    let h = w.heroes[i]
+    let x = r.x + 2
+    if r.h >= 8 && colours {
+        let (hat, _) = dyes_of(h.pane)
+        let face = blank(14, 12)
+        for k in 0..face.px.len() { face.px[k] = SOLID | if t.light { 0xa5cc62 } else { 0x3a5aa8 } }
+        face.write(0, 0, head_art(head_of(h.program), false), inks_of(DYES[hat.to_u64()], head_of(h.program), false).view_of())
+        draw_half(mut g, Rect { x, y: r.y + 1, w: 14, h: 6 }, face)
+        x += 16
+    }
+    let room = r.x + r.w - 2 - x
+    let _ = terminal.put_str_fit(mut g, x, r.y, room, " ${h.name} ", bold(t.accent, t.ground), .Right)
+    draw_mark(mut g, x, r.y + 1, h.state, state_style(t, h.state, t.ground))
+    let age = if h.state == .Unknown { "" } else { " for ${age_text(now_ms.saturating_sub(h.since) * 1_000_000)}" }
+    let facts = "${h.state.name()}${age}  ·  ${h.program}  ·  ${h.place}"
+    let _ = terminal.put_str_fit(mut g, x + 4, r.y + 1, room.saturating_sub(4), facts, ink(t.quiet, t.ground), .Right)
+    let says = wrapped(if h.message.len() > 0 { h.message } else { plain_speech(h.state) }, room, r.h - 3)
+    for k in 0..says.len() { let _ = terminal.put_str_fit(mut g, x, r.y + 2 + k, room, says[k], ink(t.text, t.ground), .Right) }
+}
+
+/// Text in lines of at most `wide` cells, broken between words. The last line has what is left.
+pub fn wrapped(text: str, wide: u64, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let line = ""
+    for word in text.split(" ") {
+        if word.len() == 0 { continue }
+        if line.len() > 0 && out.len() + 1 < most && std.text.str_width(line) + 1 + std.text.str_width(word) > wide {
+            out.push(line)
+            line = ""
+        }
+        if line.len() > 0 { line.push(" ") }
+        line.push(word)
+    }
+    out.push(line)
+    out
+}
+
+/// For a terminal without colours: everyone by name and state, one to a line.
+pub fn World.draw_list(w: World, mut g: terminal.Grid, t: Theme, area: Rect, mut hits: Vec<Hit>) {
+    let y = area.y
+    for h in w.heroes {
+        if y >= area.y + area.h { break }
+        if h.leaving { continue }
+        let mark = if h.pane == w.chosen { ">" } else { " " }
+        let _ = terminal.put_str_fit(mut g, area.x + 1, y, area.w - 2, "${mark} ${h.state.mark()} ${h.name}  ${h.state.name()}", ink(t.text, t.ground), .Right)
+        hits.push(Hit { rect: Rect { x: area.x, y, w: area.w, h: 1 }, target: .Pane(h.pane) })
+        y += 1
+    }
+}
+
+/// Pictures of ours have numbers from here, to stay away from those of other programs.
+priv const FIRST_ID: u32 = 1_886_151_000
+priv const MOST_IDS: u64 = 4000
+
+/// What a terminal that shows pictures has of us.
+pub struct Stage {
+    pub sent: u64
+    pub shown: Vec<Shown>
+    /// How large the pictures it has are, or 0 when it has none.
+    pub scale: u64
+}
+
+pub fn new_stage() -> Stage { Stage { sent: 0, shown: [], scale: 0 } }
+
+/// Shows the town in an area at the terminal's corner. The land itself is sent only once.
+pub fn World.stage(w: World, mut st: Stage, land: Picture, mut album: Album, area: Rect, l: Lens, mut out: std.bytes.Bytes) {
+    if st.scale != l.scale || album.all.len() > MOST_IDS {
+        clear_stage(mut st, mut out)
+        album.all.clear()
+        send_picture(mut out, FIRST_ID, png(land, l.scale).view_of())
+        st.scale = l.scale
+    }
+    let now: Vec<Shown> = []
+    let frame = (area.w * l.cell.w, area.h * l.cell.h)
+    let k = l.scale.to_i64()
+    if clip(0 - w.eye.x * k, 0 - w.eye.y * k, TOWN_W * l.scale, TOWN_H * l.scale, frame) is .Some(p) { now.push(Shown { id: FIRST_ID, no: 1, ..p }) }
+    for q in w.pieces() {
+        let i = album.find(q.art)
+        while st.sent < album.all.len() {
+            send_picture(mut out, FIRST_ID + 1 + st.sent.to_u32(), png(album.all[st.sent].1, l.scale).view_of())
+            st.sent += 1
+        }
+        let pic = album.all[i].1
+        if clip((q.x - w.eye.x) * k, (q.y - w.eye.y) * k, pic.w * l.scale, pic.h * l.scale, frame) is .Some(p) {
+            now.push(Shown { id: FIRST_ID + 1 + i.to_u32(), no: q.who, near: 1 + q.near * 8 + (q.who % 8).to_u64(), ..p })
+        }
+    }
+    place_pictures(mut out, st.shown, now, l.cell)
+    st.shown = now
+}
+
+/// Takes everything of ours off the terminal.
+pub fn clear_stage(mut st: Stage, mut out: std.bytes.Bytes) {
+    if st.scale != 0 {
+        for i in 0..st.sent + 1 { drop_picture(mut out, FIRST_ID + i.to_u32()) }
+    }
+    st.shown.clear()
+    st.sent = 0
+    st.scale = 0
+}
+
+/// The part of a picture that falls inside `frame`.
+priv fn clip(x: i64, y: i64, w: u64, h: u64, frame: (u64, u64)) -> Option<Shown> {
+    let left = std.num.max<i64>(x, 0)
+    let top = std.num.max<i64>(y, 0)
+    let right = std.num.min<i64>(x + w.to_i64(), frame.0.to_i64())
+    let bottom = std.num.min<i64>(y + h.to_i64(), frame.1.to_i64())
+    if left >= right || top >= bottom { return .None }
+    .Some(Shown {
+        id: 0, no: 0, x: left.to_u64(), y: top.to_u64(), from_x: (left - x).to_u64(), from_y: (top - y).to_u64(),
+        w: (right - left).to_u64(), h: (bottom - top).to_u64(), near: 0,
+    })
+}

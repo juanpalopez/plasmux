@@ -1,0 +1,109 @@
+/// Draws the sidebar and the status bar.
+namespace plasmux
+
+/// Two lines in the sidebar: a sign, a name with a word at its right, and where it is.
+priv fn draw_side_row(
+    mut g: terminal.Grid, box: Rect, t: Theme, state: AgentState, name: str, word: str, detail: str, active: bool,
+) {
+    let bg = if active { t.chosen } else { t.ground }
+    // A theme with no ground of its own shows the chosen row by its name.
+    let fg = if active && t.chosen == t.ground { t.accent } else { t.text }
+    terminal.clear_rect(mut g, area_of(box), ink(t.text, bg))
+    if state != .Unknown || word == state.name() { draw_mark(mut g, box.x, box.y, state, state_style(t, state, bg)) }
+    let word_w = word.len() + 1
+    let _ = terminal.put_str_fit(mut g, box.x + 4, box.y, box.w - 5 - word_w, name, bold(fg, bg), .Right)
+    let word_style = if word == state.name() { state_style(t, state, bg) } else { ink(t.quiet, bg) }
+    let _ = terminal.put_str(mut g, box.x + box.w - word_w, box.y, word, word_style)
+    let _ = terminal.put_str_fit(mut g, box.x + 4, box.y + 1, box.w - 5, detail, ink(t.quiet, bg), .Right)
+}
+
+/// Agents first, the ones that need a person on top, and then the tabs.
+pub fn draw_sidebar(mut g: terminal.Grid, r: Rect, chrome: Chrome, mut hits: Vec<Hit>) {
+    if r.w < SIDEBAR_LEAST || r.h == 0 { return }
+    let t = chrome.theme
+    terminal.push_clip(mut g, area_of(r))
+    terminal.clear_rect(mut g, area_of(r), ink(t.text, t.ground))
+    let bottom = r.y + r.h
+    // Rows get air between them while there is room for it.
+    let agents = chrome.rows.len()
+    let step: u64 = if (agents + chrome.tabs.len()) * 3 + 6 <= r.h { 3 } else { 2 }
+    let y = r.y
+    if agents > 0 {
+        y = side_heading(mut g, r, y, step, "Agents", t)
+        for row in chrome.rows {
+            if y + 2 > bottom { break }
+            let box = Rect { x: r.x, y, w: r.w, h: 2 }
+            draw_side_row(mut g, box, t, row.state, row.name, row.state.name(), row.detail, row.active)
+            hits.push(Hit { rect: box, target: .Pane(row.pane) })
+            y += step
+        }
+        if step == 2 { y += 1 }
+    }
+    if y + 3 <= bottom {
+        y = side_heading(mut g, r, y, step, "Tabs", t)
+        for i in 0..chrome.tabs.len() {
+            if y + 2 > bottom { break }
+            let n = i + 1
+            let box = Rect { x: r.x, y, w: r.w, h: 2 }
+            let tab = chrome.tabs[i]
+            draw_side_row(mut g, box, t, tab.state, tab.name, "${n}", tab.place, tab.active)
+            hits.push(Hit { rect: box, target: .Tab(i) })
+            y += step
+        }
+    }
+    terminal.pop_clip(mut g)
+}
+
+/// Draws a heading and returns the row under it.
+priv fn side_heading(mut g: terminal.Grid, r: Rect, y: u64, step: u64, text: str, t: Theme) -> u64 {
+    let _ = terminal.put_str_clipped(mut g, r.x + 1, y, r.w - 2, text, ink(t.quiet, t.ground))
+    y + step - 1
+}
+
+pub fn draw_status(mut g: terminal.Grid, r: Rect, chrome: Chrome, mut hits: Vec<Hit>) {
+    if r.is_empty() { return }
+    let t = chrome.theme
+    let bg = if chrome.alert { t.alert } else { t.accent }
+    let fg = if chrome.alert { t.on_alert } else { t.on_accent }
+    terminal.clear_rect(mut g, area_of(r), ink(fg, bg))
+    if chrome.note.len() > 0 {
+        let _ = terminal.put_str_fit(mut g, r.x + 1, r.y, r.w.saturating_sub(2), chrome.note, bold(fg, bg), .Right)
+        return
+    }
+    let right = r.x + r.w
+    if chrome.blocked > 0 {
+        let word = if chrome.blocked == 1 { " 1 needs you " } else { " ${chrome.blocked} need you " }
+        if r.w > word.len() + 20 {
+            right -= word.len()
+            let _ = terminal.put_str(mut g, right, r.y, word, bold(t.on_alert, t.alert))
+            hits.push(Hit { rect: Rect { x: right, y: r.y, w: word.len(), h: 1 }, target: .Blocked })
+            right -= 1
+        }
+    }
+    let x = r.x + 1
+    let head = if chrome.armed { chrome.prefix } else { chrome.session }
+    x = terminal.put_str_fit(mut g, x, r.y, 20, head, bold(fg, bg), .Right) + 1
+    for i in 0..chrome.tabs.len() {
+        let n = i + 1
+        let tab = chrome.tabs[i]
+        if x + 6 >= right { return }
+        let look = if tab.active && t.plain {
+            terminal.style_full(fg, bg, terminal.Attr { bits: terminal.ATTR_BOLD.bits | terminal.ATTR_UNDERLINE.bits })
+        } else if tab.active {
+            bold(t.text, t.ground)
+        } else {
+            bold(fg, bg)
+        }
+        let marked = tab.state.urgency() > 1
+        let room = std.num.min<u64>(right - x, 28) - if marked { 3 } else { 0 }
+        let end = terminal.put_str_fit(mut g, x, r.y, room, " ${n} ${tab.name} ", look, .Right)
+        if marked {
+            draw_mark(mut g, end, r.y, tab.state, if tab.state.is_urgent() { bold(t.on_alert, t.alert) } else { look })
+            end += 3
+        }
+        hits.push(Hit { rect: Rect { x, y: r.y, w: end - x, h: 1 }, target: .Tab(i) })
+        x = end
+    }
+    let hint = "${chrome.prefix} ? for keys "
+    if x + hint.len() + 4 < right { let _ = terminal.put_str(mut g, right - hint.len(), r.y, hint, ink(fg, bg)) }
+}

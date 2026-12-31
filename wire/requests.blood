@@ -1,0 +1,66 @@
+/// The commands and answers that travel as JSON inside frames.
+namespace plasmux
+
+/// One command from the command line. Fields that a command does not use keep their defaults.
+@derive(Eq, Show, std.Json)
+pub struct Request {
+    pub version: u32 = PROTOCOL
+    pub cmd: str
+    pub pane: u64 = 0
+    pub text: str = ""
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub state: str = ""
+    pub place: str = ""
+    pub lines: u64 = 0
+    pub enter: bool = false
+    /// The pane that `tell` says it runs in. The server finds out for itself which one that is.
+    pub near: u64 = 0
+}
+
+@derive(Eq, Show, std.Json)
+pub struct PaneInfo {
+    pub id: u64
+    pub tab: u64
+    pub title: str
+    pub cwd: str
+    pub state: str
+    pub message: str
+    pub pid: u32
+    pub cols: u64
+    pub rows: u64
+    pub active: bool
+    /// What it runs, and the git branch it is on, or "".
+    pub program: str = ""
+    pub branch: str = ""
+    /// Is, or has been, an agent.
+    pub agent: bool = false
+    /// How long it has been in this state.
+    pub state_ms: u64 = 0
+    /// Messages from other agents that wait for this one.
+    pub mail: u64 = 0
+}
+
+/// A line that a search found.
+@derive(Eq, Show, std.Json)
+pub struct FoundLine {
+    pub pane: u64
+    pub title: str
+    /// `read --lines` with this number reaches back to it.
+    pub lines: u64
+    pub text: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Reply {
+    pub ok: bool
+    pub error: str = ""
+    pub pane: u64 = 0
+    pub text: str = ""
+    pub code: u64 = 0
+    pub panes: Vec<PaneInfo> = []
+    pub hits: Vec<FoundLine> = []
+    pub total: u64 = 0
+    /// For `watch`: whether anyone has the session open.
+    pub open: bool = false
+}

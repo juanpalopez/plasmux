@@ -1,0 +1,136 @@
+/// Views of the agents: any program that draws them, fed by `plasmux watch`.
+namespace plasmux
+
+/// What `plasmux watch` prints, one line each time. Others read this: add fields, change none.
+@derive(std.Json)
+struct WatchLine {
+    session: str
+    theme: str
+    /// Whether anyone has the session open.
+    open: bool
+    panes: Vec<PaneInfo>
+}
+
+/// Connects to a session and asks to hear of every change.
+priv fn start_watch(session: str) -> std.os.Fd from {} needs { System } fails { std.sys.IoError, Refused } {
+    let fd = dial_running(session)?
+    let out = std.bytes.Bytes.new()
+    let text = std.json.encode(Request { cmd: "watch" })
+    put_frame(mut out, K_COMMAND, text)
+    let sent = try { std.sys.Net.send(fd, out.view_of())?; true } catch { std.sys.IoError { .. } => false }
+    if !sent {
+        std.sys.Net.close_quiet(move fd)
+        fail Refused { why: LOST }
+    }
+    fd
+}
+
+/// How long to look for a session that went silent, in milliseconds.
+priv const AWAY_MS: u64 = 5000
+
+/// Reads what there is, and returns how much, which is 0 at the end.
+priv fn hear_some(raw: i32, mut rx: std.bytes.Bytes) -> u64 needs { System } {
+    let f = std.os.from_raw(raw)
+    let n: u64 = try { std.sys.Net.recv(f, mut rx)? } catch { std.sys.IoError { .. } => 0 }
+    let _ = std.os.into_raw(move f)
+    n
+}
+
+/// Watches again after the connection `raw` ended without a word. A session that is over says so; one that
+/// moves to a new version, or whose server crashed, is back in a moment.
+priv fn watch_again(session: str, mut raw: i32) -> bool needs { System } {
+    let path = socket_path(session) ?? ""
+    let end = now_ms() + AWAY_MS
+    while now_ms() < end {
+        std.time.sleep(std.time.millis(20))
+        // Starting a server is for others to do.
+        let there = try { std.sys.Net.close_quiet(dial(path)?); true } catch { std.sys.IoError { .. } => false }
+        if !there { continue }
+        let next: Option<std.os.Fd> = try { .Some(start_watch(session)?) } catch { Refused { .. } | std.sys.IoError { .. } => .None }
+        if move next is .Some(fd) {
+            drop_fd(raw)
+            raw = std.os.into_raw(move fd)
+            return true
+        }
+    }
+    false
+}
+
+/// The newest answer in `rx`, after taking out all that are whole.
+priv fn newest(mut rx: std.bytes.Bytes) -> Option<Reply> {
+    let at: u64 = 0
+    let last: Option<Reply> = .None
+    loop {
+        let .Whole(f) = scan_frame(rx, at) else { break }
+        let body = std.bytes.to_str(rx.view_range(f.from, f.to)) ?? ""
+        let r = std.json.decode<Reply>(body) ?? Reply { ok: false, error: body }
+        let ok = r.ok
+        last = .Some(r)
+        at = f.to
+        if !ok { break }
+    }
+    rx.consume(at)
+    last
+}
+
+/// Prints how the panes are, and again after each change, until the session ends.
+pub fn run_watch(session: str, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    let fd = try { start_watch(session)? } catch {
+        Refused { why } => return trouble(why, 1, json)?,
+        std.sys.IoError { .. } => return trouble("no session '${session}' is running", 1, json)?,
+    }
+    // The system closes it when this process ends.
+    let raw = std.os.into_raw(move fd)
+    let rx = std.bytes.Bytes.new()
+    loop {
+        if hear_some(raw, mut rx) == 0 {
+            rx.clear()
+            if !watch_again(session, mut raw) { return trouble("session '${session}' has ended", 1, json)? }
+            continue
+        }
+        let .Some(r) = newest(mut rx) else { continue }
+        // The session has ended, or is too old to know this.
+        if !r.ok { return trouble(r.error, 1, json)? }
+        let line = WatchLine { session: session.clone(), theme: r.text.clone(), open: r.open, panes: r.panes.clone() }
+        std.sys.Stdio.write_out("${std.json.encode(line)}\n")?
+    }
+}
+
+@derive(std.Json)
+struct ViewInfo {
+    name: str
+    program: str
+    current: bool
+}
+
+priv const OPENING_NS: u64 = 5_000_000_000
+
+/// Lists the views, or keeps `name` for ctrl-b W and opens it in the session.
+pub fn run_view(session: str, name: str, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    let all = views()
+    if name.len() == 0 {
+        let now = read_view()
+        let list: Vec<ViewInfo> = []
+        let out = ""
+        for v in all {
+            let program = if v == OWN_VIEW { "plasmux world" } else { view_program(v) }
+            out.push("${if v == now { "*" } else { " " }} ${pad(v, 16)}  ${program}\n")
+            list.push(ViewInfo { name: v.clone(), program, current: v == now })
+        }
+        out.push("\nTo add one, put a program at ${view_program("NAME")}.\n")
+        std.sys.Stdio.write_out(if json { "${std.json.encode(list)}\n" } else { out })?
+        return 0
+    }
+    if !all.contains(name) { return trouble("there is no view '${name}'; its program would be ${view_program(name)}", 1, json)? }
+    let before = read_view()
+    if !save_view(name) { return trouble("could not write to your configuration directory", 1, json)? }
+    // Without a session it is kept for the next one.
+    let fd = try { dial_running(session)? } catch { Refused { .. } | std.sys.IoError { .. } => return finish("", json)? }
+    let r = try { ask(fd, Request { cmd: "view" }, OPENING_NS)? } catch { std.sys.IoError { .. } => Reply { ok: false, error: LOST } }
+    std.sys.Net.close_quiet(move fd)
+    if !r.ok {
+        let _ = save_view(before)
+        return trouble(r.error, 1, json)?
+    }
+    finish("", json)?
+}

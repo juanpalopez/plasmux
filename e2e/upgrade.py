@@ -101,7 +101,7 @@ def ask(request, seconds=30):
     with socket.socket(socket.AF_UNIX) as c:
         c.settimeout(seconds)
         c.connect(HOME + "/run/main.sock")
-        kind = int(re.search(r"K_COMMAND: u8 = (\d+)", open(HERE + "/wire.blood").read())[1])
+        kind = int(re.search(r"K_COMMAND: u8 = (\d+)", open(HERE + "/wire/frames.blood").read())[1])
         c.sendall(struct.pack("<IB", len(body) + 1, kind) + body)
         got = b""
         while part := c.recv(65536):

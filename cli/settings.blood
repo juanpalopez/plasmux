@@ -1,0 +1,163 @@
+/// Commands that show or change settings: theme, sound, keys and agent hooks.
+namespace plasmux
+
+/// Sends a request to a session that may not be there.
+priv fn tell(session: str, r: Request) needs { System } {
+    let fd = try { dial_running(session)? } catch {
+        Refused { .. } => return,
+        std.sys.IoError { .. } => return,
+    }
+    let _ = try { ask(fd, r, 1_000_000_000)? } catch { std.sys.IoError { .. } => Reply { ok: false } }
+    std.sys.Net.close_quiet(move fd)
+}
+
+@derive(std.Json)
+struct ThemeInfo {
+    name: str
+    about: str
+    current: bool
+}
+
+@derive(std.Json)
+struct HooksInfo {
+    agent: str
+    /// "added", "none", "unneeded" when the agent reports by itself, or "unreadable".
+    hooks: str
+    file: str
+}
+
+/// Lists the themes, or keeps `name` for every session from now on and shows it in this one.
+pub fn run_theme(session: str, name: str, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    if name.len() == 0 {
+        let now = read_theme()
+        if json {
+            let all: Vec<ThemeInfo> = []
+            for t in themes() { all.push(ThemeInfo { name: t.name.clone(), about: t.about.clone(), current: t.name == now }) }
+            std.sys.Stdio.write_out("${std.json.encode(all)}\n")?
+            return 0
+        }
+        let out = ""
+        for t in themes() { out.push("${if t.name == now { "*" } else { " " }} ${pad(t.name, 12)}  ${t.about}\n") }
+        std.sys.Stdio.write_out(out)?
+        return 0
+    }
+    if !save_theme(name) { return trouble("could not write the theme to your configuration directory", 1, json)? }
+    tell(session, Request { cmd: "theme", text: name.clone() })
+    finish("", json)?
+}
+
+/// Shows how agents call a person, or changes it and lets them hear it.
+pub fn run_sound(how: str, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    if how.len() == 0 {
+        let now = read_sound()
+        std.sys.Stdio.write_out(if json { "{\"sound\":\"${now}\"}\n" } else { "${now}\n" })?
+        return 0
+    }
+    if !save_sound(how) { return trouble("could not write to your configuration directory", 1, json)? }
+    if !json && how != "off" && std.sys.Stdio.is_tty(1) {
+        if how == "bell" || !plays_sounds() || !play_sound(false) { std.sys.Stdio.write_out("\x07")? }
+    }
+    finish("", json)?
+}
+
+/// Prints every key as it is now, or gives a changed file to a running session.
+pub fn run_keys(session: str, load: bool, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    let m = usual_keymap()
+    let file = read_keys()
+    let wrong = change_keys(mut m, file)
+    if load { tell(session, Request { cmd: "keys", text: file }) }
+    if load && !wrong.is_empty() {
+        let why = ""
+        for w in wrong { why.push(if why.len() > 0 { "; ${w}" } else { w }) }
+        return trouble("${config_file("keys")}: ${why}", 1, json)?
+    }
+    if load { return finish("The keys are loaded.\n", json)? }
+    if json {
+        let all: Vec<KeyInfo> = []
+        for b in m.all { all.push(KeyInfo { key: b.key.name(), action: b.action.name() }) }
+        std.sys.Stdio.write_out("${std.json.encode(KeysInfo { prefix: m.prefix.name(), keys: all })}\n")?
+        return 0
+    }
+    std.sys.Stdio.write_out(keys_text(m, config_file("keys")))?
+    0
+}
+
+@derive(std.Json)
+struct KeyInfo {
+    key: str
+    action: str
+}
+
+@derive(std.Json)
+struct KeysInfo {
+    prefix: str
+    keys: Vec<KeyInfo>
+}
+
+priv fn has_hooks(agent: Agent) -> bool needs { System } fails { Refused, Odd } {
+    let now = read_settings(hooks_file(agent))?
+    if agent == .OpenCode { is_our_plugin(now) } else { edit_settings(now, false)? != now }
+}
+
+pub fn run_hooks_list(json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    let all: Vec<HooksInfo> = []
+    for agent in agents() {
+        let hooks = if agent.needs_no_hooks() { "unneeded" } else {
+            try { if has_hooks(agent)? { "added" } else { "none" } } catch {
+                Refused { .. } => "unreadable",
+                Odd { .. } => "unreadable",
+            }
+        }
+        all.push(HooksInfo { agent: agent.word(), hooks, file: hooks_file(agent) })
+    }
+    if json {
+        std.sys.Stdio.write_out("${std.json.encode(all)}\n")?
+        return 0
+    }
+    let out = "AGENT     HOOKS       FILE\n"
+    for a in all { out.push("${pad(a.agent, 8)}  ${pad(a.hooks, 10)}  ${plain_label(a.file, 200)}\n") }
+    out.push("\nplasmux hooks install AGENT adds the hooks, and plasmux hooks remove AGENT takes them out.\n")
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+/// Changes one agent's own settings, and nothing in them that plasmux did not write.
+pub fn run_hooks_edit(agent: Agent, add: bool, json: bool) -> u8 needs { System } fails { std.sys.IoError } {
+    if agent.needs_no_hooks() { return finish(hooks_text(agent), json)? }
+    let path = hooks_file(agent)
+    let why = try { edit_hooks(agent, path, add)?; "" } catch {
+        Refused { why } => why,
+        Odd { why } => "${path} was left as it is, because ${why}",
+    }
+    if why.len() > 0 { return trouble(why, 1, json)? }
+    let done = if add {
+        "Added hooks that report ${agent.title()}'s state to plasmux.\nChanged: ${path}\n${next_step(agent)}\n"
+    } else {
+        "${agent.title()} has no plasmux hooks now.\n"
+    }
+    finish(done, json)?
+}
+
+priv fn next_step(agent: Agent) -> str {
+    match agent {
+        .Codex => "",
+        .Claude => "Sessions that are already open may need a restart.",
+        .OpenCode => "Start OpenCode again to load it. This works with OpenCode 1, not the preview of 2.",
+    }
+}
+
+priv fn edit_hooks(agent: Agent, path: str, add: bool) needs { System } fails { Refused, Odd } {
+    let now = read_settings(path)?
+    if agent == .Claude {
+        let next = edit_settings(now, add)?
+        if next != now { write_settings(path, next)? }
+        return
+    }
+    let theirs = now.len() > 0 && !is_our_plugin(now)
+    if add {
+        if theirs { fail Odd { why: "plasmux did not write it" } }
+        write_settings(path, hooks_text(agent))?
+    } else if now.len() > 0 && !theirs {
+        try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => fail Refused { why: "cannot delete ${path}" } }
+    }
+}
