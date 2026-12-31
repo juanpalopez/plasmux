@@ -6,6 +6,10 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ## [Unreleased]
 
+### Added
+
+- `plasmux tell PANE TEXT` lets agents write to each other. A message arrives with the sender's pane number, so the other agent can answer. It waits while that agent works, and never answers a question that is meant for you or lands in a line you are typing. It reaches agents in the same folder; `--all` reaches the rest.
+
 ## [0.3.1] - 2026-12-30
 
 ### Changed

@@ -12,3 +12,9 @@ test "directories on another machine are told apart" {
     assert !far_in(mounts, "/mnt/homes")
     assert !far_in(mounts, "/mnt/home/local/x")
 }
+
+test "a parent is found behind a name with brackets" {
+    assert parent_in("42 (a) S 7 (b) S 41 42 42 0") == 41
+    assert parent_in("42 (sh) S 1 42") == 1
+    assert parent_in("") == 0 && parent_in("42 (sh)") == 0
+}

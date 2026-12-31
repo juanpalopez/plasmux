@@ -205,6 +205,8 @@ pub struct Request {
     pub place: str = ""
     pub lines: u64 = 0
     pub enter: bool = false
+    /// The pane that `tell` says it runs in. The server finds out for itself which one that is.
+    pub near: u64 = 0
 }
 
 @derive(Eq, Show, std.Json)
@@ -219,6 +221,8 @@ pub struct PaneInfo {
     pub cols: u64
     pub rows: u64
     pub active: bool
+    /// Messages from other agents that wait for this one.
+    pub mail: u64 = 0
 }
 
 /// A line that a search found.

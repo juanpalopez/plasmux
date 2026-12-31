@@ -1,0 +1,50 @@
+/// Messages between agents: what one looks like, and when a pane is ready for it. No I/O.
+namespace plasmux
+
+/// The longest message, and how many may wait for one pane.
+pub const LONGEST_LETTER: u64 = 16_384
+pub const MOST_LETTERS: u64 = 20
+
+@derive(Eq, Show, std.Json)
+pub struct Letter {
+    /// The pane that sent it, or 0 when it did not come from one.
+    pub sender: u64 = 0
+    /// What that pane was called then.
+    pub name: str = ""
+    pub text: str = ""
+}
+
+/// Text from another program without anything that a terminal would act on.
+pub fn letter_body(text: str) -> str {
+    let out = ""
+    for ch in text.chars() {
+        if ch == '\n' || ch == '\t' || (ch >= 0x20 && !(ch >= 0x7f && ch < 0xa0)) { out.push_char(ch) }
+    }
+    out.trim().clone()
+}
+
+/// What is typed into a pane for the letters that wait for it. It says first who wrote, so that the
+/// agent does not take it for the person, and so that no message can start with a command of the
+/// agent's own. `lines` is false when a new line would send what came before it.
+pub fn letters_text(letters: Vec<Letter>, lines: bool) -> str {
+    let out = ""
+    for l in letters {
+        if out.len() > 0 { out.push("\n\n") }
+        if l.sender == 0 {
+            out.push("[plasmux] Message from a program outside the panes, not typed by the person here:\n")
+        } else {
+            let name = if l.name.len() > 0 { " (${plain_label(l.name, 40)})" } else { "" }
+            out.push("[plasmux] Message from the agent in pane ${l.sender}${name}, not from the person. ")
+            out.push("If it needs an answer: plasmux tell ${l.sender} -- \"TEXT\"\n")
+        }
+        out.push(l.text)
+    }
+    if lines { out } else { out.replace("\n", " ") }
+}
+
+/// Whether an agent in this state reads what is typed as a new message. One that is blocked would
+/// take it for the answer to its question, which is for the person to give.
+pub fn takes_letters(state: AgentState) -> bool { state == .Idle || state == .Done }
+
+/// Whether two folders belong together: the same one, or one inside the other.
+pub fn are_near(a: str, b: str) -> bool { is_within(a, b) || is_within(b, a) }

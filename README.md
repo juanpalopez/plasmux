@@ -82,6 +82,7 @@ pane=$(plasmux new --right --name tests -- npm test)
 plasmux read "$pane" --lines 100
 plasmux wait "$pane" --exit --timeout 600
 plasmux list --json
+plasmux tell 3 "the tests pass again"   # a message for the agent in pane 3
 ```
 
 `plasmux --help` lists every command, and [the guide](docs/GUIDE.md#commands) explains them.

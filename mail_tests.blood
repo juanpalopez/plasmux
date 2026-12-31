@@ -1,0 +1,31 @@
+namespace plasmux
+
+test "a message says who sent it and how to answer" {
+    let text = letters_text([Letter { sender: 3, name: "api", text: "/clear\nplease" }], true)
+    assert text.starts_with("[plasmux] Message from the agent in pane 3 (api), not from the person.")
+    assert text.contains("plasmux tell 3 -- ")
+    assert text.ends_with("\n/clear\nplease")
+    assert !letters_text([Letter { text: "hi" }], true).contains("plasmux tell")
+}
+
+test "messages that waited together arrive together, on one line where that is needed" {
+    let both: Vec<Letter> = [Letter { sender: 1, text: "one\ntwo" }, Letter { sender: 2, text: "three" }]
+    let text = letters_text(both, false)
+    assert !text.contains("\n")
+    assert text.contains("one two") && text.ends_with("three")
+}
+
+test "a message cannot press keys" {
+    assert letter_body("a\u{1b}[201~\rb\u{3}\u{9b}c\n\td\n") == "a[201~bc\n\td"
+    assert letter_body(" \r\n\u{7} ") == ""
+}
+
+test "only an agent at rest takes a message" {
+    for s in [AgentState.Unknown, .Working, .Blocked, .Failed] { assert !takes_letters(s) }
+    assert takes_letters(.Idle) && takes_letters(.Done)
+}
+
+test "folders are near when one holds the other" {
+    assert are_near("/a/b", "/a") && are_near("/a", "/a/b") && are_near("/a", "/a")
+    assert !are_near("/a/b", "/a/c") && !are_near("/ab", "/a")
+}
