@@ -49,6 +49,8 @@ priv const SETTLE_NS: u64 = 100_000_000
 /// Agents that finish together make one sound.
 priv const ALERT_NS: u64 = 1_000_000_000
 priv const KEPT_EXITS: u64 = 256
+/// Watchers hear of changes at most this often.
+priv const WATCH_NS: u64 = 100_000_000
 
 pub struct Pane {
     pub id: u64
@@ -98,6 +100,10 @@ pub struct Pane {
     pub changed_at: u64
     /// Copy mode, when there is one.
     pub copy: Vec<CopyView>
+    /// The size of a cell that its program was told.
+    pub cell: CellSize
+    /// The pictures in it, as of `snap`.
+    pub pinned: Vec<Pinned>
 }
 
 pub struct Tab {
@@ -122,6 +128,7 @@ pub struct View {
     pub full: bool
     pub shape: terminal.CursorShape
     pub hits: Vec<Hit>
+    pub gallery: Gallery
 }
 
 pub enum Prompt {
@@ -156,6 +163,8 @@ pub enum WaitFor {
     State { pane: u64, wanted: str }
     Text { pane: u64, text: str }
     Exit { pane: u64 }
+    /// Never over: hears of every change, for as long as it listens.
+    Changes
 }
 
 pub struct Conn {
@@ -207,6 +216,8 @@ pub struct Server {
     pub next_tab: u64
     pub cols: u64
     pub rows: u64
+    /// The size of a cell for whoever used the screen last, or `NO_CELL` when it shows no pictures.
+    pub cell: CellSize
     pub sidebar: Option<bool>
     /// The width a person gave it. A small screen may show less.
     pub side_w: u64
@@ -239,6 +250,12 @@ pub struct Server {
     pub click_at: (u64, u64)
     pub press_at: (u64, u64)
     pub note: str
+    /// The pane with the view of the agents, and the one it was opened from, or 0.
+    pub view_pane: u64
+    pub view_from: u64
+    /// Something changed that watchers have not heard, and when they last heard something.
+    pub news: bool
+    pub news_at: u64
     /// When people last heard a sound.
     pub alert_at: u64
     pub theme: Theme
@@ -265,12 +282,12 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
     Server {
         session: session.clone(), socket: socket.clone(), state_file: state_file.clone(), poll,
         panes: [], tabs: [], current: 0, conns: [],
-        next_pane: 1, next_tab: 1, cols: 120, rows: 40,
+        next_pane: 1, next_tab: 1, cols: 120, rows: 40, cell: NO_CELL,
         sidebar: .None, side_w: SIDEBAR_WIDTH,
         places: Placement { panes: [], dividers: [] },
         areas: regions(120, 40, 0),
         chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, sought_at: 0, echoed: false, trim: false,
-        hold: no_link(), hold_call: 0, hold_starts: [], hold_pid: 0, settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "", alert_at: 0,
+        hold: no_link(), hold_call: 0, hold_starts: [], hold_pid: 0, settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "", view_pane: 0, view_from: 0, news: false, news_at: 0, alert_at: 0,
         theme: plasma_theme(), keys: usual_keymap(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, move_to: "", mover: -1, lock: -1, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }
@@ -390,7 +407,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
     let options = pty.SpawnOptions {
         cwd: if there { cwd.clone() } else { std.sys.Env.var("HOME") ?? "/" },
         env: .Overlay { set, unset },
-        size: pty.WinSize.new(r.to_u16(), c.to_u16()),
+        size: win_size(r, c, s.cell),
     }
     let child = pty.Pty.spawn(program, rest.view_of(), options)?
     let fd = child.wait_handle().as_raw_fd() ?? -1
@@ -398,6 +415,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
     unblock(fd)
     let exit_fd = exit_watch(pid)
     let term = vt.Terminal.new(r, c)
+    size_term(mut term, r, c, s.cell)
     dress(mut term, s.theme)
     s.next_pane += 1
     let p = Pane {
@@ -411,7 +429,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: std.perf.now_ns(), cold: false, reap: exit_fd < 0, changed_at: std.perf.now_ns(),
-        copy: [],
+        copy: [], cell: s.cell, pinned: [],
     }
     watch(mut s.poll, fd, TOKEN_PANE | id, mut p.watched, 1)
     if exit_fd >= 0 {
@@ -464,9 +482,9 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: now, cold: true, reap: exit_fd < 0, changed_at: now,
-        copy: [],
+        copy: [], cell: NO_CELL, pinned: [],
     }
-    p.pty.resize(shown, cols)
+    p.pty.resize(shown, cols, NO_CELL)
     if nudge { s.settle_at = now + SETTLE_NS }
     watch(mut s.poll, fd, TOKEN_PANE | id, mut p.watched, 1)
     if exit_fd >= 0 {
@@ -484,6 +502,24 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
 }
 
 /// Tells a pane's emulator the theme, for programs that ask.
+/// A terminal answers programs that ask for its size in pixels, and works out how many cells a picture takes.
+priv fn size_term(mut t: vt.Terminal, rows: u64, cols: u64, cell: CellSize) {
+    let pixels: Option<vt.PixelSize> = if cell == NO_CELL { .None } else { .Some(vt.PixelSize.new((cols * cell.w).to_u32(), (rows * cell.h).to_u32())) }
+    t.resize_with_pixels(vt.GridSize { rows, cols }, pixels)
+}
+
+/// Gives a pane and its program the size it has on the screen.
+priv fn size_pane(mut s: Server, i: u64, r: Rect) needs { System, Native } {
+    s.panes[i].rows = r.h
+    s.panes[i].cols = r.w
+    s.panes[i].cell = s.cell
+    size_term(mut s.panes[i].term, r.h, r.w, s.cell)
+    s.panes[i].pty.resize(r.h, r.w, s.cell)
+}
+
+/// Whether a pane has the size it should have at `r`.
+priv fn is_sized(s: Server, i: u64, r: Rect) -> bool { s.panes[i].rows == r.h && s.panes[i].cols == r.w && s.panes[i].cell == s.cell }
+
 priv fn dress(mut term: vt.Terminal, t: Theme) {
     term.set_palette(t.palette())
     term.set_color_scheme(if t.light { .Light } else { .Dark })
@@ -770,6 +806,8 @@ pub fn copy_text(mut s: Server, text: str) needs { System } {
 /// to end, and made to if it takes too long.
 pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
     let gone = s.panes[i].id
+    let back = if gone == s.view_pane && active_pane(s) == gone { s.view_from } else { 0 }
+    if gone == s.view_pane { s.view_pane = 0 }
     let fd = s.panes[i].fd
     let exit_fd = s.panes[i].exit_fd
     watch(mut s.poll, fd, 0, mut s.panes[i].watched, 0)
@@ -802,6 +840,7 @@ pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
     s.unsaved = true
     if s.tabs.is_empty() { s.ended = true }
     arrange(mut s)
+    if back != 0 { focus_pane(mut s, back) }
     check_waits(mut s)
 }
 
@@ -886,18 +925,16 @@ pub fn arrange(mut s: Server) needs { System, Native } {
         if q.rect.is_empty() { continue }
         let .Some(i) = pane_index(s, q.pane) else { continue }
         s.panes[i].full = true
-        if s.panes[i].rows == q.rect.h && s.panes[i].cols == q.rect.w { continue }
+        if is_sized(s, i, q.rect) { continue }
         // It has the wrong size on purpose, for a moment longer.
         if s.settle_at != 0 && s.panes[i].pty.is_returned() { continue }
-        s.panes[i].rows = q.rect.h
-        s.panes[i].cols = q.rect.w
-        s.panes[i].term.resize(q.rect.h, q.rect.w)
+        let wraps = s.panes[i].rows != q.rect.h || s.panes[i].cols != q.rect.w
+        size_pane(mut s, i, q.rect)
         // Lines wrap anew, so places in the old text mean nothing now.
-        if !s.panes[i].copy.is_empty() {
+        if wraps && !s.panes[i].copy.is_empty() {
             s.panes[i].copy.clear()
             s.panes[i].term.scroll(.Bottom)
         }
-        s.panes[i].pty.resize(q.rect.h, q.rect.w)
         touch(mut s, i)
         take_events(mut s, i)
     }
@@ -907,7 +944,10 @@ pub fn arrange(mut s: Server) needs { System, Native } {
         for q in s.places.panes {
             if q.pane == s.panes[i].id { shown = true }
         }
-        if !shown { s.panes[i].snap = vt.Snapshot.empty() }
+        if !shown {
+            s.panes[i].snap = vt.Snapshot.empty()
+            s.panes[i].pinned.clear()
+        }
     }
     redraw_all(mut s)
 }
@@ -942,6 +982,36 @@ pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
     s.current = s.tabs.len() - 1
     arrange(mut s)
     id
+}
+
+/// Opens the view of the agents in a tab of its own. The one that is open makes way for it. Returns
+/// false when it could not be started, and then nothing changes.
+pub fn open_view(mut s: Server) -> bool needs { System, Native } {
+    let from = if s.view_pane != 0 && active_pane(s) == s.view_pane { s.view_from } else { active_pane(s) }
+    let old = s.view_pane
+    let name = read_view()
+    let me = own_path() ?? "plasmux"
+    let args: Vec<str> = [me, "world"]
+    let cwd = near(s, from)
+    if name != OWN_VIEW {
+        args = [view_program(name)]
+        cwd = view_dir(name)
+    }
+    let id = new_tab(mut s, args, cwd) ?? 0
+    if id == 0 {
+        s.note = "could not start the view '${name}'"
+        s.chrome_dirty = true
+        return false
+    }
+    s.view_pane = id
+    s.view_from = from
+    if pane_index(s, id) is .Some(i) {
+        s.panes[i].name = name
+        touch(mut s, i)
+    }
+    // Last, because a session ends with its last pane.
+    if pane_index(s, old) is .Some(i) { close_pane(mut s, i) }
+    true
 }
 
 pub fn split_pane(mut s: Server, pane: u64, axis: Axis, args: Vec<str>, cwd: str, focus: bool) -> u64
@@ -1032,10 +1102,16 @@ pub fn send_frame(mut c: Conn, kind: u8, body: [u8]) {
     put_frame(mut c.tx, kind, body)
 }
 
+/// Whether a client has stopped reading. A large picture on its way does not mean that.
+priv fn is_behind(c: Conn) -> bool {
+    let pictures: u64 = if c.view.is_empty() { 0 } else { c.view[0].gallery.queued }
+    c.tx.len() - c.sent > CLIENT_BACKLOG + pictures
+}
+
 /// Leaves out a client that has stopped reading, so that nothing piles up for it.
 priv fn to_viewers(mut s: Server, kind: u8, bytes: [u8]) {
     for i in 0..s.conns.len() {
-        let behind = s.conns[i].tx.len() - s.conns[i].sent > CLIENT_BACKLOG
+        let behind = is_behind(s.conns[i])
         if !s.conns[i].view.is_empty() && !behind { send_frame(mut s.conns[i], kind, bytes) }
     }
 }
@@ -1047,7 +1123,7 @@ priv fn alert(mut s: Server, i: u64, urgent: bool) needs { System } {
     let front = s.panes[i].id == active_pane(s)
     let kind: u8 = if urgent { 1 } else { 0 }
     for c in 0..s.conns.len() {
-        if s.conns[c].view.is_empty() || s.conns[c].tx.len() - s.conns[c].sent > CLIENT_BACKLOG { continue }
+        if s.conns[c].view.is_empty() || is_behind(s.conns[c]) { continue }
         if front && s.conns[c].view[0].focus == .Some(true) { continue }
         send_frame(mut s.conns[c], K_ALERT, [kind])
         s.alert_at = now
@@ -1082,6 +1158,7 @@ priv fn flush_conn(mut s: Server, i: u64) needs { System } {
     if left == 0 {
         s.conns[i].tx.clear()
         s.conns[i].sent = 0
+        for k in 0..s.conns[i].view.len() { s.conns[i].view[k].gallery.queued = 0 }
         if s.conns[i].closing { s.conns[i].gone = true }
     } else if s.conns[i].sent > 262_144 {
         let done = s.conns[i].sent
@@ -1167,6 +1244,7 @@ priv fn drop_gone(mut s: Server) needs { System, Native } {
     }
     if left {
         s.unsaved = true
+        s.news = true
         if !has_viewer(s) {
             let pane = active_pane(s)
             report_focus(mut s, pane, false)
@@ -1186,7 +1264,7 @@ pub fn exit_of(s: Server, pane: u64) -> Option<u64> {
 /// Whether a wait is over, and with which answer.
 priv fn wait_answer(s: Server, w: WaitFor) -> Option<Reply> {
     let pane: u64 = match w {
-        .Nothing => return .None,
+        .Nothing | .Changes => return .None,
         .State { pane, .. } => pane,
         .Text { pane, .. } => pane,
         .Exit { pane } => pane,
@@ -1221,6 +1299,41 @@ pub fn check_waits(mut s: Server) {
             s.conns[i].wait = .Nothing
         }
     }
+}
+
+/// Tells whoever watches how the panes are, when that has changed. Returns when to come back, or 0.
+priv fn tell_watchers(mut s: Server, now: u64) -> u64 {
+    let any = false
+    for c in s.conns {
+        if c.wait is .Changes { any = true }
+    }
+    if !any {
+        s.news = false
+        return 0
+    }
+    if s.chrome_dirty { s.news = true }
+    // Only a person needs the screen to be drawn.
+    if s.chrome_dirty && !has_viewer(s) { s.chrome_dirty = false }
+    if !s.news { return 0 }
+    if now < s.news_at + WATCH_NS { return s.news_at + WATCH_NS }
+    s.news = false
+    s.news_at = now
+    let r = Reply { ok: true, panes: all_panes(s), open: has_viewer(s), text: s.theme_name.clone() }
+    let text = std.json.encode(r)
+    // Time alone is no news.
+    for p in mut r.panes { p.state_ms = 0 }
+    let gist = std.json.encode(r)
+    for i in 0..s.conns.len() {
+        if !(s.conns[i].wait is .Changes) || s.conns[i].gone || s.conns[i].closing || s.conns[i].told == gist { continue }
+        // One that does not listen gets the newest once it does. Its own reading brings us back here.
+        if !s.conns[i].tx.is_empty() {
+            s.news = true
+            continue
+        }
+        s.conns[i].told = gist.clone()
+        send_frame(mut s.conns[i], K_REPLY, text)
+    }
+    0
 }
 
 // Drawing
@@ -1360,11 +1473,104 @@ priv fn cursor_shape(shape: vt.CursorShape, blink: bool) -> terminal.CursorShape
     }
 }
 
+/// Whether something is open on top of the panes.
+priv fn is_covered(c: Conn) -> bool { c.help || has_list(c) }
+
+/// Works out which pictures a client shows now, and sends the ones its terminal does not have yet.
+/// The frame is then whole, unless there was more to send than fits.
+priv fn hang(mut s: Server, c: u64) -> Vec<Put> {
+    s.conns[c].view[0].full = false
+    let out: Vec<Put> = []
+    let cell = s.conns[c].view[0].gallery.cell
+    // For a cell of another size the program would have to draw something else.
+    if cell == NO_CELL || cell != s.cell { return out }
+    let covered = is_covered(s.conns[c])
+    for q in s.places.panes {
+        let .Some(i) = pane_index(s, q.pane) else { continue }
+        for p in s.panes[i].pinned {
+            // Text can only cover the ones far back.
+            if covered && p.z >= DEEP { continue }
+            let .Some(put) = fit_picture(p, q.rect, cell, 0) else { continue }
+            let known = s.conns[c].view[0].gallery.number(q.pane, p.image, p.gen)
+            if known is .None { known = send_image(mut s, c, i, p) }
+            let .Some(id) = known else {
+                // The old one stays until the new one is there.
+                if s.conns[c].view[0].gallery.before(q.pane, p.image, put) is .Some(old) { out.push(old) }
+                continue
+            }
+            out.push(Put { id, ..put })
+        }
+    }
+    out
+}
+
+/// So much of a picture goes into one frame.
+priv const PART: u64 = 786_432
+
+priv fn send_image(mut s: Server, c: u64, i: u64, p: Pinned) -> Option<u32> {
+    // It may have gone since the pane was last drawn.
+    let .Some(at) = s.panes[i].term.sink.kitty.get_image(p.image) else { return .None }
+    let img = s.panes[i].term.sink.kitty.images[at]
+    if img.root_gen != p.gen { return .None }
+    let data = match img.root {
+        .Rgb(b) | .Rgba(b) => b.view_of(),
+        .Png { bytes, .. } => bytes.view_of(),
+    }
+    if data.len() == 0 || data.len() > LARGEST { return .None }
+    if s.conns[c].tx.len() - s.conns[c].sent > CLIENT_BACKLOG {
+        // The rest follows once the client has taken this in.
+        s.conns[c].view[0].full = true
+        return .None
+    }
+    let id = s.conns[c].view[0].gallery.add(s.panes[i].id, p.image, p.gen, data.len())
+    let form = picture_form(img)
+    let from: u64 = 0
+    while from < data.len() {
+        s.scratch.clear()
+        from = send_part(mut s.scratch, id, form, data, from, PART)
+        put_frame(mut s.conns[c].tx, K_OUTPUT, s.scratch.view_of())
+        s.conns[c].view[0].gallery.queued += s.scratch.len()
+    }
+    .Some(id)
+}
+
+priv const SYNC_OFF: str = "\x1b[?2026l"
+
+/// Adds to the frame in `scratch` what puts the pictures where they are now. Returns how much that is.
+priv fn show_pictures(mut s: Server, c: u64, now: Vec<Put>) -> u64 {
+    if now.is_empty() && s.conns[c].view[0].gallery.sent.is_empty() { return 0 }
+    let out = std.bytes.Bytes.new()
+    let gone: Vec<u32> = []
+    for g in s.conns[c].view[0].gallery.sent {
+        let there = false
+        if pane_index(s, g.pane) is .Some(i) && s.panes[i].term.sink.kitty.get_image(g.image) is .Some(at) {
+            there = s.panes[i].term.sink.kitty.images[at].root_gen == g.gen
+        }
+        if !there { gone.push(g.id) }
+    }
+    s.conns[c].view[0].gallery.tidy(now, gone, mut out)
+    put_pictures(mut out, s.conns[c].view[0].gallery.shown, now, s.conns[c].view[0].gallery.again)
+    s.conns[c].view[0].gallery.shown = now.clone()
+    s.conns[c].view[0].gallery.again = false
+    if out.is_empty() { return 0 }
+    // Text and pictures change together, where the terminal can do that.
+    let text = s.scratch.len().saturating_sub(SYNC_OFF.len())
+    let whole = s.scratch.view_range(text, s.scratch.len()) == b"\x1b[?2026l"
+    if whole { s.scratch.truncate(text) }
+    s.scratch.push_bytes(out.view_of())
+    if whole { s.scratch.push_str(SYNC_OFF) }
+    out.len()
+}
+
 /// Draws one client's frame and queues the bytes that change its terminal into it.
 priv fn draw_client(mut s: Server, c: u64) needs { System } {
     // The list changes size with what it shows, so what it no longer covers is drawn again.
     let all = s.conns[c].view[0].full || (s.chrome_dirty && has_list(s.conns[c]))
     if all { terminal.clear(mut s.conns[c].view[0].grid) }
+    let pictures = hang(mut s, c)
+    let holes = holes(pictures, s.cell)
+    // The ground comes back where a picture was, and goes where there is one now.
+    let reground = holes != s.conns[c].view[0].gallery.holes
     let links = s.conns[c].view[0].look.links
     let front = active_pane(s)
     let shape: terminal.CursorShape = .Default
@@ -1373,9 +1579,10 @@ priv fn draw_client(mut s: Server, c: u64) needs { System } {
         let q = s.places.panes[k]
         let .Some(i) = pane_index(s, q.pane) else { continue }
         let copying = !s.panes[i].copy.is_empty()
-        if all || s.panes[i].full || s.panes[i].dirty {
+        let whole = all || s.panes[i].full || reground
+        if whole || s.panes[i].dirty {
             let sel: Option<vt.Selection> = if copying { s.panes[i].copy[0].selection() } else { .None }
-            let _ = draw_pane(mut s.conns[c].view[0].grid, q.rect, s.panes[i].snap, all || s.panes[i].full, sel, links, s.theme)
+            let _ = draw_pane(mut s.conns[c].view[0].grid, q.rect, s.panes[i].snap, whole, sel, links, s.theme, holes)
         }
         if q.pane != front || s.conns[c].help || has_list(s.conns[c]) { continue }
         if copying {
@@ -1418,13 +1625,17 @@ priv fn draw_client(mut s: Server, c: u64) needs { System } {
         s.conns[c].view[0].hits = hits
     }
     s.scratch.clear()
+    let scrolls = s.conns[c].view[0].enc.stats.scrolls
     let n = terminal.diff(mut s.conns[c].view[0].grid, mut s.conns[c].view[0].enc, mut s.scratch)
+    s.conns[c].view[0].gallery.holes = holes
+    // A terminal scrolls its pictures along with the text.
+    if s.conns[c].view[0].enc.stats.scrolls != scrolls { s.conns[c].view[0].gallery.again = true }
+    n += show_pictures(mut s, c, pictures)
     if shape != s.conns[c].view[0].shape {
         terminal.write_cursor_shape(mut s.scratch, shape)
         s.conns[c].view[0].shape = shape
         n += 1
     }
-    s.conns[c].view[0].full = false
     if n > 0 {
         let v = s.scratch.view_of()
         put_frame(mut s.conns[c].tx, K_OUTPUT, v)
@@ -1468,6 +1679,7 @@ priv fn render(mut s: Server, now: u64) -> u64 needs { System } {
         s.panes[i].sync_since = 0
         let snap = std.mem.replace(mut s.panes[i].snap, vt.Snapshot.empty())
         s.panes[i].term.snapshot_into(mut snap)
+        s.panes[i].pinned = pinned(s.panes[i].term, snap)
         s.panes[i].snap = snap
         s.panes[i].term.clear_dirty()
     }
@@ -1539,11 +1751,8 @@ priv fn settle(mut s: Server) needs { System, Native } {
     for t in 0..s.tabs.len() {
         for q in s.tabs[t].layout.place(area).panes {
             let .Some(i) = pane_index(s, q.pane) else { continue }
-            if q.rect.is_empty() || (s.panes[i].rows == q.rect.h && s.panes[i].cols == q.rect.w) { continue }
-            s.panes[i].rows = q.rect.h
-            s.panes[i].cols = q.rect.w
-            s.panes[i].term.resize(q.rect.h, q.rect.w)
-            s.panes[i].pty.resize(q.rect.h, q.rect.w)
+            if q.rect.is_empty() || is_sized(s, i, q.rect) { continue }
+            size_pane(mut s, i, q.rect)
             s.panes[i].full = true
             take_events(mut s, i)
         }
@@ -1721,6 +1930,8 @@ priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fai
         if now >= t.empty_end { return false }
         next = soonest(next, t.empty_end)
     }
+    let tell = tell_watchers(mut s, now)
+    if tell != 0 { next = soonest(next, tell) }
     if has_viewer(s) {
         if needs_frame(s) {
             let due = s.last_frame + FRAME_NS
@@ -1738,7 +1949,10 @@ priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fai
         }
     }
     for i in 0..s.conns.len() {
-        if !s.conns[i].gone && (s.conns[i].tx.len() > 0 || s.conns[i].closing) { flush_conn(mut s, i) }
+        if s.conns[i].gone || (s.conns[i].tx.is_empty() && !s.conns[i].closing) { continue }
+        flush_conn(mut s, i)
+        // It has caught up, and there is something it has not heard.
+        if s.news && s.conns[i].wait is .Changes && s.conns[i].tx.is_empty() { next = now }
     }
     drop_gone(mut s)
     // The loop starts the write, before it waits for anything else.

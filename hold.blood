@@ -486,6 +486,9 @@ pub struct PaneNote {
     /// The size of the whole session.
     pub all_cols: u64 = 0
     pub all_rows: u64 = 0
+    /// It shows the view of the agents, and was opened from pane `view_from`.
+    pub view: bool = false
+    pub view_from: u64 = 0
 }
 
 /// A pane as it came back.
@@ -753,8 +756,14 @@ pub fn keep_term(mut s: Server, i: u64) {
 }
 
 priv fn put_note(mut s: Server, i: u64) {
-    let text = std.json.encode(note_of(s.panes[i], s.cols, s.rows))
-    link_put(mut s.hold, H_NOTE, s.panes[i].id, text)
+    let id = s.panes[i].id
+    let note = note_of(s.panes[i], s.cols, s.rows)
+    if id == s.view_pane {
+        note.view = true
+        note.view_from = s.view_from
+    }
+    let text = std.json.encode(note)
+    link_put(mut s.hold, H_NOTE, id, text)
 }
 
 /// Call before a pane's terminal is closed.

@@ -1,0 +1,195 @@
+namespace plasmux
+
+priv fn agent_pane(id: u64, state: str) -> PaneInfo {
+    PaneInfo {
+        id, tab: id, title: "agent ${id}", cwd: "/home/me/shop", state: state.clone(), message: "", pid: 1, cols: 80, rows: 24, active: id == 1,
+        program: "claude", branch: "main", agent: true, state_ms: 5000,
+    }
+}
+
+priv fn settle_down(mut w: World) {
+    for _ in 0..400 {
+        if w.is_walking() { w.step() }
+    }
+}
+
+priv fn seen(g: terminal.Grid) -> str {
+    let out = ""
+    for y in 0..g.rows {
+        for x in 0..g.cols { out.push(terminal.cell_text(g, x, y)) }
+        out.push("\n")
+    }
+    out
+}
+
+test "every place can be walked to from every other" {
+    for from in 0u64..10 {
+        for to in 0u64..10 {
+            let w = way(from, to)
+            assert w[0] == from && w[w.len() - 1] == to
+            for i in 1..w.len() { assert TO_PLAZA[w[i]] == w[i - 1] || TO_PLAZA[w[i - 1]] == w[i] }
+            for i in 0..w.len() {
+                for j in i + 1..w.len() { assert w[i] != w[j] }
+            }
+        }
+    }
+}
+
+test "heroes stand where their state has them, and walk when it changes" {
+    let w = new_world()
+    w.hear([agent_pane(1, "working"), agent_pane(2, "idle"), PaneInfo { agent: false, ..agent_pane(3, "unknown") }], 10_000)
+    assert w.heroes.len() == 2
+    assert !w.is_walking()
+    assert w.heroes[0].at == stand(.Working, 0) && w.heroes[1].at == stand(.Idle, 0)
+    assert w.heroes[0].since == 5000
+    w.hear([agent_pane(1, "blocked"), agent_pane(2, "idle")], 11_000)
+    assert w.is_walking()
+    let before = w.heroes[0].at
+    w.step()
+    assert w.heroes[0].at != before && apart(w.heroes[0].at, before) <= 50
+    settle_down(mut w)
+    assert w.heroes[0].at == stand(.Blocked, 0)
+    // A new one comes up the road, and one whose pane has closed walks out of town.
+    w.hear([agent_pane(1, "blocked"), agent_pane(4, "working")], 12_000)
+    assert w.heroes[2].at == SOUTH_AT
+    assert w.heroes[1].leaving && w.index(2) is .None
+    settle_down(mut w)
+    assert w.heroes.len() == 2
+}
+
+test "no two stand in one place, and a full place has room" {
+    let w = new_world()
+    let all: Vec<PaneInfo> = []
+    for i in 1u64..41 { all.push(agent_pane(i, "working")) }
+    w.hear(all, 0)
+    for i in 0..w.heroes.len() {
+        for j in i + 1..w.heroes.len() { assert w.heroes[i].at != w.heroes[j].at }
+    }
+}
+
+test "the first look goes to who has waited longest, and arrows go to a neighbour" {
+    let w = new_world()
+    w.hear([agent_pane(1, "working"), agent_pane(2, "failed"), PaneInfo { state_ms: 9000, ..agent_pane(3, "blocked") }, agent_pane(4, "blocked")], 10_000)
+    assert w.chosen == 3
+    w.chosen = w.next_urgent() ?? 0
+    assert w.chosen == 4
+    w.chosen = 1
+    assert w.toward(.Right) != 1
+    assert w.toward(.Up) == 1
+    assert w.along(1) == 2 && w.along(-1) == 4
+    // Its pane closes, so someone else is looked at.
+    w.hear([agent_pane(2, "failed")], 11_000)
+    assert w.chosen == 2
+    w.hear([], 12_000)
+    assert w.chosen == 0
+    assert w.toward(.Left) == 0 && w.along(1) == 0 && w.next_urgent() is .None
+}
+
+test "every picture can be painted" {
+    for head in [Head.Wizard, .Knight, .Ranger, .Dwarf, .Mage] {
+        for pose in [Pose.Front, .FrontA, .FrontB, .Back, .BackA, .BackB, .Side, .SideA, .SideB, .Reach, .Lift, .Cheer, .Sit] {
+            let p = paint_art(.Hero { head, hat: 0, coat: 1, pose, left: false, ghost: false })
+            let n: u64 = 0
+            for c in p.px {
+                if c != 0 { n += 1 }
+            }
+            assert p.w == 16 && p.h == 24 && n > 150
+        }
+    }
+    let w = new_world()
+    let all: Vec<PaneInfo> = []
+    for state in ["working", "blocked", "done", "idle", "failed", "unknown"] { all.push(agent_pane(all.len() + 1, state)) }
+    w.hear(all, 0)
+    let album = Album { all: [] }
+    for beat in 0u64..12 {
+        w.beat = beat
+        for p in w.pieces() {
+            // An effect stands where its size says.
+            let pic = album.all[album.find(p.art)].1
+            assert pic.w < 30 && pic.h < 30
+        }
+    }
+    assert album.all.len() > 15
+}
+
+test "the eye keeps the chosen hero in view and stays in town" {
+    let w = new_world()
+    w.hear([agent_pane(1, "working"), agent_pane(2, "failed")], 0)
+    for pane in [1u64, 2] {
+        w.chosen = pane
+        for _ in 0..200 { let _ = w.look(94, 76, false) }
+        assert !w.look(94, 76, false)
+        let i = w.index(pane) ?? 99
+        let a = w.heroes[i].at
+        assert a.x > w.eye.x && a.x < w.eye.x + 94 && a.y > w.eye.y + 20 && a.y < w.eye.y + 76
+        assert w.eye.x >= 0 && w.eye.y >= 0
+    }
+}
+
+test "names are at the feet, or at the edge for who is out of sight" {
+    let w = new_world()
+    w.hear([agent_pane(1, "working"), agent_pane(2, "failed")], 0)
+    w.chosen = 1
+    let _ = w.look(94, 76, true)
+    let g = terminal.new_grid(94, 46)
+    let (area, box) = world_areas(94, 46)
+    let hits: Vec<Hit> = []
+    w.draw_names(mut g, plasma_theme(), area, HALF, mut hits)
+    w.draw_box(mut g, plasma_theme(), box, 6000, true)
+    let text = seen(g)
+    assert text.contains(" agent 1 ") && text.contains(" agent 2 ▸ ")
+    assert text.contains("working for 6s  ·  claude  ·  shop (main)")
+    assert w.hero_at(hits[1].rect.x, hits[1].rect.y, NOWHERE, HALF, hits) == .Some(2)
+    let me = w.heroes[0].at
+    assert w.hero_at((me.x - w.eye.x).to_u64(), ((me.y - 12 - w.eye.y) / 2).to_u64(), Rect { x: 0, y: 0, w: 200, h: 100 }, HALF, []) == .Some(1)
+    // Below the town, or in a list, nobody stands.
+    assert w.hero_at((me.x - w.eye.x).to_u64(), ((me.y - 12 - w.eye.y) / 2).to_u64(), NOWHERE, HALF, []) is .None
+}
+
+test "the town goes to a terminal that shows pictures once, and then only what moves" {
+    let w = new_world()
+    w.hear([agent_pane(1, "working"), agent_pane(2, "idle")], 0)
+    let area = Rect { x: 0, y: 0, w: 100, h: 40 }
+    let l = lens_for(area, CellSize { w: 10, h: 20 })
+    assert l.scale == 3
+    let (vw, vh) = l.view(area)
+    assert vw <= TOWN_W && vh <= TOWN_H
+    let _ = w.look(vw, vh, true)
+    let st = new_stage()
+    let album = Album { all: [] }
+    let land = town(true)
+    let out = std.bytes.Bytes.new()
+    w.stage(mut st, land, mut album, area, l, mut out)
+    let first = out.len()
+    for p in st.shown { assert p.x + p.w <= 1000 && p.y + p.h <= 800 }
+    out.clear()
+    w.stage(mut st, land, mut album, area, l, mut out)
+    assert out.is_empty()
+    w.beat += 1
+    w.stage(mut st, land, mut album, area, l, mut out)
+    assert out.len() > 0 && out.len() < first / 10
+    out.clear()
+    clear_stage(mut st, mut out)
+    assert out.len() > 0 && st.shown.is_empty() && st.scale == 0
+}
+
+test "long words and short boxes wrap" {
+    assert wrapped("one two three four", 9, 3) == ["one two", "three", "four"]
+    assert wrapped("one two three four", 9, 2) == ["one two", "three four"]
+    assert wrapped("", 9, 2) == [""]
+}
+
+priv const NOWHERE: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+
+test "a terminal too small for the town does no harm" {
+    for rows in 0u64..14 {
+        for cols in 0u64..4 {
+            let (area, box) = world_areas(cols, rows)
+            assert area.h + box.h == rows && box.y == area.h
+            let l = lens_for(area, CellSize { w: 10, h: 20 })
+            let (vw, vh) = l.view(area)
+            let w = new_world()
+            let _ = w.look(vw, vh, true)
+        }
+    }
+}
