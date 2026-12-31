@@ -994,6 +994,25 @@ def slow_disk():
         slow("stop")
 
 
+def late_servers():
+    """A server that starts only after its session was stopped has nothing to do, and has to end."""
+    start = time.time()
+    late = {name: subprocess.Popen([BINARY, "-s", name, "server"], env=ENV, stderr=subprocess.DEVNULL) for name in ("unmet", "met")}
+    took = {}
+    try:
+        while run("-s", "met", "list")[0] != 0 and time.time() < start + 5:
+            time.sleep(0.02)
+        while len(took) < 2 and time.time() < start + 20:
+            took.update({name: time.time() - start for name, p in late.items() if name not in took and p.poll() is not None})
+            time.sleep(0.05)
+        check("a server that no client finds ends soon", took.get("unmet", 99) < 8, took)
+        check("one that a client only asked something ends too", took.get("met", 0) > 8, took)
+    finally:
+        for p in late.values():
+            p.kill()
+            p.wait()
+
+
 try:
     main()
     messages()
@@ -1002,6 +1021,7 @@ try:
 
     views()
     slow_disk()
+    late_servers()
 finally:
     run("stop")
     # After a failure something may be left, and the two would go on replacing each other.

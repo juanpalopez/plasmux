@@ -14,6 +14,10 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 - `plasmux list --json` also tells each pane's program and git branch, whether it is an agent, and how long it has been in its state.
 - `plasmux tell PANE TEXT` lets agents write to each other. A message arrives with the sender's pane number, so the other agent can answer. It waits while that agent works, and never answers a question that is meant for you or lands in a line you are typing. It reaches agents in the same folder; `--all` reaches the rest.
 
+### Fixed
+
+- A background server with no panes no longer stays behind. One that a command such as `plasmux list` had asked something could stay until you stopped it, and one that started just after `plasmux stop` stayed for 10 seconds. It now ends after 3 seconds if nothing connects to it.
+
 ## [0.3.1] - 2026-12-30
 
 ### Changed
