@@ -143,7 +143,7 @@ test "hooks are shown, added and removed by agent" {
 }
 
 test "every command takes --json, before or after its words" {
-    let all = "list --json|--json list|read 3 --json|send 3 hi --json|kill --json 3|new --json|wait 3 --exit --json|stop --json"
+    let all = "list --json|--json list|read 3 --json|send 3 hi --json|tell 3 hi --json|kill --json 3|new --json|wait 3 --exit --json|stop --json"
     let more = "status done --json|theme --json|sound --json|hooks --json|hooks install claude --json|version --json|rename 3 x --json|nonsense a --json"
     for l in "${all}|${more}".split("|") {
         let words: Vec<str> = []
@@ -187,6 +187,17 @@ test "an upgrade may leave the download out" {
     assert line(["upgrade", "--sessions", "x"]) is .Wrong(_)
     assert line(["server", "--over", "{}"]) is .Serve { again: false, over: "{}" }
     assert line(["server", "--again"]) is .Serve { again: true, over: "" }
+}
+
+test "tell takes a pane and a message" {
+    let r = sent(["tell", "3", "it", "works", "--all"])
+    assert r.pane == 3 && r.text == "it works" && r.place == "all" && r.near == here().pane
+    assert sent(["tell", "3", "--", "--all", "good"]).text == "--all good"
+    assert line(["tell", "3"]) is .Wrong(_)
+    assert line(["tell", "hello"]) is .Wrong(_)
+    assert line(["tell", "3", "--al", "hi"]) is .Wrong(_)
+    let r = Request { cmd: "tell" }
+    assert answer_json(r, Reply { ok: true, pane: 3, text: "waiting" }) == "{\"ok\":true,\"pane\":3,\"delivered\":false}\n"
 }
 
 test "views, the world and watching" {

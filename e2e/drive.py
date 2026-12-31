@@ -133,13 +133,13 @@ while key := os.read(0, 1):
 """
 
 
-def role_pids(role):
+def role_pids(role, session="main"):
     """The processes of this test's own binary that play `role`."""
     out = subprocess.run(["ps", "-axo", "pid=,stat=,args="], capture_output=True, text=True).stdout
     found = []
     for line in out.splitlines():
         pid, stat, args = line.split(None, 2)
-        if args.startswith(f"{BINARY} -s main {role}") and not stat.startswith("Z"):
+        if args.startswith(f"{BINARY} -s {session} {role}") and not stat.startswith("Z"):
             found.append(int(pid))
     return found
 
@@ -677,6 +677,136 @@ def main():
     check("and the window says so", told, t.seen[-300:])
 
 
+# Stands in for an agent. It takes one message at a time, writes down what it got, and runs what
+# comes after "run:". "ask" makes it wait for a key first.
+AGENT = r"""
+import os, subprocess, sys, time, tty
+say = lambda state: os.write(1, b"\033]7501;state=" + state + b"\007")
+log, slow = open(sys.argv[1], "a", buffering=1), float(sys.argv[2])
+tty.setraw(0)
+os.write(1, b"\033[?2004h")
+say(b"idle")
+got, pasting = b"", False
+while data := os.read(0, 1):
+    got += data
+    if got.endswith(b"\033[200~"): pasting = True
+    if got.endswith(b"\033[201~"): pasting = False
+    if data == b"\x04" and not pasting: break
+    if data != b"\r" or pasting: continue
+    text, got = got.decode().replace("\033[200~", "").replace("\033[201~", "").strip(), b""
+    log.write(repr(text) + "\n")
+    say(b"working")
+    time.sleep(slow)
+    if "ask" in text:
+        say(b"blocked")
+        log.write("key " + repr(os.read(0, 1)) + "\n")
+        say(b"working")
+        time.sleep(0.3)
+    if "run:" in text:
+        subprocess.run(text.split("run:", 1)[1], shell=True, start_new_session=True)
+    say(b"done")
+"""
+
+
+def messages():
+    """Agents that write to each other, in a session of their own."""
+    mail = lambda *args, **more: run("-s", "mail", *args, **more)
+    for name in ("one", "one/below", "two"):
+        os.makedirs(f"{HOME}/{name}")
+    with open(HOME + "/agent.py", "w") as f:
+        f.write(AGENT)
+
+    def agent(name, folder, slow="0.2"):
+        pane = mail("new", "--name", name, "--cwd", f"{HOME}/{folder}", "--", sys.executable, HOME + "/agent.py", f"{HOME}/{name}.log", slow)[1].strip()
+        mail("wait", pane, "--state", "idle,done", "--timeout", "5")
+        return pane
+
+    def got(name):
+        with open(f"{HOME}/{name}.log") as f:
+            return f.read().splitlines()
+
+    def until(test, seconds=8):
+        end = time.time() + seconds
+        while time.time() < end and not test():
+            time.sleep(0.05)
+        return test()
+
+    listed = lambda pane: next(p for p in json.loads(mail("list", "--json")[1]) if p["id"] == int(pane))
+    shell = mail("new", "--name", "shell", "--cwd", HOME + "/one")[1].strip()
+    a, b, far = agent("a", "one"), agent("b", "one/below", "1"), agent("far", "two")
+
+    time.sleep(0.5)
+    code, out, err = mail("tell", shell, "echo hello")
+    check("a shell takes no messages", code == 1 and "no agent" in err, (code, out, err))
+    check("an agent at rest gets one at once", mail("tell", b, "first\nline") [:2] == (0, "delivered\n") and until(lambda: len(got("b")) == 1), got("b"))
+    check("with a word on where it came from", "outside the panes" in got("b")[0] and got("b")[0].endswith("first\\nline'"), got("b"))
+    check("one at work gets it later", mail("tell", b, "second")[1] == "waiting\n" and json.loads(mail("tell", b, "third", "--json")[1]) == {"ok": True, "pane": int(b), "delivered": False})
+    check("and shows that they wait", listed(b)["mail"] == 2 and len(got("b")) == 1, listed(b))
+    # The first rest is not the end: two messages are still to come.
+    check("a wait is for all of it", mail("wait", b, "--timeout", "9")[1] == "done\n" and len(got("b")) == 2 and "second" in got("b")[1] and "third" in got("b")[1], got("b"))
+
+    # `a` asks `b`, which answers. Neither says who it is, and one of them claims to be another.
+    tell = f"PLASMUX_PANE={far} {BINARY} tell"
+    mail("send", a, f"run: {tell} {b} 'run: {tell} {a} pong'", "--enter")
+    check("an answer comes back", until(lambda: got("a")[-1:] and got("a")[-1].endswith("\\npong'")), (got("a"), got("b")))
+    check("signed with the real pane", f"agent in pane {a} (a), not from the person" in got("b")[-1] and f"agent in pane {b} (b)" in got("a")[-1], (got("a"), got("b")))
+    mail("wait", a, "--state", "done", "--timeout", "5")
+    mail("send", a, f"run: {tell} {far} hello 2>{HOME}/refused; {tell} {far} --all really", "--enter")
+    check("another folder needs --all", until(lambda: len(got("far")) == 1) and "really" in got("far")[0] and "another folder" in open(HOME + "/refused").read(), got("far"))
+
+    # What waits for a person is not answered by a message.
+    mail("wait", a, "--state", "done", "--timeout", "5")
+    mail("send", a, "ask", "--enter")
+    mail("wait", a, "--state", "blocked", "--timeout", "5")
+    said = mail("tell", a, "yes")[1]
+    time.sleep(0.5)
+    check("a message does not answer a question", said == "waiting\n" and got("a")[-1] == "'ask'", got("a"))
+    mail("send", a, "n")
+    check("it comes after the person's answer", until(lambda: got("a")[-1].endswith("\\nyes'")) and got("a")[-2] == "key b'n'", got("a"))
+
+    # Nor does one end up in what is being written.
+    mail("wait", a, "--state", "done", "--timeout", "5")
+    mail("send", a, "half a ")
+    mail("send", b, "status", "--enter")
+    said = mail("tell", a, "wait for me")[1]
+    # A crash loses no message, and does not forget the half line either.
+    time.sleep(1)
+    os.kill(role_pids("server", "mail")[0], signal.SIGKILL)
+    until(lambda: mail("list")[0] == 0)
+    check("a message waits for a half-written line, through a crash", said == "waiting\n" and listed(a)["mail"] == 1 and "wait for me" not in got("a")[-1], (listed(a), got("a")))
+    mail("send", a, "line, ask", "--enter")
+    mail("wait", a, "--state", "blocked", "--timeout", "5")
+    mail("send", a, "y")
+    check("and comes after it", until(lambda: "wait for me" in got("a")[-1]) and got("a")[-3] == "'half a line, ask'", got("a"))
+
+    # The agent ends with a message to come. The shell that is left must not run it.
+    inner = mail("new", "--name", "inner", "--cwd", HOME + "/one", "--", "sh")[1].strip()
+    mail("send", inner, f"{sys.executable} {HOME}/agent.py {HOME}/inner.log 1", "--enter")
+    mail("wait", inner, "--state", "idle", "--timeout", "5")
+    mail("tell", inner, "work")
+    mail("wait", inner, "--state", "working", "--timeout", "5")
+    said = mail("tell", inner, f"$(touch {HOME}/ran)")[1]
+    os.kill(int(subprocess.run(["pgrep", "-f", HOME + "/inner.log"], capture_output=True, text=True).stdout.split()[0]), signal.SIGKILL)
+    check("a shell does not get what was meant for an agent", said == "waiting\n" and until(lambda: listed(inner)["mail"] == 0) and not os.path.exists(HOME + "/ran") and "Message" not in mail("read", inner)[1], (listed(inner), mail("read", inner)))
+
+    # One that ends as soon as it is done leaves its message to nobody, and holds up no wait.
+    brief = "printf '\\033[?2004h\\033]7501;state=working\\007'; sleep 1; printf '\\033]7501;state=done\\007'"
+    with open(HOME + "/brief.py", "w") as f:
+        f.write(f"import subprocess\nsubprocess.run({brief!r}, shell=True)\n")
+    inner = mail("new", "--name", "brief", "--cwd", HOME + "/one", "--", "sh")[1].strip()
+    mail("send", inner, f"{sys.executable} {HOME}/brief.py", "--enter")
+    mail("wait", inner, "--state", "working", "--timeout", "5")
+    said = mail("tell", inner, f"$(touch {HOME}/ran)")[1]
+    ended = mail("wait", inner, "--timeout", "5")
+    time.sleep(0.6)
+    check("nor when the agent ends as it is done", said == "waiting\n" and ended[1] == "done\n" and not os.path.exists(HOME + "/ran") and "Message" not in mail("read", inner)[1], (said, ended, mail("read", inner)))
+    # A name alone does not show that a program ever says when it is at rest.
+    os.symlink(shutil.which("sleep"), HOME + "/aider")
+    silent = mail("new", "--cwd", HOME + "/one", "--", HOME + "/aider", "60")[1].strip()
+    check("a silent agent takes no messages", mail("tell", silent, "hello")[0] == 1, mail("list"))
+    mail("stop")
+
+
 # Stands in for a busy disk: putting the layout file in place takes a second.
 SLOW = r"""
 #define _GNU_SOURCE
@@ -870,17 +1000,38 @@ def slow_disk():
         slow("stop")
 
 
+def late_servers():
+    """A server that starts only after its session was stopped has nothing to do, and has to end."""
+    start = time.time()
+    late = {name: subprocess.Popen([BINARY, "-s", name, "server"], env=ENV, stderr=subprocess.DEVNULL) for name in ("unmet", "met")}
+    took = {}
+    try:
+        while run("-s", "met", "list")[0] != 0 and time.time() < start + 5:
+            time.sleep(0.02)
+        while len(took) < 2 and time.time() < start + 20:
+            took.update({name: time.time() - start for name, p in late.items() if name not in took and p.poll() is not None})
+            time.sleep(0.05)
+        check("a server that no client finds ends soon", took.get("unmet", 99) < 8, took)
+        check("one that a client only asked something ends too", took.get("met", 0) > 8, took)
+    finally:
+        for p in late.values():
+            p.kill()
+            p.wait()
+
+
 try:
     main()
+    messages()
     pictures()
 
 
     views()
     slow_disk()
+    late_servers()
 finally:
     run("stop")
     # After a failure something may be left, and the two would go on replacing each other.
-    left = role_pids("holder") + role_pids("server")
+    left = [pid for session in ("main", "mail") for role in ("holder", "server") for pid in role_pids(role, session)]
     for sig in (signal.SIGSTOP, signal.SIGKILL):
         for pid in left:
             os.kill(pid, sig)

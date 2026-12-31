@@ -168,6 +168,19 @@ mkdir -p ~/.claude/skills/plasmux
 plasmux skill > ~/.claude/skills/plasmux/SKILL.md
 ```
 
+### Agents that write to each other
+
+`plasmux tell 3 "the endpoint now returns 401"` leaves a message for the agent in pane 3. With the skill above, agents do this themselves: ask one to check something with the agent in another pane.
+
+- The message arrives as if typed, under a line that names the pane it came from and how to answer. plasmux finds the sender out from the system, not from what the sender says.
+- An agent at rest gets it at once, and `tell` prints `delivered`. Otherwise it prints `waiting`, and the sidebar shows that messages wait. An agent that works gets them all together when it is done.
+- A message is never the answer to a question that is meant for you: while an agent is blocked or has failed, messages wait. They also wait while a line you typed there has not been sent. If you deleted that line instead, press enter there.
+- `tell` reaches agents in the same folder, one above it or one below it. `--all` reaches the rest.
+- `plasmux wait 3` returns once the agent is done with the messages that waited too.
+- It works for agents that report their state, and refuses a pane without one, or one where a shell script started it. Up to 20 messages of 16 KB each can wait for a pane. They survive a crash or an upgrade, and are dropped when the agent ends or starts a new session.
+
+This guards against accidents, not against a hostile program: any program that runs as you can still `send` keys to any pane. An agent may also act on what another tells it, so its own permission settings still matter.
+
 ## Other machines
 
 `plasmux ssh HOST` opens a session on another machine, or rejoins it. HOST is any name that plain `ssh` takes, so your keys, jump hosts and `~/.ssh/config` work as they do now. Install plasmux on that machine too. If it is missing or too old there, plasmux tells you the command and leaves the rest to you.
@@ -200,6 +213,7 @@ Commands work from any terminal. Inside a session they are about that session, e
 | `ssh HOST` | opens or rejoins a session on [another machine](#other-machines) |
 | `search TEXT` | finds lines in every open pane, history included. Inside a pane it covers only panes in the same folder or below it, so that an agent does not come across the output of your other projects. `--all` covers the rest. This guards against accidents: any program that runs as you can still `read` any pane |
 | `send PANE TEXT` | types text; `--enter` presses enter after it |
+| `tell PANE TEXT` | leaves a message for [the agent there](#agents-that-write-to-each-other), once it is at rest. `--all` reaches agents in other folders |
 | `wait PANE` | returns when the agent is blocked, done or failed. `--state idle,done` waits for other states, `--text TEXT` for text on the screen, `--exit` for the program to end. `--timeout SECONDS` sets a limit |
 | `status STATE` | says what this pane is doing: `working`, `blocked`, `done`, `idle`, `failed` or `clear`. `-m TEXT` adds a message |
 | `focus PANE`, `rename PANE NAME`, `kill PANE` | goes to a pane, names it, closes it |
@@ -217,7 +231,7 @@ echo "the tests ended with code $?"
 
 `new` starts a session if there is none. The pane closes when its program ends, so read it before that, or start a shell and `send` the command to it.
 
-**JSON.** Every command takes `--json`. `search` answers with `total` and up to 1,000 `hits`, each with its `pane`, `title`, `text` and `lines`, the number to give `read --lines` to see it. `list`, `theme`, `view` and `hooks` answer with a list, and the others with an object such as `{"ok":true,"pane":3}`. A failure is `{"ok":false,"error":"there is no pane 9"}`. After `--`, words belong to the text or the program: `plasmux send 3 -- --json`.
+**JSON.** Every command takes `--json`. `search` answers with `total` and up to 1,000 `hits`, each with its `pane`, `title`, `text` and `lines`, the number to give `read --lines` to see it. `list`, `theme`, `view` and `hooks` answer with a list, `tell` says whether the message was `delivered` yet, and the others answer with an object such as `{"ok":true,"pane":3}`. A failure is `{"ok":false,"error":"there is no pane 9"}`. After `--`, words belong to the text or the program: `plasmux send 3 -- --json`.
 
 **Exit codes**
 

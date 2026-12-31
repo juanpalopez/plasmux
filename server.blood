@@ -29,6 +29,8 @@ priv const ECHO_NS: u64 = 50_000_000
 priv const SEEK_NS: u64 = 50_000_000
 /// How long a program may hold its screen half drawn (DEC mode 2026).
 priv const SYNC_HOLD_NS: u64 = 150_000_000
+/// How long an agent has to be at rest before it is given the messages that wait for it.
+priv const REST_NS: u64 = 400_000_000
 /// A pane quiet for this long has its history packed, once.
 priv const COLD_NS: u64 = 5_000_000_000
 priv const COLD_PAGES: u64 = 32
@@ -41,6 +43,8 @@ priv const CLIENT_BACKLOG: u64 = 1_048_576
 priv const MAX_PENDING_INPUT: u64 = 33_554_432
 /// A server that nobody has given a pane by now was started by a client that went away.
 priv const EMPTY_NS: u64 = 10_000_000_000
+/// The same when no client has come at all. One that still waits tries every few milliseconds.
+priv const UNMET_NS: u64 = 3_000_000_000
 /// How long a program may take to put its things in order when its pane is closed.
 priv const LEAVE_NS: u64 = 1_000_000_000
 priv const LEAVE_STEP_NS: u64 = 10_000_000
@@ -84,6 +88,14 @@ pub struct Pane {
     pub by_fd: i32
     /// That program has ended, and left a result that nobody has seen yet.
     pub over: bool
+    /// Messages from other agents, until this one can take them.
+    pub mail: Vec<str>
+    /// Something was typed that has not been sent with enter yet. A message must not end up in it.
+    pub draft: bool
+    /// The last key was a backslash, after which enter starts a new line in many agents.
+    pub slash: bool
+    /// The agent here has said what it is doing.
+    pub reports: bool
     /// The git branch at `cwd`, if there is one.
     pub branch: str
     /// Has done something since its directory and branch were last read.
@@ -425,7 +437,7 @@ pub fn open_pane(mut s: Server, args: Vec<str>, cwd: str, rows: u64, cols: u64) 
         rows: r, cols: c,
         reports_cwd: false, agent: is_agent(leaf(program)),
         name: "", program: plain_label(leaf(program), 40), given: !args.is_empty(), title: "", cwd: cwd.clone(),
-        state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true, by: 0, by_fd: -1, over: false,
+        state: .Unknown, message: "", state_at: std.perf.now_ns(), branch: "", moved: true, by: 0, by_fd: -1, over: false, mail: [], draft: false, slash: false, reports: false,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: std.perf.now_ns(), cold: false, reap: exit_fd < 0, changed_at: std.perf.now_ns(),
@@ -478,7 +490,7 @@ pub fn adopt_pane(mut s: Server, move r: Returned) -> bool needs { System, Nativ
         reports_cwd: note.reports_cwd, agent: note.agent,
         name: plain_label(note.name, 80), program: plain_label(note.program, 40), given: note.given, title: plain_label(note.title, 80),
         cwd: note.cwd.clone(), state: agent_state(note.state) ?? .Unknown, message: plain_label(note.message, 200),
-        state_at: std.num.min<u64>(note.state_at, now), branch: "", moved: true, by: 0, by_fd: -1, over: note.by_ended,
+        state_at: std.num.min<u64>(note.state_at, now), branch: "", moved: true, by: 0, by_fd: -1, over: note.by_ended, mail: note.mail.clone(), draft: note.draft, slash: false, reports: note.reports,
         tx: std.bytes.Bytes.new(),
         watched: 0, dirty: true, full: true, sync_since: 0,
         last_out: now, cold: true, reap: exit_fd < 0, changed_at: now,
@@ -730,6 +742,8 @@ pub fn report_state(mut s: Server, i: u64, state: AgentState, message: str, tell
     touch(mut s, i)
     if state == .Unknown {
         unfollow_agent(mut s, i)
+        drop_mail(mut s, i)
+        s.panes[i].reports = false
         if s.panes[i].agent {
             s.panes[i].agent = is_agent(s.panes[i].program)
             s.chrome_dirty = true
@@ -770,13 +784,22 @@ priv fn unfollow_agent(mut s: Server, i: u64) needs { System } {
     std.sys.Net.close_quiet(std.os.from_raw(fd))
 }
 
+/// Messages are for one agent. The next program in its pane may be a shell, which would run them.
+priv fn drop_mail(mut s: Server, i: u64) {
+    s.panes[i].mail.clear()
+    s.panes[i].draft = false
+    s.chrome_dirty = true
+}
+
 /// The agent in a pane has ended. Its result stays until someone has seen it; nothing else it said
 /// is true any more.
 priv fn agent_ended(mut s: Server, i: u64) needs { System, Native } {
     unfollow_agent(mut s, i)
     touch(mut s, i)
+    drop_mail(mut s, i)
     if s.panes[i].state == .Done || s.panes[i].state == .Failed {
         s.panes[i].over = true
+        check_waits(mut s)
     } else {
         report_state(mut s, i, .Unknown, "", 0)
     }
@@ -787,12 +810,49 @@ pub fn set_state(mut s: Server, i: u64, state: AgentState, message: str) needs {
     if s.panes[i].state == state && s.panes[i].message == text { return }
     if is_news(s.panes[i].state, state) { alert(mut s, i, state != .Done) }
     if s.panes[i].state != state { s.panes[i].state_at = std.perf.now_ns() }
-    if state != .Unknown { s.panes[i].agent = true }
+    if state != .Unknown {
+        s.panes[i].agent = true
+        s.panes[i].reports = true
+    }
     s.panes[i].state = state
     s.panes[i].message = text
     touch(mut s, i)
     s.chrome_dirty = true
     check_waits(mut s)
+}
+
+/// Whether a shell is what a person sees in a pane: at its prompt, or running a script.
+pub fn has_shell_in_front(s: Server, i: u64) -> bool needs { System, Native } { is_shell(name_of(in_front(s.panes[i].fd))) }
+
+/// Whether what is typed into a pane now reaches its agent, as a new message.
+priv fn is_ready(s: Server, i: u64) -> bool needs { System, Native } {
+    let p = s.panes[i]
+    if !takes_letters(p.state) || p.over || p.draft || !p.tx.is_empty() { return false }
+    // One that ends when it is done gets the time to do so.
+    if std.perf.now_ns() < p.state_at + REST_NS { return false }
+    // One that works through a single task and ends does not ask for pastes, and would leave the
+    // message to the shell.
+    if !p.term.modes().bracketed_paste { return false }
+    // Another program is in front when the agent was suspended.
+    in_front(p.fd) == (if p.by != 0 { p.by } else { p.pid }) && !has_shell_in_front(s, i)
+}
+
+/// Hands a pane the messages that wait for it, when it is ready.
+pub fn hand_over(mut s: Server, i: u64) needs { System, Native } {
+    if s.panes[i].mail.is_empty() || !is_ready(s, i) { return }
+    let text = ""
+    for l in s.panes[i].mail {
+        if text.len() > 0 { text.push("\n\n") }
+        text.push(l)
+    }
+    s.panes[i].mail.clear()
+    // A wait that follows must hear about this turn, not the one before it.
+    set_state(mut s, i, .Unknown, "")
+    let paste = s.panes[i].term.encode_paste(text)
+    write_pane(mut s, i, paste.view_of())
+    let enter = s.panes[i].term.encode_key(vt.KeyEvent { key: .Enter }, .Both)
+    write_pane(mut s, i, enter.view_of())
+    s.chrome_dirty = true
 }
 
 /// Puts text on the clipboard of everyone watching, and keeps it for pasting.
@@ -1276,7 +1336,8 @@ priv fn wait_answer(s: Server, w: WaitFor) -> Option<Reply> {
         return .Some(Reply { ok: false, pane, code, error: "pane ${pane} has closed" })
     }
     match w {
-        .State { wanted, .. } => if state_matches(s.panes[i].state, wanted) {
+        // An agent with messages to come is about to go on, so its rest is not the end yet.
+        .State { wanted, .. } => if state_matches(s.panes[i].state, wanted) && !(takes_letters(s.panes[i].state) && !s.panes[i].mail.is_empty()) {
             .Some(Reply { ok: true, pane, text: s.panes[i].state.name() })
         } else {
             .None
@@ -1433,7 +1494,10 @@ pub fn build_chrome(s: Server, c: u64) -> Chrome {
         let p = s.panes[i]
         if p.state == .Blocked { blocked += 1 }
         if p.state == .Unknown && !p.agent { continue }
-        let detail = if p.message.len() > 0 { p.message.clone() } else { whereabouts(s, t, i) }
+        let waiting = p.mail.len()
+        let detail = if waiting > 0 && p.state != .Blocked && p.state != .Failed {
+            if waiting == 1 { "1 message waits" } else { "${waiting} messages wait" }
+        } else if p.message.len() > 0 { p.message.clone() } else { whereabouts(s, t, i) }
         rows.push(SideRow { pane: p.id, name: pane_label(p), detail, state: p.state, active: p.id == front })
     }
     for t in 0..s.tabs.len() {
@@ -1769,6 +1833,11 @@ priv fn tend(mut s: Server, now: u64) -> u64 needs { System, Native } {
     }
     let i: u64 = 0
     while i < s.panes.len() {
+        if !s.panes[i].mail.is_empty() && takes_letters(s.panes[i].state) {
+            let due = s.panes[i].state_at + REST_NS
+            if now < due { next = soonest(next, due) }
+            hand_over(mut s, i)
+        }
         if s.panes[i].reap {
             let due = s.panes[i].last_out + REAP_NS
             if now < due {
@@ -1871,7 +1940,9 @@ priv fn move_on(mut s: Server) needs { System, Native } {
 priv struct Turning {
     pub listener: i32
     pub uid: u32
-    pub empty_end: u64
+    pub started: u64
+    /// A client has connected.
+    pub met: bool
     pub ready: Vec<std.sys.PollEvent>
     /// A layout is on its way to the disk.
     pub writing: bool
@@ -1883,7 +1954,7 @@ pub fn serve(mut s: Server, listener: i32, uid: u32) needs { System, Native, std
     let waker = s.poll.waker(std.sys.Token { raw: TOKEN_WRITTEN })?
     defer waker.release()
     let t = Turning {
-        listener, uid, empty_end: std.perf.now_ns() + EMPTY_NS, ready: Vec.with_capacity(std.sys.POLL_BATCH), writing: false,
+        listener, uid, started: std.perf.now_ns(), met: false, ready: Vec.with_capacity(std.sys.POLL_BATCH), writing: false,
     }
     let going = true
     while going && !s.stopping {
@@ -1926,10 +1997,6 @@ priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fai
     if s.stopping { return false }
     if s.move_to.len() > 0 && !t.writing && s.leaving.is_empty() && !s.tabs.is_empty() { move_on(mut s) }
     if s.tabs.is_empty() && s.ended && s.leaving.is_empty() { return false }
-    if s.tabs.is_empty() && s.conns.is_empty() && !s.ended {
-        if now >= t.empty_end { return false }
-        next = soonest(next, t.empty_end)
-    }
     let tell = tell_watchers(mut s, now)
     if tell != 0 { next = soonest(next, tell) }
     if has_viewer(s) {
@@ -1955,6 +2022,12 @@ priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fai
         if s.news && s.conns[i].wait is .Changes && s.conns[i].tx.is_empty() { next = now }
     }
     drop_gone(mut s)
+    // Only now, because the client that just left may have been the last.
+    if s.tabs.is_empty() && s.conns.is_empty() && !s.ended {
+        let end = t.started + (if t.met { EMPTY_NS } else { UNMET_NS })
+        if now >= end { return false }
+        next = soonest(next, end)
+    }
     // The loop starts the write, before it waits for anything else.
     if s.unsaved && !t.writing { return true }
     // After drawing, and not between a key and its echo, unless keys come without end.
@@ -1970,7 +2043,10 @@ priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fai
     // Input goes first: a key never waits behind another pane's output.
     for ev in t.ready {
         if ev.token.raw == TOKEN_HOLD { read_holder(mut s) }
-        if ev.token.raw == TOKEN_LISTENER { accept_all(mut s, t.listener, t.uid) }
+        if ev.token.raw == TOKEN_LISTENER {
+            accept_all(mut s, t.listener, t.uid)
+            if !s.conns.is_empty() { t.met = true }
+        }
         if (ev.token.raw & TOKEN_CONN) == 0 { continue }
         let fd = (ev.token.raw & TOKEN_NUMBER).to_i32()
         for i in 0..s.conns.len() {
