@@ -281,7 +281,7 @@ x none
 - A link to another machine that goes silent is noticed after about 20 seconds. If `ssh` needs a password, plasmux cannot reconnect by itself, and says so. If your `ssh` settings share one connection between commands (`ControlMaster`), set `ServerAliveInterval 5` there too, or a silent link goes unnoticed.
 - If two terminals show one session, both show the same tab, at the size of the one used last.
 - In OpenCode 2, a preview, states do not work, because its plugins cannot tell which pane they are in.
-- [Pictures](#pictures) in a pane do not cross to another machine with `plasmux ssh`, and are gone after an upgrade or a crash until the program draws them again. Only the first frame of an animation shows. Sixel, and pictures placed with Unicode placeholders, are not passed on. With several terminals open, a picture shows in the one used last and in those with cells of the same size.
+- [Pictures](#pictures) in a pane do not cross to another machine with `plasmux ssh`, and are gone after an upgrade or a crash until the program draws them again. Only the first frame of an animation shows. Pictures placed with Unicode placeholders are not passed on. Programs are not told that Sixel works; one that sends it anyway has its picture shown, but text written over it does not erase it, only `clear` or scrolling does. With several terminals open, a picture shows in the one used last and in those with cells of the same size.
 - History is 10,000 lines a pane, and cannot be changed.
 
 Something else wrong? [Report it](https://github.com/juanpalopez/plasmux/issues), with the output of `plasmux --version` and what `~/.local/state/plasmux/main.log` says.

@@ -34,28 +34,39 @@ pub fn pinned(t: vt.Terminal, snap: vt.Snapshot) -> Vec<Pinned> {
     let top: i64 = if alt { 0 } else {
         (t.primary.evicted_rows + snap.scroll.scrollback_len.saturating_sub(snap.scroll.viewport_offset)).to_i64()
     }
-    let seen: Vec<u32> = []
-    for p in t.sink.kitty.placements {
-        if p.alt_screen != alt { continue }
+    let rows = t.size().rows.to_i64()
+    let store = t.sink.kitty
+    // From the newest on, because a history may hold any number of them. Only what shows is counted.
+    let near: Vec<u64> = []
+    let k = store.placements.len()
+    while k > 0 && near.len() < MOST {
+        k -= 1
+        let p = store.placements[k]
+        if p.alt_screen != alt || p.src_w == 0 || p.src_h == 0 { continue }
+        let .Absolute { abs_row, .. } = p.anchor else { continue }
+        let row = abs_row.to_i64() - top
+        // No cell is lower than 8 pixels, and one may start a row further down.
+        let high = if p.rows > 0 { p.rows.to_i64() } else { p.src_h.to_i64() / 8 + 1 }
+        if row < rows && row + high + 1 > 0 { near.push(k) }
+    }
+    near.reverse()
+    for k in near {
+        let p = store.placements[k]
+        let .Absolute { abs_row, col, .. } = p.anchor else { continue }
+        let .Some(at) = store.get_image(p.image_id) else { continue }
         // Two of the same picture may have the same number, or none, so they are counted.
         let no: u32 = 1
-        for id in seen {
-            if id == p.image_id { no += 1 }
+        for o in out {
+            if o.image == p.image_id { no += 1 }
         }
-        seen.push(p.image_id)
-        let .Absolute { abs_row, col, .. } = p.anchor else { continue }
-        let .Some(at) = t.sink.kitty.get_image(p.image_id) else { continue }
-        let row = abs_row.to_i64() - top
-        if row >= t.size().rows.to_i64() || p.src_w == 0 || p.src_h == 0 { continue }
         let wide = p.req_cols > 0 || p.req_rows > 0
         out.push(Pinned {
-            image: p.image_id, gen: t.sink.kitty.images[at].root_gen, no, row, col: col.to_u64(),
+            image: p.image_id, gen: store.images[at].root_gen, no, row: abs_row.to_i64() - top, col: col.to_u64(),
             in_x: p.cell_x_off.to_u64(), in_y: p.cell_y_off.to_u64(),
             from_x: p.src_x.to_u64(), from_y: p.src_y.to_u64(), w: p.src_w.to_u64(), h: p.src_h.to_u64(),
             cols: if wide { p.cols.to_u64() } else { 0 }, rows: if wide { p.rows.to_u64() } else { 0 },
             z: p.z_index.to_i64(),
         })
-        if out.len() == MOST { break }
     }
     out
 }
@@ -145,17 +156,31 @@ pub struct Gallery {
     pub next: u32
     /// It has moved what it shows, so all of it must be placed again.
     pub again: bool
+    /// About how much picture data is on its way to the client.
+    pub queued: u64
 }
 
 /// Numbers from here on, so as to stay clear of what else the terminal may hold.
 priv const FIRST: u32 = 0x706c0000
 
-pub fn new_gallery() -> Gallery { Gallery { cell: NO_CELL, sent: [], shown: [], holes: [], next: FIRST, again: false } }
+pub fn new_gallery() -> Gallery { Gallery { cell: NO_CELL, sent: [], shown: [], holes: [], next: FIRST, again: false, queued: 0 } }
 
 /// The number the terminal has a picture by, if it has it.
 pub fn Gallery.number(g: Gallery, pane: u64, image: u32, gen: u64) -> Option<u32> {
     for s in g.sent {
         if s.pane == pane && s.image == image && s.gen == gen { return .Some(s.id) }
+    }
+    .None
+}
+
+/// What stands on the screen where `put` goes once its data is sent: the same picture as it was before.
+pub fn Gallery.before(g: Gallery, pane: u64, image: u32, put: Put) -> Option<Put> {
+    for s in g.sent {
+        if s.pane != pane || s.image != image { continue }
+        for p in g.shown {
+            // Elsewhere, or larger, it could cover another pane.
+            if p == (Put { id: s.id, ..put }) { return .Some(p) }
+        }
     }
     .None
 }

@@ -131,3 +131,27 @@ test "a terminal forgets the pictures that are gone, and hidden ones when there 
     g.tidy([Put { id: big, ..put }], [], mut out)
     assert g.sent.len() == 1 && g.number(1, 7, 1) == .Some(big)
 }
+
+test "a long history of pictures does not hide the ones on the screen" {
+    let t = vt.Terminal.new(4, 20)
+    t.resize_with_pixels(vt.GridSize { rows: 4, cols: 20 }, .Some(vt.PixelSize.new(200, 80)))
+    t.feed(std.bytes.of_str(DOT).view_of())
+    for _ in 0u64..400 { t.feed(b"\x1b_Ga=p,i=5,C=1\x1b\\\r\n") }
+    let now = shown_in(t)
+    assert now.len() >= 3 && now.len() <= 6 && now[now.len() - 1].row == 2
+    // Ones that have no place of their own do not count either.
+    for n in 0u64..400 { t.feed_str("\x1b_Ga=p,U=1,i=5,p=${n + 1},c=1,r=1\x1b\\") }
+    assert shown_in(t).len() == now.len()
+}
+
+test "the old picture stays while the new one waits" {
+    let g = new_gallery()
+    let a = g.add(1, 5, 1, 100)
+    let put = put_of(photo(), a)
+    g.shown = [put]
+    assert g.number(1, 5, 2) is .None && g.before(1, 5, Put { id: 0, ..put }) == .Some(put)
+    assert g.before(1, 5, Put { col: put.col + 1, ..put }) is .None && g.before(2, 5, put) is .None
+    let out = std.bytes.Bytes.new()
+    g.tidy([put], [a], mut out)
+    assert out.is_empty() && g.shown.len() == 1
+}

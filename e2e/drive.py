@@ -717,11 +717,29 @@ def pictures():
     check("and its data once", t.seen.count(b"_Ga=t,f=24,s=30,v=40") == 1)
     check("the program knows its size in pixels", t.until(lambda: re.search(r"pixels [1-9]\d+0 [1-9]\d+0", screen(pane))), screen(pane))
     t.seen = b""
+    t.size(100, 28)
+    fcntl.ioctl(t.fd, termios.TIOCSWINSZ, struct.pack("HHHH", 28, 100, 1000, 560))
+    check("a resized terminal is told again where it is", t.until(lambda: placed.search(t.seen), 3), t.seen[-300:])
+    t.read(0.3)
+    t.seen = b""
     t.send(b"\x02c", 0.6)
     check("it goes when its tab does", b"_Ga=d,d=i," in t.seen, t.seen[-300:])
     t.seen = b""
     t.send(b"\x02p", 0.6)
     check("and comes back without its data", placed.search(t.seen) and b"_Ga=t" not in t.seen, t.seen[-300:])
+    pixels = ("import fcntl, struct, termios, time\nwhile True:\n    print('pixels %d.' % struct.unpack('HHHH', "
+              "fcntl.ioctl(0, termios.TIOCGWINSZ, b' ' * 8))[2], flush=True)\n    time.sleep(0.1)")
+    asker = run("new", "--tab", "--", sys.executable, "-c", pixels)[1].strip()
+    run("focus", asker)
+    last = lambda: (re.findall(r"pixels (\d+)\.", screen(asker)) or ["none"])[-1]
+    with_pictures = t.until(lambda: last() not in ("0", "none"))
+    other = Terminal(100, 28)
+    check("programs hear when the terminal in use shows none", with_pictures and other.until(lambda: last() == "0"), last())
+    other.send(b"\x02d", 0.3)
+    os.close(other.fd)
+    run("kill", asker)
+    run("focus", pane)
+    t.send(b" ", 0.3)
     plain.read(0.3)
     check("a terminal without pictures gets none", b"over" in plain.seen and b"_Ga=" not in plain.seen)
     t.seen = b""

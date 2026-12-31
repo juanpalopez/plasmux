@@ -184,7 +184,14 @@ pub fn draw_pane(
     if holes.is_empty() { return drawn }
     let clear = Theme { ground: .Default, ..theme }
     for h in holes {
-        if r.contains(h.x, h.y) { let _ = draw_rows(mut g, r, h, snap, all, sel, links, clear) }
+        if !r.contains(h.x, h.y) { continue }
+        for y in h.y..std.num.min<u64>(h.y + h.h, r.y + r.h) {
+            // A wide character at an edge is drawn whole, or it would be lost.
+            let from = if h.x > r.x && terminal.cell_width(g, h.x, y) == 0 { h.x - 1 } else { h.x }
+            let to = std.num.min<u64>(h.x + h.w, r.x + r.w)
+            if to < r.x + r.w && terminal.cell_width(g, to, y) == 0 { to += 1 }
+            let _ = draw_rows(mut g, r, Rect { x: from, y, w: to - from, h: 1 }, snap, all, sel, links, clear)
+        }
     }
     drawn
 }
