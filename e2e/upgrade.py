@@ -153,6 +153,11 @@ def main():
     check("a program ends before the upgrade", run("wait", ended, "--exit", "--timeout", "5")[0] == 5)
     subprocess.run([BINARY, "status", "working", "-p", ends], env=ENV)
 
+    run("view", "world")
+    run("focus", "1")
+    follower = subprocess.Popen([BINARY, "watch"], env=ENV, stdout=subprocess.PIPE, text=True)
+    follower.stdout.readline()
+
     # A person's window.
     pid, window = pty.fork()
     if pid == 0:
@@ -203,6 +208,15 @@ def main():
     check("tabs, splits, names and states are as they were", until(lambda: places() == before), (before, places()))
     check("there is a new holder", until(lambda: len(pids("holder")) == 1 and pids("holder") != holder), (holder, pids("holder")))
     check("nothing is left waiting for its parent", until(lambda: not zombies(server[0])), zombies(server[0]))
+    run("rename", "1", "after the move")
+    heard = until(lambda: "after the move" in follower.stdout.readline())
+    check("a watcher hears of the session as before", heard and follower.poll() is None)
+    follower.kill()
+    follower.communicate()
+    worlds = lambda: [p["id"] for p in panes() if p["title"] == "world"]
+    was = worlds()
+    run("view", "world")
+    check("the view is still known as one", len(was) == 1 and until(lambda: len(worlds()) == 1 and worlds() != was), (was, worlds()))
     look(1)
     check("the window comes back by itself", b"\x1b[2J" in seen and b"lost" not in seen and len(seen) > 500, seen[-300:])
 

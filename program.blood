@@ -26,6 +26,12 @@ pub fn Program.started(move child: pty.Pty) -> Program {
 /// Takes ownership of `fd`.
 pub fn Program.returned(fd: i32, pid: u32) -> Program { Program { own: [], fd, pid, eof: false, ended: false, status: .Unknown, heard: false } }
 
+pub fn win_size(rows: u64, cols: u64, cell: CellSize) -> pty.WinSize {
+    let wide = std.num.min<u64>(cols * cell.w, 65535).to_u16()
+    let high = std.num.min<u64>(rows * cell.h, 65535).to_u16()
+    pty.WinSize { xpixel: wide, ypixel: high, ..pty.WinSize.new(rows.to_u16(), cols.to_u16()) }
+}
+
 pub fn Program.is_returned(p: Program) -> bool { p.own.is_empty() }
 
 pub fn Program.is_eof(p: Program) -> bool { if p.own.is_empty() { p.eof } else { p.own[0].is_eof() } }
@@ -55,9 +61,11 @@ pub fn Program.write_some(mut p: Program, bytes: [u8]) -> u64
     std.num.max<i64>(n, 0).to_u64()
 }
 
-pub fn Program.resize(p: Program, rows: u64, cols: u64) needs { pty.PtySys, Handoff, std.sys.Fs } {
-    if p.own.is_empty() { return set_size(p.fd, rows, cols) }
-    p.own[0].resize(pty.WinSize.new(rows.to_u16(), cols.to_u16())) ?? ()
+/// A `cell` that is known also tells the program that it can show pictures.
+pub fn Program.resize(p: Program, rows: u64, cols: u64, cell: CellSize) needs { pty.PtySys, Handoff, std.sys.Fs } {
+    let size = win_size(rows, cols, cell)
+    if p.own.is_empty() { return set_size(p.fd, size) }
+    p.own[0].resize(size) ?? ()
 }
 
 /// The system said that its first process has ended.

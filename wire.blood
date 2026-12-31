@@ -19,6 +19,9 @@ pub const K_FOCUS: u8 = 5
 pub const K_RESIZE: u8 = 6
 pub const K_COMMAND: u8 = 7
 pub const K_LOOK: u8 = 8
+/// How large a cell is in pixels, from a client whose terminal shows pictures. Sent only to a server
+/// that has said `K_ABLE`: an older one would hang up.
+pub const K_CELL: u8 = 9
 /// Server to client.
 pub const K_OUTPUT: u8 = 65
 pub const K_REPLY: u8 = 66
@@ -27,6 +30,8 @@ pub const K_BYE: u8 = 67
 pub const K_CLIP: u8 = 68
 /// An agent wants to be heard: one byte, 1 when it waits for a person or failed, 0 when it is done.
 pub const K_ALERT: u8 = 69
+/// This server passes on pictures. A client that does not know it leaves it aside.
+pub const K_ABLE: u8 = 71
 /// How the whole session is doing: the state's urgency, then a few words. Older clients pass over it.
 pub const K_STATE: u8 = 70
 
@@ -219,6 +224,13 @@ pub struct PaneInfo {
     pub cols: u64
     pub rows: u64
     pub active: bool
+    /// What it runs, and the git branch it is on, or "".
+    pub program: str = ""
+    pub branch: str = ""
+    /// Is, or has been, an agent.
+    pub agent: bool = false
+    /// How long it has been in this state.
+    pub state_ms: u64 = 0
 }
 
 /// A line that a search found.
@@ -241,4 +253,6 @@ pub struct Reply {
     pub panes: Vec<PaneInfo> = []
     pub hits: Vec<FoundLine> = []
     pub total: u64 = 0
+    /// For `watch`: whether anyone has the session open.
+    pub open: bool = false
 }
