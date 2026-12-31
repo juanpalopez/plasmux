@@ -1,0 +1,61 @@
+namespace plasmux
+
+test "what is packed comes out the same" {
+    for scale in [1u64, 3] {
+        let data: Vec<u8> = []
+        for i in 0u64..40_000 {
+            for _ in 0..scale { data.push(((i * i / 7) % 23 + i / 300).to_u8()) }
+        }
+        assert std.compress.deflate.inflate_raw(deflate(data.view_of()).view_of(), data.len())? == data
+    }
+    for short in ["", "a", "ab", "aaaaaaaa"] {
+        assert std.compress.deflate.inflate_raw(deflate(short).view_of(), 100)?.len() == short.len()
+    }
+    let all = town(true)
+    let bytes: Vec<u8> = []
+    for c in all.px { bytes.push((c & 255).to_u8()) }
+    let small = deflate(bytes.view_of())
+    assert std.compress.deflate.inflate_raw(small.view_of(), bytes.len())? == bytes
+    assert small.len() < bytes.len() / 2
+}
+
+test "the town is whole, by day and at dusk" {
+    let day = town(false)
+    let dusk = town(true)
+    assert day.w == TOWN_W && day.px.len() == TOWN_W * TOWN_H
+    let differ: u64 = 0
+    for i in 0..day.px.len() {
+        assert (day.px[i] >> 24) == 255
+        if day.px[i] != dusk.px[i] { differ += 1 }
+    }
+    assert differ > day.px.len() / 2
+    // Few enough colours for a PNG with a palette.
+    assert !png(dusk, 1).is_empty()
+}
+
+test "a drawing gets a line around it and flips" {
+    let p = drawing(["y.", "yy"], [('y', 0xffcc00)], true)
+    assert p.w == 4 && p.h == 4
+    assert p.at(1, 1) == 0xffffcc00 && p.at(0, 1) == 0xff1c1426 && p.at(3, 0) == 0
+    let q = p.flipped()
+    assert q.at(2, 1) == 0xffffcc00 && q.at(1, 1) == 0xff1c1426
+    assert p.at(-1, 0) == 0 && p.at(4, 4) == 0
+}
+
+test "pictures go out in pieces and only what changed is placed again" {
+    let out = std.bytes.Bytes.new()
+    send_picture(mut out, 7, Vec.filled<u8>(5000, 1).view_of())
+    let text = std.bytes.to_str(out.view_of())?
+    assert text.contains("a=t,f=100,q=2,i=7,m=1;") && text.contains("\x1b_Gm=0;")
+    let cell = CellSize { w: 10, h: 20 }
+    let a = Shown { id: 7, no: 1, x: 25, y: 45, from_x: 0, from_y: 0, w: 5, h: 5, near: 0 }
+    let b = Shown { id: 8, ..a }
+    out.clear()
+    place_pictures(mut out, [], [a, b], cell)
+    assert std.bytes.to_str(out.view_of())?.contains("\x1b[3;3H\x1b_Ga=p,q=2,C=1,i=7,p=1,x=0,y=0,w=5,h=5,X=5,Y=5,z=-1900000000\x1b\\")
+    // The cursor goes back, or the next text would land on a picture.
+    assert out.view_of()[0..2] == b"\x1b7" && out.view_of()[out.len() - 2..out.len()] == b"\x1b8"
+    out.clear()
+    place_pictures(mut out, [a, b], [b], cell)
+    assert out.view_of() == b"\x1b_Ga=d,d=i,q=2,i=7,p=1\x1b\\"
+}

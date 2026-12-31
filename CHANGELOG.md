@@ -8,6 +8,10 @@ Each version groups its changes under Breaking, Added, Changed, Fixed and Securi
 
 ### Added
 
+- `ctrl-b` and then `W` shows your agents as heroes in a small RPG town. They walk to where their state belongs: the forge while they work, the fountain when they need you, a treasure chest when they are done. Enter or a click goes to an agent's pane. `plasmux world` shows the town in any other terminal window. It is drawn with real pictures where the terminal can show them, such as Kitty and Ghostty.
+- Views of your own: any program can take the town's place. Put it in `~/.config/plasmux/views/NAME/run` and choose it with `plasmux view NAME`. `plasmux watch` gives it every pane and agent as JSON, again after each change. The guide says how, and `examples/views/party` is one to start from.
+- Programs can show pictures in their panes, in terminals that understand the Kitty graphics protocol.
+- `plasmux list --json` also tells each pane's program and git branch, whether it is an agent, and how long it has been in its state.
 - `plasmux tell PANE TEXT` lets agents write to each other. A message arrives with the sender's pane number, so the other agent can answer. It waits while that agent works, and never answers a question that is meant for you or lands in a line you are typing. It reaches agents in the same folder; `--all` reaches the rest.
 
 ## [0.3.1] - 2026-12-30
