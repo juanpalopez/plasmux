@@ -26,6 +26,12 @@ pub enum Command {
     Status(Request)
     /// Shows the themes, or changes to the one named.
     Theme(str)
+    /// Prints how the panes are, again after each change.
+    Watch
+    /// Shows the views, or opens the one named.
+    View(str)
+    /// The view that comes with plasmux.
+    World
     /// Shows how agents call a person, or changes it.
     Sound(str)
     /// Shows the keys, or loads the file that changes them.
@@ -171,6 +177,13 @@ priv fn parse_command(word: str, mut w: Words, here: Inside) -> Command {
             let name = w.word() ?? ""
             if name.len() > 0 && theme_named(name) is .None { return wrong("there is no theme '${name}' (plasmux theme shows them)") }
             if w.word() is .Some(more) { extra(word, more) } else { .Theme(name) }
+        }
+        "watch" => if w.word() is .Some(more) { extra(word, more) } else { .Watch },
+        "world" => if w.word() is .Some(more) { extra(word, more) } else { .World },
+        "view" => {
+            let name = w.word() ?? ""
+            if name.len() > 0 && !is_session_name(name) { return wrong("'${name}' cannot name a view: use letters, digits, - and _") }
+            if w.word() is .Some(more) { extra(word, more) } else { .View(name) }
         }
         "sound" => {
             let how = w.word() ?? ""
@@ -365,6 +378,10 @@ usage: plasmux [-s NAME] [command]
   status STATE [-m TEXT]  say what this pane is doing: working, blocked,
                           done, idle, failed or clear
   theme [NAME]            show the themes, or change to one
+  view [NAME]             open a view of your agents, or show which there are
+  world                   the small world that is the first of them, in any terminal
+  watch                   print every pane as one line of JSON, again after each
+                          change; views are made with this
   sound [on|bell|off]     show or change the sound of an agent that is done or
                           needs you; bell is the terminal's own
   keys                    show every key, in the form of the file that changes them

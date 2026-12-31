@@ -49,6 +49,8 @@ priv const SETTLE_NS: u64 = 100_000_000
 /// Agents that finish together make one sound.
 priv const ALERT_NS: u64 = 1_000_000_000
 priv const KEPT_EXITS: u64 = 256
+/// Watchers hear of changes at most this often.
+priv const WATCH_NS: u64 = 100_000_000
 
 pub struct Pane {
     pub id: u64
@@ -156,6 +158,8 @@ pub enum WaitFor {
     State { pane: u64, wanted: str }
     Text { pane: u64, text: str }
     Exit { pane: u64 }
+    /// Never over: hears of every change, for as long as it listens.
+    Changes
 }
 
 pub struct Conn {
@@ -171,8 +175,6 @@ pub struct Conn {
     pub finder: Vec<Finder>
     /// A search of every pane, when there is one.
     pub seek: Vec<Seek>
-    /// The world, when it is open: the pane whose hero is chosen, or 0.
-    pub world: Option<u64>
     pub prompt: Prompt
     pub drag: Drag
     pub wait: WaitFor
@@ -216,8 +218,6 @@ pub struct Server {
     pub areas: Regions
     pub chrome_dirty: bool
     pub last_frame: u64
-    /// When the world last moved.
-    pub world_at: u64
     /// The pane that was last typed into, until it answers, and since when.
     pub typed: u64
     pub typed_at: u64
@@ -243,6 +243,12 @@ pub struct Server {
     pub click_at: (u64, u64)
     pub press_at: (u64, u64)
     pub note: str
+    /// The pane with the view of the agents, and the one it was opened from, or 0.
+    pub view_pane: u64
+    pub view_from: u64
+    /// Something changed that watchers have not heard, and when they last heard something.
+    pub news: bool
+    pub news_at: u64
     /// When people last heard a sound.
     pub alert_at: u64
     pub theme: Theme
@@ -273,8 +279,8 @@ pub fn server_new(session: str, socket: str, state_file: str, move poll: std.sys
         sidebar: .None, side_w: SIDEBAR_WIDTH,
         places: Placement { panes: [], dividers: [] },
         areas: regions(120, 40, 0),
-        chrome_dirty: true, last_frame: 0, world_at: 0, typed: 0, typed_at: 0, sought_at: 0, echoed: false, trim: false,
-        hold: no_link(), hold_call: 0, hold_starts: [], hold_pid: 0, settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "", alert_at: 0,
+        chrome_dirty: true, last_frame: 0, typed: 0, typed_at: 0, sought_at: 0, echoed: false, trim: false,
+        hold: no_link(), hold_call: 0, hold_starts: [], hold_pid: 0, settle_at: 0, exits: [], leaving: [], clip: "", last_click: 0, click_at: (0, 0), press_at: (0, 0), note: "", view_pane: 0, view_from: 0, news: false, news_at: 0, alert_at: 0,
         theme: plasma_theme(), keys: usual_keymap(), theme_name: "plasma", home: "", unsaved: false, saved: "", stopping: false, move_to: "", mover: -1, lock: -1, ended: false,
         scratch: std.bytes.Bytes.with_capacity(65536), events: [],
     }
@@ -316,7 +322,7 @@ pub fn tab_label(s: Server, t: Tab) -> str {
 }
 
 /// Whether a list covers the panes and takes the keys.
-pub fn has_list(c: Conn) -> bool { !c.finder.is_empty() || !c.seek.is_empty() || !(c.world is .None) }
+pub fn has_list(c: Conn) -> bool { !c.finder.is_empty() || !c.seek.is_empty() }
 
 pub fn has_viewer(s: Server) -> bool {
     for c in s.conns {
@@ -774,6 +780,8 @@ pub fn copy_text(mut s: Server, text: str) needs { System } {
 /// to end, and made to if it takes too long.
 pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
     let gone = s.panes[i].id
+    let back = if gone == s.view_pane && active_pane(s) == gone { s.view_from } else { 0 }
+    if gone == s.view_pane { s.view_pane = 0 }
     let fd = s.panes[i].fd
     let exit_fd = s.panes[i].exit_fd
     watch(mut s.poll, fd, 0, mut s.panes[i].watched, 0)
@@ -806,6 +814,7 @@ pub fn close_pane(mut s: Server, i: u64) needs { System, Native } {
     s.unsaved = true
     if s.tabs.is_empty() { s.ended = true }
     arrange(mut s)
+    if back != 0 { focus_pane(mut s, back) }
     check_waits(mut s)
 }
 
@@ -946,6 +955,28 @@ pub fn new_tab(mut s: Server, args: Vec<str>, cwd: str) -> u64
     s.current = s.tabs.len() - 1
     arrange(mut s)
     id
+}
+
+/// Opens the view of the agents in a tab of its own. The one that is open makes way for it.
+pub fn open_view(mut s: Server) needs { System, Native } {
+    let from = if s.view_pane != 0 && active_pane(s) == s.view_pane { s.view_from } else { active_pane(s) }
+    if pane_index(s, s.view_pane) is .Some(i) { close_pane(mut s, i) }
+    let name = read_view()
+    let me = std.sys.Process.self_path() ?? "plasmux"
+    let args: Vec<str> = [me, "world"]
+    let cwd = near(s, from)
+    if name != OWN_VIEW {
+        args = [view_program(name)]
+        cwd = view_dir(name)
+    }
+    let id = new_tab(mut s, args, cwd) ?? 0
+    if id == 0 {
+        s.note = "could not start the view '${name}'"
+        return
+    }
+    s.view_pane = id
+    s.view_from = from
+    if pane_index(s, id) is .Some(i) { s.panes[i].name = name }
 }
 
 pub fn split_pane(mut s: Server, pane: u64, axis: Axis, args: Vec<str>, cwd: str, focus: bool) -> u64
@@ -1115,7 +1146,7 @@ priv fn accept_all(mut s: Server, listener: i32, uid: u32) needs { System } {
                 let fd = std.os.into_raw(move client)
                 let c = Conn {
                     fd, rx: std.bytes.Bytes.new(), tx: std.bytes.Bytes.new(), sent: 0, watched: 0,
-                    view: [], armed: false, help: false, finder: [], seek: [], world: .None, prompt: .None, drag: .None, wait: .Nothing,
+                    view: [], armed: false, help: false, finder: [], seek: [], prompt: .None, drag: .None, wait: .Nothing,
                     closing: false, gone: false, told: "",
                 }
                 watch(mut s.poll, fd, TOKEN_CONN | fd.to_u64(), mut c.watched, 1)
@@ -1171,6 +1202,7 @@ priv fn drop_gone(mut s: Server) needs { System, Native } {
     }
     if left {
         s.unsaved = true
+        s.news = true
         if !has_viewer(s) {
             let pane = active_pane(s)
             report_focus(mut s, pane, false)
@@ -1190,7 +1222,7 @@ pub fn exit_of(s: Server, pane: u64) -> Option<u64> {
 /// Whether a wait is over, and with which answer.
 priv fn wait_answer(s: Server, w: WaitFor) -> Option<Reply> {
     let pane: u64 = match w {
-        .Nothing => return .None,
+        .Nothing | .Changes => return .None,
         .State { pane, .. } => pane,
         .Text { pane, .. } => pane,
         .Exit { pane } => pane,
@@ -1225,6 +1257,41 @@ pub fn check_waits(mut s: Server) {
             s.conns[i].wait = .Nothing
         }
     }
+}
+
+/// Tells whoever watches how the panes are, when that has changed. Returns when to come back, or 0.
+priv fn tell_watchers(mut s: Server, now: u64) -> u64 {
+    let any = false
+    for c in s.conns {
+        if c.wait is .Changes { any = true }
+    }
+    if !any {
+        s.news = false
+        return 0
+    }
+    if s.chrome_dirty { s.news = true }
+    // Only a person needs the screen to be drawn.
+    if s.chrome_dirty && !has_viewer(s) { s.chrome_dirty = false }
+    if !s.news { return 0 }
+    if now < s.news_at + WATCH_NS { return s.news_at + WATCH_NS }
+    s.news = false
+    s.news_at = now
+    let r = Reply { ok: true, panes: all_panes(s), open: has_viewer(s), text: s.theme_name.clone() }
+    let text = std.json.encode(r)
+    // Time alone is no news.
+    for p in mut r.panes { p.state_ms = 0 }
+    let gist = std.json.encode(r)
+    for i in 0..s.conns.len() {
+        if !(s.conns[i].wait is .Changes) || s.conns[i].gone || s.conns[i].closing || s.conns[i].told == gist { continue }
+        // One that does not listen gets the newest once it does. Its own reading brings us back here.
+        if !s.conns[i].tx.is_empty() {
+            s.news = true
+            continue
+        }
+        s.conns[i].told = gist.clone()
+        send_frame(mut s.conns[i], K_REPLY, text)
+    }
+    0
 }
 
 // Drawing
@@ -1314,41 +1381,6 @@ pub fn found_rows(s: Server, f: Finder) -> Vec<FoundRow> {
     out
 }
 
-/// Every agent, in the order of the tabs, so that nobody moves when a state changes.
-pub fn heroes(s: Server) -> Vec<Hero> {
-    let now = std.perf.now_ns()
-    let out: Vec<Hero> = []
-    for t in 0..s.tabs.len() {
-        for id in s.tabs[t].layout.panes() {
-            let .Some(i) = pane_index(s, id) else { continue }
-            let p = s.panes[i]
-            if p.state == .Unknown && !p.agent { continue }
-            let place = whereabouts(s, t, i)
-            if p.branch.len() > 0 { place = "${place} (${p.branch})" }
-            out.push(Hero {
-                pane: p.id, name: pane_label(p), program: p.program.clone(), state: p.state, message: p.message.clone(), place,
-                folder: plain_label(leaf(p.cwd), 40), age: if p.state == .Unknown { "" } else { age_text(now.saturating_sub(p.state_at)) },
-            })
-        }
-    }
-    out
-}
-
-/// Moves the world on when it is time. Returns when to do so again, or 0 while nobody looks at it,
-/// so that a closed world costs nothing.
-priv fn move_world(mut s: Server, now: u64) -> u64 {
-    let open = false
-    for c in s.conns {
-        if !(c.world is .None) && !c.gone && !c.closing && !c.view.is_empty() { open = true }
-    }
-    if !open { return 0 }
-    if now >= s.world_at + WORLD_BEAT_NS {
-        s.world_at = now
-        s.chrome_dirty = true
-    }
-    s.world_at + WORLD_BEAT_NS
-}
-
 pub fn build_chrome(s: Server, c: u64) -> Chrome {
     let tabs: Vec<TabLabel> = []
     let rows: Vec<SideRow> = []
@@ -1408,10 +1440,7 @@ priv fn draw_client(mut s: Server, c: u64) needs { System } {
     let front = active_pane(s)
     let shape: terminal.CursorShape = .Default
     terminal.hide_cursor(mut s.conns[c].view[0].grid)
-    let in_world = !(s.conns[c].world is .None)
     for k in 0..s.places.panes.len() {
-        // It covers them all, however busy they are.
-        if in_world { break }
         let q = s.places.panes[k]
         let .Some(i) = pane_index(s, q.pane) else { continue }
         let copying = !s.panes[i].copy.is_empty()
@@ -1437,13 +1466,7 @@ priv fn draw_client(mut s: Server, c: u64) needs { System } {
         let chrome = build_chrome(s, c)
         let hits: Vec<Hit> = []
         draw_dividers(mut s.conns[c].view[0].grid, s.areas.rail, s.places, chrome)
-        if s.conns[c].world is .Some(chosen) {
-            let colours = s.conns[c].view[0].enc.depth != .Mono
-            let beat = s.world_at / WORLD_BEAT_NS
-            draw_world(mut s.conns[c].view[0].grid, s.theme, s.areas.panes, heroes(s), chosen, beat, colours, mut hits)
-        } else {
-            draw_titles(mut s.conns[c].view[0].grid, s.places.panes, chrome, mut hits)
-        }
+        draw_titles(mut s.conns[c].view[0].grid, s.places.panes, chrome, mut hits)
         draw_sidebar(mut s.conns[c].view[0].grid, s.areas.side, chrome, mut hits)
         draw_status(mut s.conns[c].view[0].grid, s.areas.status, chrome, mut hits)
         s.conns[c].view[0].hits = hits
@@ -1769,8 +1792,8 @@ priv fn turn(mut s: Server, mut t: Turning) -> bool needs { System, Native } fai
         if now >= t.empty_end { return false }
         next = soonest(next, t.empty_end)
     }
-    let beat = move_world(mut s, now)
-    if beat != 0 { next = soonest(next, beat) }
+    let tell = tell_watchers(mut s, now)
+    if tell != 0 { next = soonest(next, tell) }
     if has_viewer(s) {
         if needs_frame(s) {
             let due = s.last_frame + FRAME_NS

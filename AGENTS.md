@@ -44,7 +44,7 @@ cd tools/homepage && npm ci && npx playwright install chromium && node check.mjs
 
 ## Architecture
 
-`client.blood` attaches a terminal, `server.blood` runs the loop, `control.blood` handles input and commands, `compose.blood` draws, `wire.blood` is the socket protocol, `hold.blood` is the holder and the server's side of it, `upgrade.blood` installs a release and moves open sessions to it. The rest is logic without I/O.
+`client.blood` attaches a terminal, `server.blood` runs the loop, `control.blood` handles input and commands, `compose.blood` draws, `wire.blood` is the socket protocol, `hold.blood` is the holder and the server's side of it, `upgrade.blood` installs a release and moves open sessions to it, `views.blood` feeds and runs views of the agents. The rest is logic without I/O.
 
 - One binary, three roles: a background server owns shells, screens, layout and agent state. Clients attach, draw and detach. Closing a client never stops a program. A small holder keeps a copy of every open terminal and starts a new server if the server dies. An upgrade replaces both: the server becomes the new program in the same process, so versions must understand each other's holder frames, `PaneNote` and `Over`.
 - The server runs one event loop on one thread. Add threads only when a benchmark shows the need. The one there is writes the layout file, because a busy disk took up to half a second for it. It lives inside a `scope` only while it writes: in a scope every wait ends once a second.
@@ -53,6 +53,7 @@ cd tools/homepage && npm ci && npx playwright install chromium && node check.mjs
 - Hidden panes are parsed but never drawn. Send clients only the rows that changed.
 - Treat everything from a shell, a socket or a saved file as untrusted. Bad input must never stop the server, because a crash loses history and exit codes. The holder must never stop at all: keep it small, and never parse there what a pane printed.
 - Remote access runs over the user's own `ssh`: `far.blood` starts it here and relays bytes there, and `remote.blood` decides what the far side may do. It may only draw, ring, report its state and offer clipboard text. Never act on anything else it sends. Do not use Blood's TLS or cryptography for it; they are unaudited.
+- A view of the agents is a program in a pane that uses only `plasmux watch` and the other commands. The built-in one, `plasmux world`, gets no other way in: what it needs, everyone's view gets. Its pictures are ours, made by `tools/world/make.py`, which writes `world_art.blood`.
 - Agent states come from explicit signals first. When unsure, show `unknown`; do not guess.
 
 ## Blood

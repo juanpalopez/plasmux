@@ -188,3 +188,21 @@ test "an upgrade may leave the download out" {
     assert line(["server", "--over", "{}"]) is .Serve { again: false, over: "{}" }
     assert line(["server", "--again"]) is .Serve { again: true, over: "" }
 }
+
+test "views, the world and watching" {
+    let here = Inside { session: "", pane: 0, cwd: "/" }
+    assert parse(["view", "party"], here).command is .View("party")
+    assert parse(["view"], here).command is .View("")
+    assert parse(["view", "../x"], here).command is .Wrong(_)
+    assert parse(["-s", "work", "world"], here).command is .World
+    assert parse(["watch"], here).command is .Watch
+    assert parse(["watch", "3"], here).command is .Wrong(_)
+}
+
+test "an answer from an older session still reads" {
+    let old = "{\"ok\":true,\"panes\":[{\"id\":1,\"tab\":1,\"title\":\"sh\",\"cwd\":\"/\",\"state\":\"unknown\",\"message\":\"\",\"pid\":2,\"cols\":80,\"rows\":24,\"active\":true}]}"
+    let r = std.json.decode<Reply>(old)?
+    assert !r.panes[0].agent && r.panes[0].program == ""
+    // And an older program reads ours, because it passes over what it does not know.
+    assert std.json.decode<Request>("{\"cmd\":\"list\",\"later\":[1]}")?.cmd == "list"
+}

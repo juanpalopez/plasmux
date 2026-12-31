@@ -38,7 +38,7 @@ Press the prefix, `ctrl-b`, and then one of these. They are tmux's keys where tm
 | `[` or page up, `]` | copy mode, paste |
 | `w` | find a pane or an agent in a list |
 | `f` | search the text of every pane |
-| `W` | see the agents as heroes in a [small world](#the-world) |
+| `W` | see your agents at work in a [small world](#the-world), or in [a view of your own](#views-of-your-own) |
 | `a` | go to the agent that has waited for you the longest |
 | `b` | sidebar on or off |
 | `+`, `_` | wider or narrower sidebar |
@@ -110,20 +110,50 @@ plasmux shows what agents report and never guesses from their screen.
 
 ### The world
 
-`ctrl-b` and then `W` shows every agent as a hero on a small map, and the same keys close it. Each program has a look of its own, and the hero does what its agent does:
+`ctrl-b` and then `W` opens a small town in a tab of its own, and the same keys close it and take you back. Every agent is a hero there, and walks to where its state belongs:
 
 | The hero | The agent is |
 | --- | --- |
-| calls out with a `!` | blocked |
-| lies on the ground | failed |
+| waits at the fountain and calls out | blocked |
+| sits by the healer's tent | failed |
 | cheers beside a treasure chest | done |
-| hammers at an anvil | working |
-| rests by a fire | idle |
-| is a grey ghost | unknown |
+| hammers at an anvil by the forge | working |
+| sits by the campfire | idle |
+| is a grey ghost among the old stones | unknown |
 
-Move with the arrows or `h` `j` `k` `l`, and `a` goes to the next one that needs you. The box below shows what the chosen agent said. Enter or a click goes to its pane, and `q` or escape closes the world. It needs a terminal with colours to draw the heroes; without them you see their names and states.
+Each program has a look of its own. The arrows or `h` `j` `k` `l` choose the nearest hero that way, tab the next one, and `a` the next one that needs you. The box below shows what that agent said. A name at the edge belongs to a hero who is out of sight. Enter or a click goes to the agent's pane, and `q` or escape closes the town. It is dusk there on a dark theme and day on a light one.
 
-To keep it in sight, run `plasmux` in a second window and open the world there: each window has its own. Both windows share the open tab, and the screen is laid out for the window you used last.
+The town also runs in any other terminal window: `plasmux world` there keeps it in sight while you work here. In a terminal that shows pictures, such as Kitty or Ghostty, it is then sharp and shows much more of the town. In a pane, and in other terminals, it is drawn with coloured blocks. Without colours you see names and states.
+
+### Views of your own
+
+The town is a view, and you can add others: a view is any program that draws in a terminal, in any language. `W` opens the one you chose last.
+
+```sh
+cp -r examples/views/party ~/.config/plasmux/views/   # from a checkout of plasmux
+plasmux view                # shows the views there are
+plasmux view party          # opens this one, now and with ctrl-b W
+plasmux view world          # goes back to the town
+```
+
+A view called NAME is the folder `~/.config/plasmux/views/NAME` with an executable file `run` in it. plasmux starts `run` in that folder, in a tab, and closes the tab when it ends. **A view runs with all your rights**, like any program you start, and plasmux does not check it. Read one that you got from someone else before you use it.
+
+Three things are all a view needs, and the town uses nothing else:
+
+- `plasmux watch` prints the session as one line of JSON, at the start and again after each change. It ends when the session does.
+- `plasmux focus PANE` goes to an agent. `plasmux send`, `read` and the other [commands](#commands) work too.
+- Its environment has `PLASMUX_BIN`, the program to run for these, and `PLASMUX_PANE`, its own number.
+
+Each line of `watch` has the `session`, the name of the `theme`, whether anyone has the session `open`, and its `panes` in the order of the tabs:
+
+```json
+{"id":3,"tab":2,"title":"claude","cwd":"/home/me/shop","state":"blocked","message":"May I run the migration?",
+ "pid":4312,"cols":120,"rows":40,"active":false,"program":"claude","branch":"main","agent":true,"state_ms":5200}
+```
+
+`agent` is true for a pane that is or was an agent, `active` for the one in front, and `state_ms` is how long it has been in its state. Later versions may add fields, so ignore those you do not know. Titles and messages come from the programs in the panes: take control characters out before you print them.
+
+[examples/views/party](../examples/views/party/run) does all this in about 60 lines of Python.
 
 ### Agents that use plasmux
 
@@ -169,6 +199,7 @@ Commands work from any terminal. Inside a session they are about that session, e
 | `wait PANE` | returns when the agent is blocked, done or failed. `--state idle,done` waits for other states, `--text TEXT` for text on the screen, `--exit` for the program to end. `--timeout SECONDS` sets a limit |
 | `status STATE` | says what this pane is doing: `working`, `blocked`, `done`, `idle`, `failed` or `clear`. `-m TEXT` adds a message |
 | `focus PANE`, `rename PANE NAME`, `kill PANE` | goes to a pane, names it, closes it |
+| `view [NAME]`, `world`, `watch` | see [The world](#the-world) and [Views of your own](#views-of-your-own) |
 | `theme [NAME]`, `sound [on\|bell\|off]`, `keys [load]`, `hooks`, `skill` | see [Settings](#settings) and [Agents](#agents) |
 | `stop` | ends the session and every program in it, and forgets its tabs, splits and folders. In a terminal it first shows what still runs and asks; `--yes` skips that. A script without a terminal, and `--json`, are not asked |
 
@@ -182,7 +213,7 @@ echo "the tests ended with code $?"
 
 `new` starts a session if there is none. The pane closes when its program ends, so read it before that, or start a shell and `send` the command to it.
 
-**JSON.** Every command takes `--json`. `search` answers with `total` and up to 1,000 `hits`, each with its `pane`, `title`, `text` and `lines`, the number to give `read --lines` to see it. `list`, `theme` and `hooks` answer with a list, and the others with an object such as `{"ok":true,"pane":3}`. A failure is `{"ok":false,"error":"there is no pane 9"}`. After `--`, words belong to the text or the program: `plasmux send 3 -- --json`.
+**JSON.** Every command takes `--json`. `search` answers with `total` and up to 1,000 `hits`, each with its `pane`, `title`, `text` and `lines`, the number to give `read --lines` to see it. `list`, `theme`, `view` and `hooks` answer with a list, and the others with an object such as `{"ok":true,"pane":3}`. A failure is `{"ok":false,"error":"there is no pane 9"}`. After `--`, words belong to the text or the program: `plasmux send 3 -- --json`.
 
 **Exit codes**
 

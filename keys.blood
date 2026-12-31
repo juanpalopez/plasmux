@@ -29,8 +29,8 @@ pub enum Action {
     Find
     /// Opens the search of every pane.
     Search
-    /// Opens the world, or closes it.
-    World
+    /// Opens the view of the agents, or closes it.
+    View
     NextTheme
     NextBlocked
     Rename

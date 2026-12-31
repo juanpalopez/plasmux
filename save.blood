@@ -56,10 +56,26 @@ pub fn read_saved(text: str) -> Option<Saved> {
 
 pub fn write_saved(s: Server) -> str {
     let panes: Vec<SavedPane> = []
-    for p in s.panes { panes.push(SavedPane { id: p.id, cwd: p.cwd.clone(), name: p.name.clone() }) }
+    // The view of the agents would come back as a shell.
+    for p in s.panes {
+        if p.id != s.view_pane { panes.push(SavedPane { id: p.id, cwd: p.cwd.clone(), name: p.name.clone() }) }
+    }
     let tabs: Vec<SavedTab> = []
-    for t in s.tabs { tabs.push(SavedTab { name: t.name.clone(), layout: t.layout.clone(), active: t.active }) }
-    std.json.encode(Saved { current: s.current, next_pane: s.next_pane, sidebar: s.side_w, panes, tabs })
+    let current = s.current
+    for i in 0..s.tabs.len() {
+        let t = s.tabs[i]
+        let layout = t.layout.clone()
+        let active = t.active
+        if s.view_pane != 0 && holds(layout, s.view_pane) {
+            if !layout.remove(s.view_pane) {
+                if i <= s.current { current = current.saturating_sub(1) }
+                continue
+            }
+            if active == s.view_pane { active = layout.panes()[0] }
+        }
+        tabs.push(SavedTab { name: t.name.clone(), layout, active })
+    }
+    std.json.encode(Saved { current, next_pane: s.next_pane, sidebar: s.side_w, panes, tabs })
 }
 
 /// The session's layout as the file should have it, or nothing when it already does.

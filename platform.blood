@@ -259,6 +259,33 @@ pub fn is_sound(word: str) -> bool { word == "on" || word == "bell" || word == "
 
 pub fn save_sound(word: str) -> bool needs { std.sys.Env, std.sys.Fs } { save_word("sound", word) }
 
+/// The view that comes with plasmux.
+pub const OWN_VIEW: str = "world"
+
+/// A view is a folder with a program called `run` in it.
+pub fn view_dir(name: str) -> str needs { std.sys.Env } { config_file("views/${name}") }
+
+pub fn view_program(name: str) -> str needs { std.sys.Env } { "${view_dir(name)}/run" }
+
+/// The names of the views there are, the one that comes with plasmux first.
+pub fn views() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let all: Vec<str> = []
+    for e in std.sys.Fs.list(config_file("views")) ?? [] {
+        if is_session_name(e.name) && e.name != OWN_VIEW && (std.sys.Fs.exists(view_program(e.name)) ?? false) { all.push(e.name.clone()) }
+    }
+    all.sort()
+    all.insert(0, OWN_VIEW.clone()) ?? ()
+    all
+}
+
+/// The view a person chose. One that has gone leaves the one that comes with plasmux.
+pub fn read_view() -> str needs { std.sys.Env, std.sys.Fs } {
+    let name = read_small(config_file("view"), 100).trim()
+    if is_session_name(name) && (std.sys.Fs.exists(view_program(name)) ?? false) { name.clone() } else { OWN_VIEW.clone() }
+}
+
+pub fn save_view(name: str) -> bool needs { std.sys.Env, std.sys.Fs } { save_word("view", name) }
+
 priv fn save_word(file: str, name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
     let path = config_file(file)
     try {

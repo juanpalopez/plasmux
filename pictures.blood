@@ -1,0 +1,323 @@
+/// Pictures for programs that draw: small ones made of letters, the town, and how a terminal that
+/// can show pictures gets them (the Kitty graphics protocol). No I/O.
+namespace plasmux
+
+/// Pixels as 0xAARRGGBB, where 0 is nothing at all.
+pub struct Picture {
+    pub w: u64
+    pub h: u64
+    pub px: Vec<u32>
+}
+
+pub const SOLID: u32 = 0xff000000
+priv const LINE: u32 = 0xff1c1426
+
+pub fn blank(w: u64, h: u64) -> Picture { Picture { w, h, px: Vec.filled(w * h, 0) } }
+
+pub fn Picture.at(p: Picture, x: i64, y: i64) -> u32 {
+    if x < 0 || y < 0 || x >= p.w.to_i64() || y >= p.h.to_i64() { return 0 }
+    p.px[(y * p.w.to_i64() + x).to_u64()]
+}
+
+pub fn Picture.dot(mut p: Picture, x: i64, y: i64, c: u32) {
+    if x < 0 || y < 0 || x >= p.w.to_i64() || y >= p.h.to_i64() { return }
+    let i = (y * p.w.to_i64() + x).to_u64()
+    let share = c >> 24
+    if share == 255 { p.px[i] = c }
+    if share > 0 && share < 255 { p.px[i] = SOLID | mix(p.px[i] & 0xffffff, c & 0xffffff, share * 100 / 255) }
+}
+
+/// Puts `q` on `p` with its corner at `x`, `y`. What falls outside is left out.
+pub fn Picture.paste(mut p: Picture, q: Picture, x: i64, y: i64) {
+    for j in 0..q.h {
+        for i in 0..q.w { p.dot(x + i.to_i64(), y + j.to_i64(), q.px[j * q.w + i]) }
+    }
+}
+
+/// Draws rows of letters. A letter that `inks` does not know is left out.
+pub fn Picture.write(mut p: Picture, x: i64, y: i64, rows: [str], inks: [(u8, u32)]) {
+    for j in 0..rows.len() {
+        for i in 0..rows[j].len() {
+            for (letter, color) in inks {
+                if rows[j].byte(i) == letter { p.dot(x + i.to_i64(), y + j.to_i64(), SOLID | color) }
+            }
+        }
+    }
+}
+
+/// A dark line around everything, so that it stands out on any ground.
+pub fn Picture.outlined(p: Picture) -> Picture {
+    let out = p.clone()
+    for y in 0..p.h.to_i64() {
+        for x in 0..p.w.to_i64() {
+            if p.at(x, y) == 0 && (p.at(x - 1, y) | p.at(x + 1, y) | p.at(x, y - 1) | p.at(x, y + 1)) != 0 { out.dot(x, y, LINE) }
+        }
+    }
+    out
+}
+
+pub fn Picture.flipped(p: Picture) -> Picture {
+    let out = blank(p.w, p.h)
+    for y in 0..p.h {
+        for x in 0..p.w { out.px[y * p.w + p.w - 1 - x] = p.px[y * p.w + x] }
+    }
+    out
+}
+
+/// Grey and see-through.
+pub fn Picture.faded(p: Picture) -> Picture {
+    let out = p.clone()
+    for c in mut out.px {
+        if c == 0 { continue }
+        let grey = (((c >> 16) & 255) * 3 + ((c >> 8) & 255) * 6 + (c & 255)) / 10
+        c = 0xb0000000 | mix((grey << 16) | (grey << 8) | grey, 0x9fb4d8, 45)
+    }
+    out
+}
+
+/// Rows of letters as a picture of their own, with room for the line around it.
+pub fn drawing(rows: [str], inks: [(u8, u32)], line: bool) -> Picture {
+    let edge: u64 = if line { 1 } else { 0 }
+    let p = blank(rows[0].len() + 2 * edge, rows.len() + 2 * edge)
+    p.write(edge.to_i64(), edge.to_i64(), rows, inks)
+    if line { p.outlined() } else { p }
+}
+
+// The town
+
+/// A light at dusk: where, and how far it reaches.
+priv const LIGHTS: [(i64, i64, i64); 8] = [
+    (186, 162, 26), (262, 162, 26), (262, 106, 24), (186, 106, 24), (146, 172, 24), (284, 172, 24), (111, 214, 40), (108, 98, 34),
+]
+/// Windows, flames and lamps, which dusk leaves as they are.
+priv const GLOWS: [u32; 4] = [0xffd873, 0xfff0b0, 0xfbe07c, 0xfff6c4]
+
+/// The town by day or at dusk, or nothing when its data is damaged.
+pub fn town(dusk: bool) -> Picture {
+    let p = blank(TOWN_W, TOWN_H)
+    let packed: Vec<u8> = std.enc.base64_decode_vec(TOWN, .Standard) ?? []
+    let all: Vec<u8> = std.compress.deflate.inflate_raw(packed.view_of(), TOWN_W * TOWN_H) ?? []
+    if all.len() != TOWN_W * TOWN_H { return p }
+    for i in 0..all.len() {
+        let c = TOWN_COLORS[std.num.min<u64>(all[i].to_u64(), TOWN_COLORS.len() - 1)]
+        p.px[i] = SOLID | if dusk { at_dusk(c, (i % TOWN_W).to_i64(), (i / TOWN_W).to_i64()) } else { c }
+    }
+    p
+}
+
+priv fn at_dusk(c: u32, x: i64, y: i64) -> u32 {
+    for g in GLOWS {
+        if g == c { return c }
+    }
+    // In steps, as a painter with few colours would.
+    let lit: u32 = 0
+    for (lx, ly, reach) in LIGHTS {
+        let dx = x - lx
+        let dy = (y - ly) * 115 / 100
+        let far = dx * dx + dy * dy
+        for step in 1i64..=3 {
+            let r = reach * 13 * (5 - step) / 50
+            if far <= r * r { lit = std.num.max<u32>(lit, step.to_u32()) }
+        }
+    }
+    let red = ((c >> 16) & 255) * (52 + lit * 16) / 100
+    let green = ((c >> 8) & 255) * (52 + lit * 12) / 100
+    let blue = (c & 255) * (80 + lit * 2) / 100
+    (std.num.min<u32>(red, 255) << 16) | (std.num.min<u32>(green, 255) << 8) | std.num.min<u32>(blue, 255)
+}
+
+// Files
+
+struct BitsOut {
+    out: Vec<u8>
+    held: u64
+    count: u64
+}
+
+priv fn BitsOut.put(mut b: BitsOut, value: u64, bits: u64) {
+    b.held = b.held | (value << b.count)
+    b.count += bits
+    while b.count >= 8 {
+        b.out.push((b.held & 255).to_u8())
+        b.held = b.held >> 8
+        b.count -= 8
+    }
+}
+
+/// Writes a literal or a length in DEFLATE's fixed code.
+priv fn BitsOut.symbol(mut b: BitsOut, s: u64) {
+    let (code, bits): (u64, u64) = if s < 144 { (0x30 + s, 8) } else if s < 256 { (0x190 + s - 144, 9) } else if s < 280 { (s - 256, 7) } else { (0xc0 + s - 280, 8) }
+    b.put(std.compress.deflate.reverse_bits(code.to_u32(), bits).to_u64(), bits)
+}
+
+priv const TRAILS: u64 = 16_384
+priv const WINDOW: u64 = 32_768
+
+/// Packs bytes with DEFLATE: one block, and only the newest match for each place. Flat pictures get
+/// small enough this way, and the one in Blood's library would add 90 KB to the program.
+pub fn deflate(data: [u8]) -> Vec<u8> {
+    let b = BitsOut { out: [], held: 0, count: 0 }
+    b.put(3, 3)
+    let trail: Vec<u64> = Vec.filled(TRAILS, 0)
+    let at: u64 = 0
+    while at < data.len() {
+        let long: u64 = 0
+        let back: u64 = 0
+        if at + 3 <= data.len() {
+            let key = (data[at].to_u64() * 961 + data[at + 1].to_u64() * 31 + data[at + 2].to_u64()) % TRAILS
+            // Kept one too high, so that 0 is none.
+            let last = trail[key]
+            trail[key] = at + 1
+            if last != 0 && at + 1 - last <= WINDOW {
+                back = at + 1 - last
+                while long < 258 && at + long < data.len() && data[at + long - back] == data[at + long] { long += 1 }
+            }
+        }
+        if long < 3 {
+            b.symbol(data[at].to_u64())
+            at += 1
+            continue
+        }
+        let i: u64 = 28
+        while std.compress.deflate.LENGTH_BASE[i].to_u64() > long { i -= 1 }
+        b.symbol(257 + i)
+        b.put(long - std.compress.deflate.LENGTH_BASE[i].to_u64(), std.compress.deflate.LENGTH_EXTRA[i].to_u64())
+        let j: u64 = 29
+        while std.compress.deflate.DIST_BASE[j].to_u64() > back { j -= 1 }
+        b.put(std.compress.deflate.reverse_bits(j.to_u32(), 5).to_u64(), 5)
+        b.put(back - std.compress.deflate.DIST_BASE[j].to_u64(), std.compress.deflate.DIST_EXTRA[j].to_u64())
+        at += long
+    }
+    b.symbol(256)
+    if b.count > 0 { b.put(0, 8 - b.count) }
+    b.out
+}
+
+priv fn chunk(mut out: std.bytes.Bytes, kind: str, body: [u8]) {
+    out.push_u32_be(body.len().to_u32())
+    let crc = std.hash.crc32_from(std.hash.crc32(kind), body)
+    out.push_str(kind)
+    out.push_bytes(body)
+    out.push_u32_be(crc)
+}
+
+/// The picture as a PNG with a palette, each pixel `scale` wide and high. Empty when it has more
+/// colours than fit.
+pub fn png(p: Picture, scale: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let colors: Vec<u32> = []
+    let known: Map<u32, u8> = Map.new()
+    let wide = p.w * scale
+    let raw: Vec<u8> = Vec.with_capacity((wide + 1) * p.h * scale)
+    for y in 0..p.h {
+        // No filter.
+        let from = raw.len()
+        raw.push(0)
+        for x in 0..p.w {
+            let c = p.px[y * p.w + x]
+            let i = try { known.get(c)? } catch { NotFound { .. } => {
+                if colors.len() == 256 { return out }
+                let next = colors.len().to_u8()
+                colors.push(c)
+                known.insert(c, next)
+                next
+            } }
+            for _ in 0..scale { raw.push(i) }
+        }
+        for _ in 1..scale {
+            for k in from..from + wide + 1 { raw.push(raw[k]) }
+        }
+    }
+    out.push_bytes([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    let head = std.bytes.Bytes.new()
+    head.push_u32_be(wide.to_u32())
+    head.push_u32_be((p.h * scale).to_u32())
+    head.push_bytes([8, 3, 0, 0, 0])
+    chunk(mut out, "IHDR", head.view_of())
+    let rgb: Vec<u8> = []
+    let alpha: Vec<u8> = []
+    for c in colors {
+        for shift in [16u32, 8, 0] { rgb.push(((c >> shift) & 255).to_u8()) }
+        alpha.push((c >> 24).to_u8())
+    }
+    chunk(mut out, "PLTE", rgb.view_of())
+    chunk(mut out, "tRNS", alpha.view_of())
+    let body = std.bytes.Bytes.new()
+    body.push_bytes([0x78, 0x9c])
+    body.push_bytes(deflate(raw.view_of()).view_of())
+    body.push_u32_be(std.compress.deflate.adler32(raw.view_of()))
+    chunk(mut out, "IDAT", body.view_of())
+    chunk(mut out, "IEND", [])
+    out
+}
+
+// The Kitty graphics protocol
+
+/// Data goes out in pieces no longer than this.
+priv const PIECE: u64 = 4096
+
+/// Gives the terminal a PNG to keep under number `id`.
+pub fn send_picture(mut out: std.bytes.Bytes, id: u32, data: [u8]) {
+    let text = std.enc.base64_str(data, .Standard)
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.num.min<u64>(at + PIECE, text.len())
+        let more: u64 = if end < text.len() { 1 } else { 0 }
+        out.push_str(if at == 0 { "\x1b_Ga=t,f=100,q=2,i=${id},m=${more};" } else { "\x1b_Gm=${more};" })
+        out.push_str(text[at..end])
+        out.push_str("\x1b\\")
+        at = end
+    }
+}
+
+/// One picture on the screen, all in pixels of the screen.
+@derive(Copy, Eq, Show)
+pub struct Shown {
+    pub id: u32
+    /// Tells apart two of the same picture.
+    pub no: u32
+    pub x: u64
+    pub y: u64
+    /// The part of it that shows.
+    pub from_x: u64
+    pub from_y: u64
+    pub w: u64
+    pub h: u64
+    /// Larger is nearer.
+    pub near: u64
+}
+
+/// How large a cell is, in pixels.
+@derive(Copy, Eq, Show)
+pub struct CellSize {
+    pub w: u64
+    pub h: u64
+}
+
+/// So far back that text and its ground cover the pictures.
+priv const BEHIND: i64 = -1_900_000_000
+
+/// Makes what the terminal shows go from `before` to `now`, and leaves the cursor where it is: whoever
+/// draws the text counts on that.
+pub fn place_pictures(mut out: std.bytes.Bytes, before: Vec<Shown>, now: Vec<Shown>, cell: CellSize) {
+    for b in before {
+        let stays = false
+        for n in now {
+            if n.id == b.id && n.no == b.no { stays = true }
+        }
+        if !stays { out.push_str("\x1b_Ga=d,d=i,q=2,i=${b.id},p=${b.no}\x1b\\") }
+    }
+    let moved = false
+    for n in now {
+        if before.contains(n) { continue }
+        if !moved { out.push_str("\x1b7") }
+        moved = true
+        out.push_str("\x1b[${n.y / cell.h + 1};${n.x / cell.w + 1}H")
+        out.push_str("\x1b_Ga=p,q=2,C=1,i=${n.id},p=${n.no},x=${n.from_x},y=${n.from_y},w=${n.w},h=${n.h}")
+        out.push_str(",X=${n.x % cell.w},Y=${n.y % cell.h},z=${BEHIND + n.near.to_i64()}\x1b\\")
+    }
+    if moved { out.push_str("\x1b8") }
+}
+
+/// Has the terminal forget a picture and take it off the screen.
+pub fn drop_picture(mut out: std.bytes.Bytes, id: u32) { out.push_str("\x1b_Ga=d,d=I,q=2,i=${id}\x1b\\") }
