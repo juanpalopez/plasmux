@@ -253,21 +253,28 @@ pub fn png(p: Picture, scale: u64) -> std.bytes.Bytes {
 
 // The Kitty graphics protocol
 
-/// Data goes out in pieces no longer than this.
-priv const PIECE: u64 = 4096
+/// How much of a picture one piece holds, which is 4096 bytes as text.
+priv const PIECE: u64 = 3072
 
 /// Gives the terminal a PNG to keep under number `id`.
 pub fn send_picture(mut out: std.bytes.Bytes, id: u32, data: [u8]) {
-    let text = std.enc.base64_str(data, .Standard)
     let at: u64 = 0
-    while at < text.len() {
-        let end = std.num.min<u64>(at + PIECE, text.len())
-        let more: u64 = if end < text.len() { 1 } else { 0 }
-        out.push_str(if at == 0 { "\x1b_Ga=t,f=100,q=2,i=${id},m=${more};" } else { "\x1b_Gm=${more};" })
-        out.push_str(text[at..end])
+    while at < data.len() { at = send_part(mut out, id, "f=100", data, at, data.len()) }
+}
+
+/// Appends about `most` bytes of a picture from `from` on, and returns where the next part starts.
+/// `form` says what `data` is.
+pub fn send_part(mut out: std.bytes.Bytes, id: u32, form: str, data: [u8], from: u64, most: u64) -> u64 {
+    let at = from
+    while at < data.len() && at - from < most {
+        let end = std.num.min<u64>(at + PIECE, data.len())
+        let more: u64 = if end < data.len() { 1 } else { 0 }
+        out.push_str(if at == 0 { "\x1b_Ga=t,${form},q=2,i=${id},m=${more};" } else { "\x1b_Gm=${more};" })
+        out.push_str(std.enc.base64_str(data[at..end], .Standard))
         out.push_str("\x1b\\")
         at = end
     }
+    at
 }
 
 /// One picture on the screen, all in pixels of the screen.
@@ -294,12 +301,58 @@ pub struct CellSize {
     pub h: u64
 }
 
+pub const NO_CELL: CellSize = CellSize { w: 0, h: 0 }
+
+/// The size of a cell, or `NO_CELL` when it is unknown or cannot be right. Without it a picture
+/// cannot be put where it belongs.
+pub fn cell_size(w: u64, h: u64) -> CellSize { if w >= 4 && h >= 8 && w <= 200 && h <= 400 { CellSize { w, h } } else { NO_CELL } }
+
+/// One picture on the screen, as the terminal is told of it.
+@derive(Copy, Eq, Show)
+pub struct Put {
+    pub id: u32
+    pub no: u32
+    /// The cell of its corner, and how far into that cell it starts.
+    pub col: u64
+    pub row: u64
+    pub in_x: u64
+    pub in_y: u64
+    /// The part of it that shows, in its own pixels.
+    pub from_x: u64
+    pub from_y: u64
+    pub w: u64
+    pub h: u64
+    /// The cells it is stretched over, or 0 for its own size.
+    pub cols: u64
+    pub rows: u64
+    pub z: i64
+}
+
+/// Pictures further back than this are covered by the ground of the text too, and not only by the text.
+pub const DEEP: i64 = -1_073_741_824
+
 /// So far back that text and its ground cover the pictures.
 priv const BEHIND: i64 = -1_900_000_000
 
-/// Makes what the terminal shows go from `before` to `now`, and leaves the cursor where it is: whoever
-/// draws the text counts on that.
+priv fn Shown.put(s: Shown, cell: CellSize) -> Put {
+    Put {
+        id: s.id, no: s.no, col: s.x / cell.w, row: s.y / cell.h, in_x: s.x % cell.w, in_y: s.y % cell.h,
+        from_x: s.from_x, from_y: s.from_y, w: s.w, h: s.h, cols: 0, rows: 0, z: BEHIND + s.near.to_i64(),
+    }
+}
+
+/// The same as `put_pictures`, for pictures behind the text.
 pub fn place_pictures(mut out: std.bytes.Bytes, before: Vec<Shown>, now: Vec<Shown>, cell: CellSize) {
+    let old: Vec<Put> = []
+    for b in before { old.push(b.put(cell)) }
+    let new: Vec<Put> = []
+    for n in now { new.push(n.put(cell)) }
+    put_pictures(mut out, old, new, false)
+}
+
+/// Makes what the terminal shows go from `before` to `now`, and leaves the cursor where it is: whoever
+/// draws the text counts on that. `again` places the ones that stay as well.
+pub fn put_pictures(mut out: std.bytes.Bytes, before: Vec<Put>, now: Vec<Put>, again: bool) {
     for b in before {
         let stays = false
         for n in now {
@@ -309,12 +362,13 @@ pub fn place_pictures(mut out: std.bytes.Bytes, before: Vec<Shown>, now: Vec<Sho
     }
     let moved = false
     for n in now {
-        if before.contains(n) { continue }
+        if !again && before.contains(n) { continue }
         if !moved { out.push_str("\x1b7") }
         moved = true
-        out.push_str("\x1b[${n.y / cell.h + 1};${n.x / cell.w + 1}H")
+        out.push_str("\x1b[${n.row + 1};${n.col + 1}H")
         out.push_str("\x1b_Ga=p,q=2,C=1,i=${n.id},p=${n.no},x=${n.from_x},y=${n.from_y},w=${n.w},h=${n.h}")
-        out.push_str(",X=${n.x % cell.w},Y=${n.y % cell.h},z=${BEHIND + n.near.to_i64()}\x1b\\")
+        if n.cols > 0 { out.push_str(",c=${n.cols},r=${n.rows}") }
+        out.push_str(",X=${n.in_x},Y=${n.in_y},z=${n.z}\x1b\\")
     }
     if moved { out.push_str("\x1b8") }
 }

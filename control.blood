@@ -37,10 +37,18 @@ pub fn on_frame(mut s: Server, c: u64, kind: u8, body: [u8]) needs { System, Nat
             s.conns[c].view[0].rows = rows
             terminal.resize(mut s.conns[c].view[0].grid, cols, rows)
             s.conns[c].view[0].full = true
+            // The terminal may have moved its pictures.
+            s.conns[c].view[0].gallery.again = true
             adopt_size(mut s, c)
         },
         K_LOOK => if get_look(body) is .Some(look) {
             apply_look(mut s.conns[c].view[0], look)
+        },
+        K_CELL => if get_size(body) is .Some(size) {
+            s.conns[c].view[0].gallery.cell = cell_size(size.0.to_u64(), size.1.to_u64())
+            s.conns[c].view[0].gallery.again = true
+            s.conns[c].view[0].full = true
+            adopt_size(mut s, c)
         },
         _ => { s.conns[c].gone = true }
     }
@@ -80,11 +88,15 @@ priv fn attach(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
         grid: terminal.new_grid(cols, rows),
         enc: terminal.new_encoder(a.look.sync),
         look: a.look, cols, rows, focus: .None, full: true, shape: .Default, hits: [],
+        gallery: new_gallery(),
     }
     apply_look(mut v, a.look)
     s.conns[c].view = [move v]
+    send_frame(mut s.conns[c], K_ABLE, [])
     s.cols = cols
     s.rows = rows
+    // Until this terminal says that it shows pictures.
+    s.cell = NO_CELL
     if s.tabs.is_empty() && !restore(mut s) {
         let cwd = a.cwd.clone()
         let started = try { new_tab(mut s, [], cwd)? ; true } catch { std.sys.IoError { .. } => false }
@@ -101,9 +113,11 @@ priv fn attach(mut s: Server, c: u64, body: [u8]) needs { System, Native } {
 priv fn adopt_size(mut s: Server, c: u64) needs { System, Native } {
     let cols = s.conns[c].view[0].cols
     let rows = s.conns[c].view[0].rows
-    if s.cols == cols && s.rows == rows { return }
+    let cell = s.conns[c].view[0].gallery.cell
+    if s.cols == cols && s.rows == rows && s.cell == cell { return }
     s.cols = cols
     s.rows = rows
+    s.cell = cell
     arrange(mut s)
 }
 

@@ -123,7 +123,11 @@ plasmux shows what agents report and never guesses from their screen.
 
 Each program has a look of its own. The arrows or `h` `j` `k` `l` choose the nearest hero that way, tab the next one, and `a` the next one that needs you. The box below shows what that agent said. A name at the edge belongs to a hero who is out of sight. Enter or a click goes to the agent's pane, and `q` or escape closes the town. It is dusk there on a dark theme and day on a light one.
 
-The town also runs in any other terminal window: `plasmux world` there keeps it in sight while you work here. In a terminal that shows pictures, such as Kitty or Ghostty, it is then sharp and shows much more of the town. In a pane, and in other terminals, it is drawn with coloured blocks. Without colours you see names and states.
+The town also runs in any other terminal window: `plasmux world` there keeps it in sight while you work here. In a terminal that [shows pictures](#pictures), such as Kitty or Ghostty, the town is sharp and you see much more of it. In other terminals it is drawn with coloured blocks. Without colours you see names and states.
+
+### Pictures
+
+Programs can show pictures in a pane when your terminal understands the Kitty graphics protocol, as Kitty and Ghostty do. plasmux moves, cuts and hides them together with their pane. A program can tell by the size of its terminal in pixels, which is 0 where no pictures can be shown.
 
 ### Views of your own
 
@@ -276,8 +280,8 @@ x none
 - It runs on Linux (x86-64 and arm64) and on macOS 15 or later with Apple silicon. Not on Windows or on Intel Macs.
 - A link to another machine that goes silent is noticed after about 20 seconds. If `ssh` needs a password, plasmux cannot reconnect by itself, and says so. If your `ssh` settings share one connection between commands (`ControlMaster`), set `ServerAliveInterval 5` there too, or a silent link goes unnoticed.
 - If two terminals show one session, both show the same tab, at the size of the one used last.
-- Images in the terminal are not shown.
 - In OpenCode 2, a preview, states do not work, because its plugins cannot tell which pane they are in.
+- [Pictures](#pictures) in a pane do not cross to another machine with `plasmux ssh`, and are gone after an upgrade or a crash until the program draws them again. Only the first frame of an animation shows. Pictures placed with Unicode placeholders are not passed on. Programs are not told that Sixel works; one that sends it anyway has its picture shown, but text written over it does not erase it, only `clear` or scrolling does. With several terminals open, a picture shows in the one used last and in those with cells of the same size.
 - History is 10,000 lines a pane, and cannot be changed.
 
 Something else wrong? [Report it](https://github.com/juanpalopez/plasmux/issues), with the output of `plasmux --version` and what `~/.local/state/plasmux/main.log` says.

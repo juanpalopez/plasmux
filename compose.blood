@@ -169,7 +169,7 @@ pub fn selected_cols(sel: vt.Selection, abs_row: u64, cols: u64) -> (u64, u64) {
 }
 
 /// Copies a pane's rows into the grid: all of them, or only the ones that changed. Returns how
-/// many rows it drew.
+/// many rows it drew. In `holes` it leaves the ground to the terminal, so that pictures show there.
 pub fn draw_pane(
     mut g: terminal.Grid,
     r: Rect,
@@ -178,13 +178,42 @@ pub fn draw_pane(
     sel: Option<vt.Selection>,
     links: bool,
     theme: Theme,
+    holes: Vec<Rect>,
+) -> u64 {
+    let drawn = draw_rows(mut g, r, r, snap, all, sel, links, theme)
+    if holes.is_empty() { return drawn }
+    let clear = Theme { ground: .Default, ..theme }
+    for h in holes {
+        if !r.contains(h.x, h.y) { continue }
+        for y in h.y..std.num.min<u64>(h.y + h.h, r.y + r.h) {
+            // A wide character at an edge is drawn whole, or it would be lost.
+            let from = if h.x > r.x && terminal.cell_width(g, h.x, y) == 0 { h.x - 1 } else { h.x }
+            let to = std.num.min<u64>(h.x + h.w, r.x + r.w)
+            if to < r.x + r.w && terminal.cell_width(g, to, y) == 0 { to += 1 }
+            let _ = draw_rows(mut g, r, Rect { x: from, y, w: to - from, h: 1 }, snap, all, sel, links, clear)
+        }
+    }
+    drawn
+}
+
+/// Draws the part of a pane at `r` that is inside `only`.
+priv fn draw_rows(
+    mut g: terminal.Grid,
+    r: Rect,
+    only: Rect,
+    snap: vt.Snapshot,
+    all: bool,
+    sel: Option<vt.Selection>,
+    links: bool,
+    theme: Theme,
 ) -> u64 {
     if r.is_empty() { return 0 }
     terminal.push_clip(mut g, area_of(r))
+    terminal.push_clip(mut g, area_of(only))
     let drawn: u64 = 0
     let top = snap.scroll.scrollback_len.saturating_sub(snap.scroll.viewport_offset)
     let blank = ink(theme.text, theme.ground)
-    for i in 0..r.h {
+    for i in only.y - r.y..std.num.min<u64>(only.y - r.y + only.h, r.h) {
         if i >= snap.rows.len() {
             if all { terminal.clear_rect(mut g, terminal.rect(r.x, r.y + i, r.w, 1), blank) }
             continue
@@ -213,9 +242,12 @@ pub fn draw_pane(
         }
         if sel is .Some(s) {
             let (from, to) = selected_cols(s, top + i, r.w)
-            for c in from..to { flip(mut g, r.x + c, y) }
+            for c in from..to {
+                if only.contains(r.x + c, y) { flip(mut g, r.x + c, y) }
+            }
         }
     }
+    terminal.pop_clip(mut g)
     terminal.pop_clip(mut g)
     drawn
 }
